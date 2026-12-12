@@ -1,6 +1,0 @@
-einstiegspunkt: main.py
-ziel: Begrüßt die Welt über das LLM und zählt seine Läufe
-messwert: Anzahl erfolgreicher Läufe (zustand.json)
-autostart: false
-neustart: bei_fehler
-max_neustarts: 3

@@ -67,6 +67,17 @@ class Cron:
         return day_ok or wd_ok      # klassische Cron-Regel: Tag ODER Wochentag
 
 
+def naechster(cron: "Cron", ab: datetime, max_tage: int = 8) -> datetime | None:
+    """Nächster Zeitpunkt (volle Minute) nach ``ab``, an dem der Zeitplan greift."""
+    from datetime import timedelta
+    t = ab.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    for _ in range(max_tage * 24 * 60):
+        if cron.matches(t):
+            return t
+        t += timedelta(minutes=1)
+    return None
+
+
 def parse(expr: str) -> Cron:
     text = _ALIASES.get(expr.strip().lower(), expr.strip())
     fields = text.split()

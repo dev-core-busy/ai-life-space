@@ -140,6 +140,18 @@ class SandboxManager:
             vorher = self.cfg.data_dir / "update" / "vorher" / "examples"
             baseline = vorher if vorher.is_dir() else None
         geaendert = []
+        # Aus dem Werksstand entfernte Beispiele archivieren (nie löschen – das System kann dort
+        # eigene Dateien angelegt haben).
+        vorhanden = {d.name for d in self.cfg.examples_dir.iterdir() if d.is_dir()}
+        for name in [n for n in stand if n not in vorhanden]:
+            ziel = ls / name
+            if ziel.is_dir() and not (self.runs.get(name) and self.runs[name].running):
+                archiv = self.cfg.data_dir / "archiv" / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
+                archiv.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(ziel), str(archiv))
+                geaendert.append(f"{name} (archiviert nach {archiv})")
+            if not ziel.exists():
+                stand.pop(name, None)
         for example in sorted(self.cfg.examples_dir.iterdir()):
             if not example.is_dir():
                 continue

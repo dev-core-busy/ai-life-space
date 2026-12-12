@@ -103,3 +103,33 @@ def test_revive_keeps_autostart_scripts_alive(make_config, controller_factory):
         assert rc.run(sb.revive(pause_s=0)) == ["dauer"]
     finally:
         admin.close()
+
+
+def test_next_cron_run():
+    from datetime import datetime
+    from controller.cron import naechster, parse
+    assert naechster(parse("*/30 * * * *"), datetime(2026, 12, 12, 14, 7, 30)) == datetime(2026, 12, 12, 14, 30)
+    assert naechster(parse("30 3 * * *"), datetime(2026, 12, 12, 14, 0)) == datetime(2026, 12, 13, 3, 30)
+
+
+def test_removed_example_archived_and_start_view(make_config, controller_factory, tmp_path):
+    beispiele = tmp_path / "examples"
+    for name, manifest in (("alt", ""), ("dauer", "autostart: true\n"), ("plan", "zeitplan: '*/30 * * * *'\n"),
+                           ("reiz", "ausloeser: [tuer.*]\n")):
+        (beispiele / name).mkdir(parents=True)
+        (beispiele / name / "main.sh").write_text("sleep 30\n")
+        (beispiele / name / "skript.yaml").write_text(manifest or "neustart: nie\n")
+    cfg = make_config()
+    cfg.data_dir = tmp_path / "daten"
+    cfg.examples_dir = beispiele
+    rc = controller_factory(cfg)
+    (cfg.life_space_dir / "alt" / "eigen.txt").write_text("vom System angelegt")
+    shutil.rmtree(beispiele / "alt")                                   # aus dem Werksstand entfernt
+    geaendert = rc.controller.sandbox.init_life_space()
+    assert not (cfg.life_space_dir / "alt").exists()
+    archiv = list((cfg.data_dir / "archiv").glob("alt-*"))
+    assert archiv and (archiv[0] / "eigen.txt").exists() and any("archiviert" in g for g in geaendert)
+    start = {s["name"]: s["start"] for s in rc.controller._scripts_view()}
+    assert start["dauer"][0]["art"] == "dauerhaft"
+    assert start["plan"][0]["art"] == "zeitplan" and start["plan"][0]["naechster"]
+    assert start["reiz"][0] == {"art": "ereignis", "themen": ["tuer.*"]}

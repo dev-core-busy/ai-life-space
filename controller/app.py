@@ -17,6 +17,7 @@ from . import HOME, ROOT, __version__, settings
 from .approvals import ApprovalManager
 from .audit import Audit
 from .config import Config
+from .cron import naechster as naechster_lauf
 from .cron import parse as parse_cron
 from .events import EventBus, EventError, matches as topic_matches
 from .gitstore import GitError, LifeSpaceGit
@@ -684,11 +685,33 @@ class Controller:
             "hardware": self.hardware.status(),
             "freigaben": self.approvals.pending(),
             "freigabe_aktiv": self.cfg.freigabe.aktiv,
-            "scripts": [{**s, "schnittstellen": self._in_use(s["name"])} for s in self.sandbox.status()],
+            "scripts": self._scripts_view(),
         }
 
+    def _scripts_view(self) -> list[dict]:
+        """Skriptliste mit Startart: dauerhaft, Zeitplan (nächster Lauf), Ereignis oder nur von Hand."""
+        out = []
+        for s in self.sandbox.status():
+            mf = s.get("manifest") or {}
+            start = []
+            if mf.get("autostart"):
+                start.append({"art": "dauerhaft"})
+            if mf.get("zeitplan"):
+                try:
+                    n = naechster_lauf(parse_cron(mf["zeitplan"]), datetime.now())
+                    start.append({"art": "zeitplan", "ausdruck": mf["zeitplan"],
+                                  "naechster": n.timestamp() if n else None})
+                except ValueError:
+                    pass
+            if mf.get("ausloeser"):
+                start.append({"art": "ereignis", "themen": mf["ausloeser"]})
+            if not start:
+                start.append({"art": "manuell"})
+            out.append({**s, "start": start, "schnittstellen": self._in_use(s["name"])})
+        return out
+
     async def _a_list(self, ctx, params):
-        return self.sandbox.status()
+        return self._scripts_view()
 
     async def _a_manifest(self, ctx, params):
         try:

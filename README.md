@@ -114,7 +114,7 @@ Voraussetzungen: `sudo apt install bubblewrap python3 python3-venv git`
 ```bash
 scripts/start.sh                 # Controller samt Weboberfläche im Vordergrund
 scripts/alsctl status            # Zustand, LLM, Skripte
-scripts/alsctl start hallo       # Skript starten   (stop, logs, manifest)
+scripts/alsctl start reflexion   # Skript außer der Reihe starten   (stop, logs, manifest)
 scripts/alsctl commit -m "Text"  # Stand von life-space/ sichern   (git-status, git-log, diff, rollback)
 scripts/alsctl llm-test          # Testanfrage an das LLM
 scripts/alsctl pip-install numpy # Paket für die Skripte

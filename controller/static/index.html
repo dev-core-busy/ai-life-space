@@ -109,7 +109,7 @@
     </div>
     <div class="panel">
       <h2>Skripte in life-space/</h2>
-      <table><thead><tr><th>Name</th><th>Status</th><th>Ziel</th><th>Neustart</th><th>Autostart</th><th></th></tr></thead>
+      <table><thead><tr><th>Name</th><th>Status</th><th>Ziel</th><th>Start</th><th></th></tr></thead>
         <tbody id="scripts"></tbody></table>
     </div>
     <div class="panel" id="logpanel" hidden>
@@ -506,8 +506,7 @@ function renderStatus() {
       <td><b>${esc(x.name)}</b><div class="muted mono">${esc(mf.einstiegspunkt || "")}</div></td>
       <td>${st}<div class="muted">${x.running ? "seit " + fmtTime(x.started) : x.ended ? "Ende " + fmtTime(x.ended) : ""}</div></td>
       <td>${esc(mf.ziel || "")}${mf.messwert ? `<div class="muted">Messwert: ${esc(mf.messwert)}</div>` : ""}</td>
-      <td>${esc(mf.neustart || "")}${mf.zeitplan ? `<div class="muted mono">⏱ ${esc(mf.zeitplan)}</div>` : ""}${(mf.ausloeser || []).length ? `<div class="muted mono">⚡ ${esc(mf.ausloeser.join(", "))}</div>` : ""}${x.neustarts ? ` <span class="muted">(${x.neustarts}×)</span>` : ""}</td>
-      <td>${mf.autostart ? "ja" : "nein"}</td>
+      <td>${startText(x)}${x.neustarts ? ` <span class="muted">(${x.neustarts}×)</span>` : ""}</td>
       <td><div class="row">${x.running
         ? (x.pausiert ? `<button class="btn" onclick="rpcAct('script.resume','${esc(x.name)}','fortgesetzt')">Fortsetzen</button>`
                       : `<button class="btn" onclick="rpcAct('script.pause','${esc(x.name)}','pausiert')">Pausieren</button>`)
@@ -590,6 +589,18 @@ $("#up-install").onclick = async () => {
 $("#up-save").onclick = async () => {
   if (await act(() => rpc("config.set", {aktualisierung: readForm($("#up-form"))}), "Gespeichert")) loadConfig();
 };
+
+function startText(x) {
+  const zeile = s => `<div>${s}</div>`;
+  return (x.start || []).map(st => {
+    if (st.art === "dauerhaft") return zeile(`<span class="badge ok">läuft dauerhaft</span>`
+      + ((x.manifest || {}).neustart && x.manifest.neustart !== "nie" ? ` <span class="muted">Neustart: ${esc(x.manifest.neustart)}</span>` : ""));
+    if (st.art === "zeitplan") return zeile(`⏱ nächster Lauf ${st.naechster ? new Date(st.naechster * 1000).toLocaleString("de-DE",
+      {weekday: "short", hour: "2-digit", minute: "2-digit"}) : "–"} <span class="muted mono">${esc(st.ausdruck)}</span>`);
+    if (st.art === "ereignis") return zeile(`⚡ wartet auf <span class="mono">${esc(st.themen.join(", "))}</span>`);
+    return zeile(`<span class="muted">nur von Hand</span>`);
+  }).join("");
+}
 
 async function rpcAct(method, name, word) { await act(() => rpc(method, {name}), `${name} ${word}`); }
 async function startScript(n) { await act(() => rpc("script.start", {name: n}), `${n} gestartet`); showLog(n); }
