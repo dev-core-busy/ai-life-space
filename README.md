@@ -7,7 +7,7 @@ Der Controller ist eine Weboberfläche; das ganze System läuft in einem Docker-
 
 Spezifikation: [`projekt-anweisung.md`](projekt-anweisung.md) · Version: [`VERSION`](VERSION)
 
-## Stand 0.6
+## Stand 0.7
 
 - **Weboberfläche** (http://127.0.0.1:8080/, Bereiche als Klapp-Container, Hell/Dunkel): Skripte starten/beenden mit Live-Status und
   Ausgabe, Selbstoptimierung (Historie, Messwerte, Rücknahme), Ereignisse und Gedächtnis,
@@ -20,6 +20,10 @@ Spezifikation: [`projekt-anweisung.md`](projekt-anweisung.md) · Version: [`VERS
   Jede Domain – auch bei Weiterleitungen – wird geprüft: manuelle Festlegung, Blocklisten (HaGeZi TIF,
   URLhaus), KI-Bewertung durch das LLM (je Domain zwischengespeichert). Verlauf und Urteile in der
   Oberfläche. Suche: DuckDuckGo (ohne Key, lehnt automatisierte Anfragen aber oft ab), SearXNG oder Brave.
+- **Ressourcen-Limits und eigener Skript-Benutzer:** Kernel-Limits (Arbeitsspeicher, CPU-Zeit,
+  Prozesse, Dateigröße, CPU-Priorität) global und je Skript im Manifest (nur verschärfbar). Im
+  Container laufen Skripte als Benutzer `skript` ohne Geräte-Gruppen; Start und Signale nur über
+  feste Root-Hilfsskripte (`scripts/sandbox-run.sh`, `scripts/sandbox-signal.sh`).
 - **Freigaben (Human-in-the-Loop):** global schaltbar unter Konfiguration. Übernahme einer
   Selbständerung (mit Diff und Messwerten) und erster Aufruf einer neuen Domain (mit KI-Vorschlag)
   warten auf „Erlauben“/„Ablehnen“ in der Oberfläche; ohne Entscheidung gilt nach der Wartezeit

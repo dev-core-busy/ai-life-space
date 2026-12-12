@@ -108,6 +108,15 @@ anbieter = ""             # "" | fern | openai | fake
 url = ""
 sprache = "de"
 
+[sandbox]
+# Kernel-Limits je Skript (0 = unbegrenzt); im Manifest (limits:) je Skript nur verschärfbar.
+ram_mb = 2048             # Adressraum je Prozess
+cpu_s = 0                 # CPU-Sekunden je Prozess – 0 lassen für Dauerläufer
+prozesse = 256            # nur mit eigenem Skript-Benutzer wirksam (gilt für alle Skripte zusammen)
+dateigroesse_mb = 1024
+nice = 10                 # CPU-Priorität 0 … 19
+# benutzer = "skript"     # im Docker-Image voreingestellt (LIFESPACE_SANDBOX_BENUTZER)
+
 [freigabe]
 # Human-in-the-Loop: kritische Aktionen warten auf "Erlauben" in der Oberfläche.
 aktiv = false

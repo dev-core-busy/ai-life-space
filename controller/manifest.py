@@ -14,6 +14,8 @@ Beispiel::
                                  # letzte Ausgabezeile {"messwert": <Zahl>} = gemessener Wert
     messwert_richtung: hoch      # hoch | niedrig – was als besser gilt
     test_timeout: 300            # Sekunden
+    limits: {ram_mb: 512, cpu_s: 0, prozesse: 64, dateigroesse_mb: 100, nice: 15}
+                                 # nur strenger als die globalen Limits des Controllers
 
 Ohne Manifest gilt: Einstiegspunkt ``main.py`` oder ``main.sh``, kein Autostart, kein Neustart.
 """
@@ -31,7 +33,8 @@ DEFAULT_ENTRYPOINTS = ("main.py", "main.sh")
 RESTART_POLICIES = ("nie", "bei_fehler", "immer")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]*$")
 _KNOWN = {"einstiegspunkt", "ziel", "messwert", "autostart", "zeitplan", "neustart",
-          "max_neustarts", "ausloeser", "test", "messwert_richtung", "test_timeout"}
+          "max_neustarts", "ausloeser", "test", "messwert_richtung", "test_timeout", "limits"}
+LIMIT_KEYS = ("ram_mb", "cpu_s", "prozesse", "dateigroesse_mb", "nice")
 DIRECTIONS = ("hoch", "niedrig")
 
 
@@ -53,6 +56,7 @@ class Manifest:
     test: str = ""
     messwert_richtung: str = "hoch"
     test_timeout: int = 300
+    limits: dict = field(default_factory=dict)
     hat_manifest: bool = False
 
     def as_dict(self) -> dict:
@@ -129,6 +133,11 @@ def load(folder: Path) -> Manifest:
     except (TypeError, ValueError) as exc:
         raise ManifestError("test_timeout muss eine Zahl sein") from exc
 
+    limits = raw.get("limits") or {}
+    if not isinstance(limits, dict) or set(limits) - set(LIMIT_KEYS) \
+            or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in limits.values()):
+        raise ManifestError(f"limits muss ein Objekt mit {', '.join(LIMIT_KEYS)} (ganze Zahlen ≥ 0) sein")
+
     return Manifest(
         name=name,
         einstiegspunkt=entry,
@@ -142,5 +151,6 @@ def load(folder: Path) -> Manifest:
         test=test,
         messwert_richtung=richtung,
         test_timeout=test_timeout,
+        limits=limits,
         hat_manifest=True,
     )

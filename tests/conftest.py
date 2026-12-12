@@ -101,3 +101,12 @@ def controller_factory():
     yield _start
     for rc in running:
         rc.close()
+
+
+def pytest_runtest_logreport(report):
+    """Jeden Fehlschlag mit vollständigem Bericht festhalten – auch seltene Ausreißer."""
+    if report.failed:
+        log = Path(__file__).parent / ".fehlschlaege.log"
+        with log.open("a") as fh:
+            fh.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} {report.nodeid} ({report.when})\n")
+            fh.write(str(report.longrepr)[-6000:] + "\n")

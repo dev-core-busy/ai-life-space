@@ -82,6 +82,26 @@ class SandboxManager:
         return task
 
     # -- Verzeichnis ------------------------------------------------------
+    def prepare_permissions(self):
+        """Mit eigenem Skript-Benutzer: gemeinsame Gruppe, Gruppenschreibrecht, setgid auf Verzeichnissen."""
+        if not self.cfg.sandbox.benutzer:
+            return
+        os.umask(0o002)
+        for root in (self.cfg.life_space_dir, self.cfg.data_dir / "proben"):
+            root.mkdir(parents=True, exist_ok=True)
+            for dirpath, dirnames, filenames in os.walk(root):
+                for d in [dirpath]:
+                    try:
+                        os.chmod(d, os.stat(d).st_mode | 0o2070)
+                    except PermissionError:
+                        pass
+                for f in filenames:
+                    p = os.path.join(dirpath, f)
+                    try:
+                        os.chmod(p, os.stat(p).st_mode | 0o060)
+                    except (PermissionError, FileNotFoundError):
+                        pass
+
     def init_life_space(self):
         """Legt life-space/ an und kopiert beim ersten Mal die Beispiele hinein."""
         ls = self.cfg.life_space_dir
@@ -116,11 +136,41 @@ class SandboxManager:
         return sorted(out)
 
     # -- bwrap --------------------------------------------------------------
+    def effective_limits(self, mf: Manifest) -> dict[str, int]:
+        """Globale Limits, vom Manifest nur verschärfbar (0 = unbegrenzt)."""
+        sb = self.cfg.sandbox
+        out = {}
+        for k in ("ram_mb", "cpu_s", "prozesse", "dateigroesse_mb"):
+            g, m = getattr(sb, k), int(mf.limits.get(k, 0) or 0)
+            out[k] = min(x for x in (g, m) if x) if (g or m) else 0
+        out["nice"] = max(sb.nice, min(int(mf.limits.get("nice", 0) or 0), 19))
+        return out
+
+    def _prefix(self, mf: Manifest) -> list[str]:
+        """Limits und Benutzerwechsel vor bwrap."""
+        lim = self.effective_limits(mf)
+        if self.cfg.sandbox.benutzer:
+            return ["sudo", "-n", self.cfg.sandbox.helfer_start, str(lim["ram_mb"]), str(lim["cpu_s"]),
+                    str(lim["prozesse"]), str(lim["dateigroesse_mb"]), str(lim["nice"]), "--"]
+        if shutil.which("prlimit") is None:
+            return []
+        args = ["prlimit"]
+        if lim["ram_mb"]:
+            args.append(f"--as={lim['ram_mb'] * 1024 * 1024}")
+        if lim["cpu_s"]:
+            args.append(f"--cpu={lim['cpu_s']}")
+        if lim["dateigroesse_mb"]:
+            args.append(f"--fsize={lim['dateigroesse_mb'] * 1024 * 1024}")
+        # --nproc ohne eigenen Benutzer nicht: es zählte auch die Prozesse des Controllers
+        return args + ["--", "nice", "-n", str(lim["nice"])]
+
     def build_command(self, name: str, mf: Manifest | None = None, *, life_space: Path | None = None,
                       entry: str | None = None, extra_env: dict[str, str] | None = None) -> list[str]:
         mf = mf or self.manifest(name)
         entry = entry or mf.einstiegspunkt
-        cmd = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session",
+        prefix = self._prefix(mf)
+        # Im Benutzermodus setzt das Hilfsskript /usr/bin/bwrap selbst davor (es startet nur bwrap).
+        cmd = prefix + ([] if self.cfg.sandbox.benutzer else ["bwrap"]) + ["--unshare-all", "--die-with-parent", "--new-session",
                "--hostname", "life-space", "--cap-drop", "ALL"]
         # Runtimes read-only; Debian nutzt merged-/usr (bin, lib … sind Symlinks).
         cmd += ["--ro-bind", "/usr", "/usr"]
@@ -257,10 +307,17 @@ class SandboxManager:
         return out
 
     def _signal_tree(self, run: ScriptRun, sig: int):
-        for pid in self._descendants(run.proc.pid):
+        pids = self._descendants(run.proc.pid)
+        if self.cfg.sandbox.benutzer:
+            # Prozesse des Skript-Benutzers darf nur das Root-Hilfsskript signalisieren
+            import subprocess
+            name = {signal.SIGSTOP: "STOP", signal.SIGCONT: "CONT", signal.SIGKILL: "KILL"}[sig]
+            subprocess.run(["sudo", "-n", self.cfg.sandbox.helfer_signal, name, *map(str, pids)],
+                           check=False, capture_output=True, timeout=10)
+        for pid in pids:
             try:
                 os.kill(pid, sig)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 pass
 
     def pause(self, name: str) -> ScriptRun:
@@ -291,11 +348,15 @@ class SandboxManager:
         if run is None or not run.running:
             raise SandboxError(f"Skript {name!r} läuft nicht")
         run.stopped_manually = True
-        # SIGKILL an bwrap; --die-with-parent beendet alles in der Sandbox.
+        # SIGKILL an bwrap (bzw. sudo); --die-with-parent beendet alles in der Sandbox.
+        if run.paused:
+            self._signal_tree(run, signal.SIGCONT)
         try:
             os.killpg(run.proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
+        if self.cfg.sandbox.benutzer:
+            self._signal_tree(run, signal.SIGKILL)
         await run.proc.wait()
         while run.returncode is None:
             await asyncio.sleep(0.01)
@@ -390,6 +451,7 @@ class SandboxManager:
                 "name": name,
                 "running": bool(run and run.running),
                 "pausiert": bool(run and run.running and run.paused),
+                "benutzer": self.cfg.sandbox.benutzer or None,
                 "pid": run.proc.pid if run else None,
                 "started": run.started if run else None,
                 "ended": run.ended if run else None,

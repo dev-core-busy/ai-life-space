@@ -84,6 +84,7 @@ class Controller:
             except MountError as exc:
                 log.error("Netzlaufwerk konnte nicht eingehängt werden: %s – Skripte bleiben gesperrt", exc)
         if self.mount.start_block_reason() is None:
+            self.sandbox.prepare_permissions()
             self.sandbox.init_life_space()
             await self.git.init()
         await self.packages.ensure_venv()

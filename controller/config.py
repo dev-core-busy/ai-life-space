@@ -93,6 +93,27 @@ class LLMConfig:
         self.timeout = max(10.0, min(float(self.timeout or 180), 1800.0))
 
 
+LIMIT_KEYS = ("ram_mb", "cpu_s", "prozesse", "dateigroesse_mb", "nice")
+
+
+@dataclass
+class SandboxConfig:
+    """Kernel-Limits je Skript (0 = unbegrenzt) und optional ein eigener Benutzer für die Skripte."""
+    benutzer: str = ""             # "" = gleicher Benutzer wie der Controller; im Container "skript"
+    ram_mb: int = 2048             # Adressraum je Prozess
+    cpu_s: int = 0                 # CPU-Sekunden je Prozess (0 = unbegrenzt – Dauerläufer!)
+    prozesse: int = 256            # Prozesse/Threads (nur mit eigenem Benutzer wirksam, gilt für alle Skripte)
+    dateigroesse_mb: int = 1024    # größte schreibbare Datei
+    nice: int = 10                 # CPU-Priorität (0 … 19, höher = nachrangiger)
+    helfer_start: str = "/usr/local/sbin/ai-life-space-run"
+    helfer_signal: str = "/usr/local/sbin/ai-life-space-signal"
+
+    def __post_init__(self):
+        for k in LIMIT_KEYS:
+            setattr(self, k, max(0, int(getattr(self, k))))
+        self.nice = min(self.nice, 19)
+
+
 @dataclass
 class WebConfig:
     host: str = "127.0.0.1"
@@ -114,6 +135,7 @@ class Config:
     internet: InternetConfig = field(default_factory=InternetConfig)
     hardware: HardwareConfig = field(default_factory=HardwareConfig)
     freigabe: FreigabeConfig = field(default_factory=FreigabeConfig)
+    sandbox: SandboxConfig = field(default_factory=SandboxConfig)
     web: WebConfig = field(default_factory=WebConfig)
     config_path: Path = ROOT / "config" / "controller.toml"
     secrets_path: Path = ROOT / "config" / "secrets.toml"
@@ -226,6 +248,8 @@ def load(config_path: Path | None = None, secrets_path: Path | None = None) -> C
         internet=internet_from_raw(raw.get("internet", {}), secrets.get("internet", {})),
         hardware=hardware_from_raw(raw, secrets),
         freigabe=FreigabeConfig(**raw.get("freigabe", {})),
+        sandbox=SandboxConfig(**{"benutzer": os.environ.get("LIFESPACE_SANDBOX_BENUTZER", ""),
+                                 **raw.get("sandbox", {})}),
         web=WebConfig(host=os.environ.get("LIFESPACE_WEB_HOST", web.get("host", "127.0.0.1")),
                       port=int(os.environ.get("LIFESPACE_WEB_PORT", web.get("port", 8080)))),
         config_path=target_config,

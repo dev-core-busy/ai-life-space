@@ -116,8 +116,12 @@ class Client:
 
     def _send(self, obj: dict):
         frame = protocol.encode_json(obj)
-        with self._send_lock:
-            self._sock.sendall(frame)
+        try:
+            with self._send_lock:
+                self._sock.sendall(frame)
+        except OSError as exc:      # z. B. BrokenPipe, wenn der Controller die Verbindung schließt
+            self._closed = True
+            raise LifespaceError(protocol.CONTROLLER_ERROR, f"Verbindung zum Controller getrennt ({exc})") from exc
 
     # -- öffentlich -----------------------------------------------------
     def start(self, method: str, params: dict | None = None,
@@ -128,7 +132,12 @@ class Client:
         call = PendingCall(on_notify)
         with self._lock:
             self._pending[rid] = call
-        self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}})
+        try:
+            self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}})
+        except LifespaceError:
+            with self._lock:
+                self._pending.pop(rid, None)
+            raise
         return call
 
     def call(self, method: str, params: dict | None = None, timeout: float | None = None) -> Any:

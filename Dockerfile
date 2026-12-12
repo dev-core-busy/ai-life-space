@@ -14,9 +14,18 @@ RUN apt-get update \
 # die Sandbox sieht kein /dev.
 RUN groupadd -g "${GID}" lifespace \
  && useradd -m -u "${UID}" -g "${GID}" -G audio,video -s /bin/bash lifespace
+# Skripte laufen als eigener Benutzer "skript": keine Geräte-Gruppen, nur die gemeinsame Gruppe
+# "lifespace" (Zugriff auf life-space/ und den IPC-Socket). Start und Signale nur über feste
+# Root-Hilfsskripte, die ausschließlich bwrap starten bzw. nur Prozesse von "skript" signalisieren.
+RUN useradd -M -u 1001 -g "${GID}" -s /usr/sbin/nologin skript
 COPY scripts/mount-helper.sh /usr/local/sbin/ai-life-space-mount
-RUN chmod 0755 /usr/local/sbin/ai-life-space-mount \
- && echo "lifespace ALL=(root) NOPASSWD: /usr/local/sbin/ai-life-space-mount" > /etc/sudoers.d/ai-life-space \
+COPY scripts/sandbox-run.sh /usr/local/sbin/ai-life-space-run
+COPY scripts/sandbox-signal.sh /usr/local/sbin/ai-life-space-signal
+RUN chmod 0755 /usr/local/sbin/ai-life-space-mount /usr/local/sbin/ai-life-space-run /usr/local/sbin/ai-life-space-signal \
+ && printf '%s\n' \
+      "Defaults:lifespace !use_pty, !syslog" \
+      "lifespace ALL=(root) NOPASSWD: /usr/local/sbin/ai-life-space-mount, /usr/local/sbin/ai-life-space-run, /usr/local/sbin/ai-life-space-signal" \
+      > /etc/sudoers.d/ai-life-space \
  && chmod 0440 /etc/sudoers.d/ai-life-space \
  && visudo -cf /etc/sudoers.d/ai-life-space
 
@@ -31,7 +40,8 @@ RUN mkdir -p /app/data /app/life-space /app/config /run/ai-life-space \
  && chown -R lifespace:lifespace /app /run/ai-life-space
 
 USER lifespace
-ENV LIFESPACE_WEB_HOST=0.0.0.0 \
+ENV LIFESPACE_SANDBOX_BENUTZER=skript \
+    LIFESPACE_WEB_HOST=0.0.0.0 \
     LIFESPACE_WEB_PORT=8080 \
     PYTHONUNBUFFERED=1
 EXPOSE 8080
