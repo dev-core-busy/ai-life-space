@@ -1,0 +1,14 @@
+# Sandbox-Verzeichnis der Skripte (nicht Teil des Projekts)
+/life-space/
+
+# Laufzeitdaten des Controllers
+/data/
+
+# Zugangsdaten
+/config/secrets*
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
