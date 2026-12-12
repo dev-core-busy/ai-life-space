@@ -1,4 +1,4 @@
-"""Controller: verbindet Sandbox, IPC, LLM, Pakete und Audit."""
+"""Controller: verbindet Sandbox, IPC, LLM, Pakete, Git, Netzlaufwerk, Audit und Weboberfläche."""
 
 from __future__ import annotations
 
@@ -9,31 +9,44 @@ import signal
 
 from lifespace import protocol
 
-from . import __version__
+from . import __version__, settings
 from .audit import Audit
 from .config import Config
+from .gitstore import GitError, LifeSpaceGit
 from .ipc import CallContext, RpcError, RpcServer
 from .llm import LLMError, LLMService, RateLimitExceeded
+from .mount import MountError, NetworkMount
 from .packages import PackageError, Packages
 from .sandbox import SandboxError, SandboxManager
 
 log = logging.getLogger("controller")
+MOUNT_CHECK_INTERVAL = 5.0
+
+
+def _err(exc: Exception, code: int = protocol.CONTROLLER_ERROR) -> RpcError:
+    return RpcError(code, str(exc))
 
 
 class Controller:
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config, *, web: bool = False):
         self.cfg = cfg
         self.audit = Audit(cfg.db_path)
         self.llm = LLMService(cfg.llm)
         self.packages = Packages(cfg.venv_dir)
-        self.sandbox = SandboxManager(cfg)
+        self.mount = NetworkMount(cfg.netzlaufwerk, cfg.life_space_dir, cfg.data_dir)
+        self.sandbox = SandboxManager(cfg, start_guard=self.mount.start_block_reason)
+        self.git = LifeSpaceGit(cfg.git_dir, cfg.life_space_dir)
         self.ipc = RpcServer(
             cfg.ipc_socket, self._script_methods(), mode=0o660,
             identify=self.sandbox.identify, allow_unidentified=cfg.allow_unidentified,
             audit=self.audit.ipc,
         )
-        self.admin = RpcServer(cfg.admin_socket, self._admin_methods(), mode=0o600,
+        self.admin_methods = self._admin_methods()
+        self.admin = RpcServer(cfg.admin_socket, self.admin_methods, mode=0o600,
                                audit=lambda *a: self.audit.ipc("admin", *a[1:]))
+        self.web_enabled = web
+        self._web_server = None
+        self._tasks: list[asyncio.Task] = []
         self._stop = asyncio.Event()
 
     # -- Lebenszyklus -------------------------------------------------------
@@ -41,14 +54,31 @@ class Controller:
         self.cfg.data_dir.mkdir(parents=True, exist_ok=True)
         self.cfg.runtime_dir.mkdir(parents=True, exist_ok=True)
         self.cfg.ipc_dir.mkdir(parents=True, exist_ok=True)
-        self.sandbox.init_life_space()
+        if self.mount.enabled and not self.mount.is_mounted():
+            try:
+                await self.mount.mount()
+                log.info("Netzlaufwerk eingehängt: %s", self.cfg.netzlaufwerk.quelle)
+            except MountError as exc:
+                log.error("Netzlaufwerk konnte nicht eingehängt werden: %s – Skripte bleiben gesperrt", exc)
+        if self.mount.start_block_reason() is None:
+            self.sandbox.init_life_space()
+            await self.git.init()
         await self.packages.ensure_venv()
         await self.ipc.start()
         await self.admin.start()
-        log.info("Controller %s läuft. IPC: %s  Admin: %s", __version__, self.cfg.ipc_socket,
-                 self.cfg.admin_socket)
+        if self.mount.enabled:
+            self._tasks.append(asyncio.create_task(self._watch_mount(), name="mount-watch"))
+        if self.web_enabled:
+            await self._start_web()
+        started = await self.sandbox.autostart()
+        log.info("Controller %s läuft. IPC: %s  Admin: %s%s", __version__, self.cfg.ipc_socket,
+                 self.cfg.admin_socket, f"  Autostart: {', '.join(started)}" if started else "")
 
     async def stop(self):
+        for t in self._tasks:
+            t.cancel()
+        if self._web_server:
+            self._web_server.should_exit = True
         await self.sandbox.stop_all()
         await self.ipc.close()
         await self.admin.close()
@@ -65,6 +95,26 @@ class Controller:
         finally:
             log.info("Controller wird beendet")
             await self.stop()
+
+    async def _start_web(self):
+        import uvicorn
+
+        from .web import create_app
+
+        config = uvicorn.Config(create_app(self), host=self.cfg.web.host, port=self.cfg.web.port,
+                                log_level="warning", lifespan="off")
+        self._web_server = uvicorn.Server(config)
+        self._web_server.install_signal_handlers = lambda: None
+        self._tasks.append(asyncio.create_task(self._web_server.serve()))
+        log.info("Weboberfläche: http://%s:%d/", self.cfg.web.host, self.cfg.web.port)
+
+    async def _watch_mount(self):
+        """Fehlt das Netzlaufwerk, werden laufende Skripte gestoppt."""
+        while True:
+            await asyncio.sleep(MOUNT_CHECK_INTERVAL)
+            if self.mount.start_block_reason() and self.sandbox.any_running():
+                log.error("Netzlaufwerk fehlt – alle Skripte werden gestoppt")
+                await self.sandbox.stop_all()
 
     # -- Methoden für Skripte ----------------------------------------------
     def _script_methods(self):
@@ -92,11 +142,11 @@ class Controller:
             result = await self.llm.chat(params.get("messages"), params.get("tools"),
                                          params.get("max_tokens"), on_delta if stream else None)
         except ValueError as exc:
-            raise RpcError(protocol.INVALID_PARAMS, str(exc)) from exc
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
         except RateLimitExceeded as exc:
-            raise RpcError(protocol.RATE_LIMITED, str(exc)) from exc
+            raise _err(exc, protocol.RATE_LIMITED) from exc
         except LLMError as exc:
-            raise RpcError(protocol.UPSTREAM_ERROR, str(exc)) from exc
+            raise _err(exc, protocol.UPSTREAM_ERROR) from exc
         u = result["usage"]
         self.audit.llm_usage(ctx.script, u["input_tokens"], u["output_tokens"])
         return result
@@ -107,26 +157,57 @@ class Controller:
             result = await self.packages.install(spec)
         except PackageError as exc:
             self.audit.package(ctx.script, str(spec), "error", str(exc))
-            raise RpcError(protocol.CONTROLLER_ERROR, str(exc)) from exc
+            raise _err(exc) from exc
         self.audit.package(ctx.script, result["spec"], "ok", result["output"])
         return result
 
     async def _packages_list(self, ctx: CallContext, params):
         return await self.packages.list()
 
-    # -- Verwaltung (Admin-Socket, nicht in der Sandbox) --------------------
+    # -- Verwaltung (Admin-Socket und Weboberfläche, nie in der Sandbox) ----
     def _admin_methods(self):
         return {
             "controller.status": self._a_status,
             "script.list": self._a_list,
+            "script.manifest": self._a_manifest,
             "script.start": self._a_start,
             "script.stop": self._a_stop,
             "script.logs": self._a_logs,
             "llm.status": self._a_llm,
+            "llm.test": self._a_llm_test,
             "packages.install": self._packages_install,
             "packages.list": self._packages_list,
             "audit.tail": self._a_audit,
+            "git.status": self._a_git_status,
+            "git.commit": self._a_git_commit,
+            "git.log": self._a_git_log,
+            "git.diff": self._a_git_diff,
+            "git.rollback": self._a_git_rollback,
+            "mount.status": self._a_mount_status,
+            "mount.mount": self._a_mount,
+            "mount.umount": self._a_umount,
+            "config.get": self._a_config_get,
+            "config.set": self._a_config_set,
         }
+
+    async def call_admin(self, method: str, params: dict | None = None):
+        """Direkter Aufruf (Weboberfläche) mit Audit."""
+        import time
+
+        from .ipc import CallContext as Ctx, Connection
+
+        handler = self.admin_methods.get(method)
+        if handler is None:
+            raise RpcError(protocol.METHOD_NOT_FOUND, f"Unbekannte Methode: {method}")
+        started = time.monotonic()
+        status, detail = "ok", None
+        try:
+            return await handler(Ctx(Connection(None, None, "web"), None), params or {})
+        except RpcError as exc:
+            status, detail = "error", exc.message
+            raise
+        finally:
+            self.audit.ipc("web", method, status, int((time.monotonic() - started) * 1000), detail)
 
     async def _a_status(self, ctx, params):
         return {
@@ -136,34 +217,132 @@ class Controller:
             "ipc_socket": str(self.cfg.ipc_socket),
             "bwrap": shutil.which("bwrap") is not None,
             "llm": self.llm.status(),
+            "netzlaufwerk": self.mount.status(),
+            "skripte_gesperrt": self.mount.start_block_reason(),
             "scripts": self.sandbox.status(),
         }
 
     async def _a_list(self, ctx, params):
         return self.sandbox.status()
 
+    async def _a_manifest(self, ctx, params):
+        try:
+            return self.sandbox.manifest(params.get("name", "")).as_dict()
+        except SandboxError as exc:
+            raise _err(exc) from exc
+
     async def _a_start(self, ctx, params):
         try:
             run = await self.sandbox.start(params.get("name", ""))
         except SandboxError as exc:
-            raise RpcError(protocol.CONTROLLER_ERROR, str(exc)) from exc
+            raise _err(exc) from exc
         return {"name": run.name, "pid": run.proc.pid}
 
     async def _a_stop(self, ctx, params):
         try:
             run = await self.sandbox.stop(params.get("name", ""))
         except SandboxError as exc:
-            raise RpcError(protocol.CONTROLLER_ERROR, str(exc)) from exc
+            raise _err(exc) from exc
         return {"name": run.name, "returncode": run.returncode}
 
     async def _a_logs(self, ctx, params):
-        return {"log": self.sandbox.tail_log(params.get("name", ""), int(params.get("lines", 100)))}
+        try:
+            return {"log": self.sandbox.tail_log(params.get("name", ""), int(params.get("lines", 100)))}
+        except SandboxError as exc:
+            raise _err(exc) from exc
 
     async def _a_llm(self, ctx, params):
         return self.llm.status()
+
+    async def _a_llm_test(self, ctx, params):
+        prompt = str(params.get("prompt") or "Antworte nur mit: OK")
+        try:
+            r = await self.llm.chat([{"role": "user", "content": prompt}], max_tokens=params.get("max_tokens"))
+        except (LLMError, ValueError) as exc:
+            raise _err(exc, protocol.UPSTREAM_ERROR) from exc
+        return {"antwort": r["content"].strip(), "usage": r["usage"], "stop_reason": r["stop_reason"]}
 
     async def _a_audit(self, ctx, params):
         try:
             return self.audit.tail(params.get("table", "ipc_log"), int(params.get("limit", 50)))
         except ValueError as exc:
-            raise RpcError(protocol.INVALID_PARAMS, str(exc)) from exc
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
+
+    # Git
+    def _git_ready(self):
+        if grund := self.mount.start_block_reason():
+            raise RpcError(protocol.CONTROLLER_ERROR, grund)
+
+    async def _a_git_status(self, ctx, params):
+        self._git_ready()
+        await self.git.init()
+        return await self.git.status()
+
+    async def _a_git_commit(self, ctx, params):
+        self._git_ready()
+        try:
+            return await self.git.commit(str(params.get("nachricht") or ""))
+        except GitError as exc:
+            raise _err(exc) from exc
+
+    async def _a_git_log(self, ctx, params):
+        self._git_ready()
+        return await self.git.log(int(params.get("limit", 20)))
+
+    async def _a_git_diff(self, ctx, params):
+        self._git_ready()
+        try:
+            return {"diff": await self.git.diff(params.get("commit") or None)}
+        except GitError as exc:
+            raise _err(exc) from exc
+
+    async def _a_git_rollback(self, ctx, params):
+        self._git_ready()
+        if self.sandbox.any_running():
+            raise RpcError(protocol.CONTROLLER_ERROR, "Rollback nur, wenn kein Skript läuft")
+        try:
+            return await self.git.rollback(str(params.get("commit") or ""), bool(params.get("verwerfen")))
+        except GitError as exc:
+            raise _err(exc) from exc
+
+    # Netzlaufwerk
+    async def _a_mount_status(self, ctx, params):
+        return self.mount.status()
+
+    async def _a_mount(self, ctx, params):
+        try:
+            st = await self.mount.mount()
+        except MountError as exc:
+            raise _err(exc) from exc
+        self.sandbox.init_life_space()
+        await self.git.init()
+        return st
+
+    async def _a_umount(self, ctx, params):
+        if self.sandbox.any_running():
+            raise RpcError(protocol.CONTROLLER_ERROR, "Aushängen nur, wenn kein Skript läuft")
+        try:
+            return await self.mount.umount()
+        except MountError as exc:
+            raise _err(exc) from exc
+
+    # Konfiguration
+    async def _a_config_get(self, ctx, params):
+        return settings.current(self.cfg)
+
+    async def _a_config_set(self, ctx, params):
+        try:
+            new_llm, new_nl = settings.save(self.cfg, params)
+        except (ValueError, TypeError) as exc:
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
+        old_llm = self.llm
+        self.cfg.llm = new_llm
+        self.llm = LLMService(new_llm)
+        self.llm.limiter._events = old_llm.limiter._events  # Verbrauch bleibt erhalten
+        await old_llm.close()
+        self.cfg.netzlaufwerk = new_nl
+        self.mount.cfg = new_nl
+        if new_nl.aktiv and not any(t.get_name() == "mount-watch" for t in self._tasks):
+            t = asyncio.create_task(self._watch_mount(), name="mount-watch")
+            self._tasks.append(t)
+        return settings.current(self.cfg)

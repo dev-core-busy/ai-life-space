@@ -1,0 +1,31 @@
+# ai-life-space:  docker compose up -d --build   →  http://127.0.0.1:8080/
+services:
+  ai-life-space:
+    build:
+      context: .
+      args:
+        UID: ${LIFESPACE_UID:-1000}
+        GID: ${LIFESPACE_GID:-1000}
+    image: ai-life-space:latest
+    container_name: ai-life-space
+    init: true
+    restart: unless-stopped
+    ports:
+      # Standard nur lokal erreichbar; für Zugriff aus dem Netz LIFESPACE_BIND=0.0.0.0 setzen.
+      - "${LIFESPACE_BIND:-127.0.0.1}:${LIFESPACE_PORT:-8080}:8080"
+    volumes:
+      - ./config:/app/config          # controller.toml, secrets.toml, Zertifikat (gitignored)
+      - ./data:/app/data              # SQLite, Git von life-space, Paket-venv, Logs
+      - ./life-space:/app/life-space  # Sandbox-Verzeichnis der Skripte
+    # bubblewrap im Container braucht User-Namespaces und ein eigenes /proc:
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
+      - systempaths=unconfined
+    # Nur für das optionale Netzlaufwerk (mount im Container über das Hilfsskript):
+    cap_add:
+      - SYS_ADMIN
+    # Hardware (ab 0.5), z. B.:
+    # devices:
+    #   - /dev/video0:/dev/video0
+    #   - /dev/snd:/dev/snd

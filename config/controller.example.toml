@@ -43,3 +43,17 @@ requests_per_day = 0
 tokens_per_minute = 0
 tokens_per_hour = 0
 tokens_per_day = 0
+
+[netzlaufwerk]
+# life-space/ optional auf ein Netzlaufwerk legen. Eingehängt wird vom Controller über das
+# Hilfsskript /usr/local/sbin/ai-life-space-mount (im Docker-Image enthalten).
+# Zugangsdaten (cifs: benutzer, passwort, domain) gehören in config/secrets.toml.
+aktiv = false
+typ = "nfs"          # nfs | nfs4 | cifs
+quelle = ""          # nfs: "server:/export"   cifs: "//server/freigabe"
+optionen = ""
+
+[web]
+# Weboberfläche des Controllers. Im Docker-Container per LIFESPACE_WEB_HOST=0.0.0.0 überschrieben.
+host = "127.0.0.1"
+port = 8080

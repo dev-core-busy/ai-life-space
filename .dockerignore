@@ -1,0 +1,16 @@
+# Nie ins Image: Geheimnisse und lokale Konfiguration (werden zur Laufzeit gemountet)
+config/controller.toml
+config/secrets.toml
+config/*.pem
+config/*.key
+config/.*.tmp*
+.env
+# Laufzeitdaten und Werkzeuge
+.git
+.venv
+venv
+data
+life-space
+**/__pycache__
+**/*.pyc
+.pytest_cache

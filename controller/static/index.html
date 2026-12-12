@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ai-life-space Controller</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #fff; --text: #1d232b; --muted: #667085; --line: #e3e6eb;
+    --accent: #2f6fdb; --ok: #1f8a4c; --warn: #b7791f; --err: #c0392b; --mono: ui-monospace, "SFMono-Regular", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14171c; --panel: #1c2027; --text: #e6e9ee; --muted: #9aa3af; --line: #2c323b; --accent: #5b93f0; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  header .version { color: var(--muted); font-size: 12px; }
+  nav { display: flex; gap: 4px; margin-left: 12px; }
+  nav button { background: none; border: 0; padding: 6px 12px; border-radius: 6px; color: var(--muted); cursor: pointer; font: inherit; }
+  nav button.active { background: var(--bg); color: var(--text); font-weight: 600; }
+  #live { margin-left: auto; font-size: 12px; color: var(--muted); }
+  #live::before { content: "●"; margin-right: 6px; color: var(--err); }
+  #live.on::before { color: var(--ok); }
+  main { padding: 20px; max-width: 1200px; margin: 0 auto; }
+  section { display: none; } section.active { display: block; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .card, .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
+  .card .label { color: var(--muted); font-size: 12px; }
+  .card .value { font-size: 15px; font-weight: 600; margin-top: 2px; overflow-wrap: anywhere; }
+  .panel { margin-bottom: 16px; }
+  .panel h2 { font-size: 14px; margin: 0 0 10px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  tr.sel td { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+  button.btn { font: inherit; padding: 5px 11px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; }
+  button.btn:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { color: var(--err); }
+  button:disabled { opacity: .5; cursor: default; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; background: var(--bg); color: var(--muted); }
+  .badge.ok { color: var(--ok); } .badge.warn { color: var(--warn); } .badge.err { color: var(--err); }
+  pre { font: 12px/1.4 var(--mono); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; overflow: auto; max-height: 420px; margin: 0; white-space: pre-wrap; }
+  pre .add { color: var(--ok); } pre .del { color: var(--err); } pre .hunk { color: var(--accent); }
+  form.grid { display: grid; grid-template-columns: 200px 1fr; gap: 8px 14px; align-items: center; }
+  form.grid label { color: var(--muted); }
+  input, select, textarea { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); width: 100%; }
+  input[type=checkbox] { width: auto; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .muted { color: var(--muted); }
+  .mono { font-family: var(--mono); font-size: 12px; }
+  #toast { position: fixed; bottom: 18px; right: 18px; max-width: 460px; padding: 10px 14px; border-radius: 8px; background: var(--text); color: var(--bg); display: none; white-space: pre-wrap; }
+  #toast.err { background: var(--err); color: #fff; }
+  .alert { padding: 8px 12px; border-radius: 6px; background: color-mix(in srgb, var(--warn) 15%, transparent); margin-bottom: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ai-life-space</h1><span class="version" id="version"></span>
+  <nav>
+    <button data-tab="skripte" class="active">Skripte</button>
+    <button data-tab="git">Versionierung</button>
+    <button data-tab="config">Konfiguration</button>
+    <button data-tab="pakete">Pakete</button>
+    <button data-tab="audit">Audit-Log</button>
+  </nav>
+  <span id="live">getrennt</span>
+</header>
+<main>
+  <!-- Skripte -->
+  <section id="skripte" class="active">
+    <div id="sperre" class="alert" hidden></div>
+    <div class="cards">
+      <div class="card"><div class="label">LLM</div><div class="value" id="c-llm">–</div></div>
+      <div class="card"><div class="label">LLM-Verbrauch heute</div><div class="value" id="c-usage">–</div></div>
+      <div class="card"><div class="label">Skripte aktiv</div><div class="value" id="c-running">–</div></div>
+      <div class="card"><div class="label">Netzlaufwerk</div><div class="value" id="c-mount">–</div></div>
+    </div>
+    <div class="panel">
+      <h2>Skripte in life-space/</h2>
+      <table><thead><tr><th>Name</th><th>Status</th><th>Ziel</th><th>Neustart</th><th>Autostart</th><th></th></tr></thead>
+        <tbody id="scripts"></tbody></table>
+    </div>
+    <div class="panel" id="logpanel" hidden>
+      <div class="row"><h2 style="margin:0">Ausgabe: <span id="logname"></span></h2>
+        <span class="muted" style="margin-left:auto">aktualisiert automatisch</span></div>
+      <pre id="log" style="margin-top:10px"></pre>
+    </div>
+  </section>
+
+  <!-- Versionierung -->
+  <section id="git">
+    <div class="panel">
+      <h2>Offene Änderungen</h2>
+      <table><tbody id="git-status"></tbody></table>
+      <div class="row" style="margin-top:10px">
+        <input id="commit-msg" placeholder="Commit-Nachricht" style="flex:1">
+        <button class="btn primary" id="commit-btn">Stand sichern (Commit)</button>
+        <button class="btn" id="diff-open">Änderungen anzeigen</button>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Historie</h2>
+      <table><thead><tr><th>Commit</th><th>Datum</th><th>Nachricht</th><th>Umfang</th><th></th></tr></thead>
+        <tbody id="git-log"></tbody></table>
+    </div>
+    <div class="panel" id="diffpanel" hidden><h2 id="difftitle">Diff</h2><pre id="diff"></pre></div>
+  </section>
+
+  <!-- Konfiguration -->
+  <section id="config">
+    <div class="panel">
+      <h2>LLM <span class="muted" style="font-weight:400">– genau eins für das ganze System</span></h2>
+      <form class="grid" id="llm-form" autocomplete="off">
+        <label>Anbieter</label><select name="provider"></select>
+        <label>Modell</label><input name="model">
+        <label>API-URL</label><input name="api_url" placeholder="leer = Standard des Anbieters">
+        <label>API-Key</label><input name="api_key" type="password" placeholder="leer = unverändert">
+        <label>System-Prompt</label><textarea name="system_prompt" rows="3"></textarea>
+        <label>Denktiefe</label><select name="reasoning_effort"></select>
+        <label>Temperature</label><input name="temperature" placeholder="auto oder 0.0 … 2.0">
+        <label>Tools per Prompt</label><input name="prompt_tool_calling" type="checkbox">
+        <label>Max. Tokens</label><input name="max_tokens" type="number" min="256" max="131072">
+        <label>Timeout (s)</label><input name="timeout" type="number" min="10" max="1800">
+        <label>Zertifikatsanker</label><input name="cert_file" placeholder="z. B. config/llm-cert.pem">
+        <label>Hostname prüfen</label><input name="cert_check_hostname" type="checkbox">
+        <label>Anthropic-Ersatzmodell</label><input name="anthropic_fallbacks" type="checkbox">
+        <label>Limits</label>
+        <div class="row" id="limits"></div>
+      </form>
+      <div class="row" style="margin-top:12px">
+        <button class="btn primary" id="llm-save">Speichern</button>
+        <button class="btn" id="llm-test">Verbindung testen</button>
+        <span class="muted" id="llm-key-state"></span>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Netzlaufwerk für life-space/</h2>
+      <form class="grid" id="nl-form" autocomplete="off">
+        <label>Aktiv</label><input name="aktiv" type="checkbox">
+        <label>Typ</label><select name="typ"></select>
+        <label>Quelle</label><input name="quelle" placeholder="nfs: server:/export   cifs: //server/freigabe">
+        <label>Mount-Optionen</label><input name="optionen" placeholder="z. B. vers=4.2 oder vers=3.0">
+        <label>Benutzer (cifs)</label><input name="benutzer">
+        <label>Passwort (cifs)</label><input name="passwort" type="password" placeholder="leer = unverändert">
+        <label>Domäne (cifs)</label><input name="domain">
+      </form>
+      <div class="row" style="margin-top:12px">
+        <button class="btn primary" id="nl-save">Speichern</button>
+        <button class="btn" id="nl-mount">Einhängen</button>
+        <button class="btn" id="nl-umount">Aushängen</button>
+        <span class="muted" id="nl-state"></span>
+      </div>
+    </div>
+    <p class="muted mono" id="config-file"></p>
+  </section>
+
+  <!-- Pakete -->
+  <section id="pakete">
+    <div class="panel">
+      <h2>Python-Pakete für die Skripte</h2>
+      <div class="row"><input id="pkg-spec" placeholder="z. B. numpy oder requests>=2" style="flex:1">
+        <button class="btn primary" id="pkg-install">Installieren</button></div>
+      <table style="margin-top:12px"><thead><tr><th>Paket</th><th>Version</th></tr></thead><tbody id="pkgs"></tbody></table>
+    </div>
+  </section>
+
+  <!-- Audit -->
+  <section id="audit">
+    <div class="panel">
+      <div class="row"><h2 style="margin:0">Audit-Log</h2>
+        <select id="audit-table" style="width:auto;margin-left:auto">
+          <option value="ipc_log">Aufrufe</option><option value="llm_usage">LLM-Verbrauch</option>
+          <option value="package_log">Paketinstallationen</option></select>
+        <button class="btn" id="audit-reload">Aktualisieren</button></div>
+      <table style="margin-top:10px"><thead id="audit-head"></thead><tbody id="audit-body"></tbody></table>
+    </div>
+  </section>
+</main>
+<div id="toast"></div>
+
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const fmtTime = ts => ts ? new Date(ts * 1000).toLocaleString("de-DE") : "–";
+let state = null, logName = null, currentTab = "skripte";
+
+async function rpc(method, params = {}) {
+  const r = await fetch("/api/rpc", {method: "POST", headers: {"Content-Type": "application/json"},
+                                     body: JSON.stringify({method, params})});
+  const j = await r.json();
+  if (j.error) throw new Error(j.error.message);
+  return j.result;
+}
+function toast(msg, err = false) {
+  const t = $("#toast"); t.textContent = msg; t.className = err ? "err" : ""; t.style.display = "block";
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.style.display = "none", err ? 8000 : 3500);
+}
+async function act(fn, ok) {
+  try { const r = await fn(); if (ok) toast(typeof ok === "function" ? ok(r) : ok); return r; }
+  catch (e) { toast(e.message, true); }
+}
+
+// Tabs
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("active", x === b));
+  document.querySelectorAll("main section").forEach(s => s.classList.toggle("active", s.id === b.dataset.tab));
+  currentTab = b.dataset.tab;
+  ({git: loadGit, config: loadConfig, pakete: loadPkgs, audit: loadAudit}[currentTab] || (() => {}))();
+});
+
+// Live-Status
+function connectLive() {
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/live");
+  ws.onopen = () => { $("#live").classList.add("on"); $("#live").textContent = "verbunden"; };
+  ws.onclose = () => { $("#live").classList.remove("on"); $("#live").textContent = "getrennt"; setTimeout(connectLive, 2000); };
+  ws.onmessage = ev => { state = JSON.parse(ev.data); renderStatus(); };
+}
+function renderStatus() {
+  const s = state;
+  $("#version").textContent = "Controller " + s.version;
+  $("#c-llm").textContent = s.llm.provider === "fake" ? "Test-LLM (fake)" : `${s.llm.model || "?"}`;
+  const d = s.llm.usage.day; $("#c-usage").textContent = `${d.requests} Anfragen · ${d.tokens.toLocaleString("de-DE")} Tokens`;
+  $("#c-running").textContent = `${s.scripts.filter(x => x.running).length} von ${s.scripts.length}`;
+  const m = s.netzlaufwerk;
+  $("#c-mount").innerHTML = !m.aktiv ? '<span class="badge">nicht verwendet</span>'
+    : m.eingehaengt ? `<span class="badge ok">eingehängt</span>` : `<span class="badge err">fehlt</span>`;
+  $("#sperre").hidden = !s.skripte_gesperrt; $("#sperre").textContent = s.skripte_gesperrt || "";
+  $("#scripts").innerHTML = s.scripts.map(x => {
+    const mf = x.manifest || {};
+    let st = x.running ? '<span class="badge ok">läuft</span>'
+      : x.neustart_geplant ? '<span class="badge warn">Neustart geplant</span>'
+      : x.neustart_abgebrochen ? '<span class="badge err">Neustart abgebrochen</span>'
+      : x.returncode === null ? '<span class="badge">nie gestartet</span>'
+      : `<span class="badge ${x.returncode === 0 ? "" : "err"}">beendet (${x.returncode})</span>`;
+    if (x.manifest_fehler) st += ` <span class="badge err" title="${esc(x.manifest_fehler)}">Manifest fehlerhaft</span>`;
+    return `<tr class="${x.name === logName ? "sel" : ""}">
+      <td><b>${esc(x.name)}</b><div class="muted mono">${esc(mf.einstiegspunkt || "")}</div></td>
+      <td>${st}<div class="muted">${x.running ? "seit " + fmtTime(x.started) : x.ended ? "Ende " + fmtTime(x.ended) : ""}</div></td>
+      <td>${esc(mf.ziel || "")}${mf.messwert ? `<div class="muted">Messwert: ${esc(mf.messwert)}</div>` : ""}</td>
+      <td>${esc(mf.neustart || "")}${x.neustarts ? ` <span class="muted">(${x.neustarts}×)</span>` : ""}</td>
+      <td>${mf.autostart ? "ja" : "nein"}</td>
+      <td><div class="row">${x.running
+        ? `<button class="btn danger" onclick="stopScript('${esc(x.name)}')">Beenden</button>`
+        : `<button class="btn primary" onclick="startScript('${esc(x.name)}')" ${s.skripte_gesperrt ? "disabled" : ""}>Starten</button>`}
+        <button class="btn" onclick="showLog('${esc(x.name)}')">Ausgabe</button></div></td></tr>`;
+  }).join("") || '<tr><td colspan="6" class="muted">Keine Skripte in life-space/</td></tr>';
+  if (logName && currentTab === "skripte") refreshLog();
+}
+async function startScript(n) { await act(() => rpc("script.start", {name: n}), `${n} gestartet`); showLog(n); }
+async function stopScript(n) { await act(() => rpc("script.stop", {name: n}), `${n} beendet`); }
+async function showLog(n) { logName = n; $("#logpanel").hidden = false; $("#logname").textContent = n; await refreshLog(); }
+async function refreshLog() {
+  const r = await rpc("script.logs", {name: logName, lines: 300}).catch(() => null);
+  if (!r) return;
+  const pre = $("#log"), atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 5;
+  pre.textContent = r.log || "(noch keine Ausgabe)";
+  if (atEnd) pre.scrollTop = pre.scrollHeight;
+}
+
+// Versionierung
+function renderDiff(text) {
+  return esc(text).split("\n").map(l =>
+    l.startsWith("+") && !l.startsWith("+++") ? `<span class="add">${l}</span>`
+    : l.startsWith("-") && !l.startsWith("---") ? `<span class="del">${l}</span>`
+    : l.startsWith("@@") ? `<span class="hunk">${l}</span>` : l).join("\n");
+}
+async function loadGit() {
+  const st = await act(() => rpc("git.status"));
+  if (st) $("#git-status").innerHTML = st.map(f => `<tr><td class="mono" style="width:40px">${esc(f.status)}</td><td class="mono">${esc(f.pfad)}</td></tr>`).join("")
+    || '<tr><td class="muted">Keine Änderungen seit dem letzten Commit</td></tr>';
+  const log = await act(() => rpc("git.log", {limit: 50}));
+  if (log) $("#git-log").innerHTML = log.map(c => `<tr>
+      <td class="mono">${esc(c.kurz)}</td><td>${new Date(c.datum).toLocaleString("de-DE")}</td>
+      <td>${esc(c.nachricht)}</td><td class="muted">${esc(c.statistik)}</td>
+      <td><div class="row"><button class="btn" onclick="showDiff('${c.commit}')">Diff</button>
+        <button class="btn danger" onclick="rollback('${c.commit}','${esc(c.kurz)}')">Rollback</button></div></td></tr>`).join("")
+    || '<tr><td colspan="5" class="muted">Noch keine Commits</td></tr>';
+}
+async function showDiff(commit) {
+  const r = await act(() => rpc("git.diff", commit ? {commit} : {}));
+  if (!r) return;
+  $("#diffpanel").hidden = false;
+  $("#difftitle").textContent = commit ? "Commit " + commit.slice(0, 10) : "Offene Änderungen";
+  $("#diff").innerHTML = renderDiff(r.diff || "(keine Unterschiede)");
+  $("#diffpanel").scrollIntoView({behavior: "smooth"});
+}
+async function rollback(commit, kurz) {
+  if (!confirm(`life-space/ auf den Stand von ${kurz} zurücksetzen?`)) return;
+  try { await rpc("git.rollback", {commit}); }
+  catch (e) {
+    if (!/nicht committete/.test(e.message)) return toast(e.message, true);
+    if (!confirm(e.message + "\n\nÄnderungen verwerfen und trotzdem zurücksetzen?")) return;
+    if (!await act(() => rpc("git.rollback", {commit, verwerfen: true}))) return;
+  }
+  toast(`Stand ${kurz} wiederhergestellt – zum Festhalten committen`); loadGit();
+}
+$("#commit-btn").onclick = async () => {
+  const r = await act(() => rpc("git.commit", {nachricht: $("#commit-msg").value}),
+                      r => r.commit ? `Commit ${r.commit.slice(0, 10)} angelegt` : r.hinweis);
+  if (r) { $("#commit-msg").value = ""; loadGit(); }
+};
+$("#diff-open").onclick = () => showDiff(null);
+
+// Konfiguration
+let cfgCache = null;
+const LIMITS = {requests_per_minute: "Anfr./Min", requests_per_hour: "Anfr./Std", requests_per_day: "Anfr./Tag",
+                tokens_per_minute: "Tok./Min", tokens_per_hour: "Tok./Std", tokens_per_day: "Tok./Tag"};
+function fillSelect(sel, values, labels = {}) { sel.innerHTML = values.map(v => `<option value="${esc(v)}">${esc(labels[v] ?? (v || "Standard"))}</option>`).join(""); }
+function fillForm(form, data) {
+  for (const el of form.elements) {
+    if (!(el.name in data)) continue;
+    if (el.type === "checkbox") el.checked = !!data[el.name];
+    else if (el.type !== "password") el.value = data[el.name] ?? "";
+  }
+}
+function readForm(form) {
+  const o = {};
+  for (const el of form.elements) {
+    if (!el.name) continue;
+    o[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
+  }
+  return o;
+}
+async function loadConfig() {
+  const c = cfgCache = await act(() => rpc("config.get"));
+  if (!c) return;
+  const lf = $("#llm-form"), nf = $("#nl-form");
+  fillSelect(lf.provider, c.auswahl.provider, {openai_compatible: "OpenAI-kompatibel (OpenAI, Ollama, vLLM, LiteLLM …)",
+    openrouter: "OpenRouter", google: "Google Gemini", anthropic: "Anthropic", fake: "Test-LLM (fake)"});
+  fillSelect(lf.reasoning_effort, c.auswahl.reasoning_effort, {"": "Anbieter-Standard", off: "aus", low: "niedrig", medium: "mittel", high: "hoch", max: "maximal"});
+  fillSelect(nf.typ, c.auswahl.netzlaufwerk_typ);
+  $("#limits").innerHTML = Object.entries(LIMITS).map(([k, l]) =>
+    `<label class="muted" style="display:flex;gap:4px;align-items:center">${l}<input type="number" min="0" data-limit="${k}" style="width:110px"></label>`).join("");
+  fillForm(lf, c.llm);
+  document.querySelectorAll("[data-limit]").forEach(i => i.value = c.llm.limits[i.dataset.limit]);
+  $("#llm-key-state").textContent = c.llm.api_key_gesetzt ? "API-Key ist gesetzt" : "kein API-Key gesetzt";
+  fillForm(nf, c.netzlaufwerk);
+  $("#nl-state").textContent = c.netzlaufwerk.passwort_gesetzt ? "Passwort ist gesetzt" : "";
+  $("#config-file").textContent = "Gespeichert in " + c.datei + " und config/secrets.toml (beide gitignored)";
+}
+$("#llm-save").onclick = async () => {
+  const llm = readForm($("#llm-form")); llm.limits = {};
+  document.querySelectorAll("[data-limit]").forEach(i => llm.limits[i.dataset.limit] = Number(i.value || 0));
+  if (await act(() => rpc("config.set", {llm}), "LLM-Konfiguration gespeichert")) { $("#llm-form").api_key.value = ""; loadConfig(); }
+};
+$("#llm-test").onclick = async () => {
+  $("#llm-test").disabled = true;
+  await act(() => rpc("llm.test"), r => `Antwort: ${r.antwort}\n(${r.usage.input_tokens} + ${r.usage.output_tokens} Tokens)`);
+  $("#llm-test").disabled = false;
+};
+$("#nl-save").onclick = async () => {
+  if (await act(() => rpc("config.set", {netzlaufwerk: readForm($("#nl-form"))}), "Netzlaufwerk-Konfiguration gespeichert")) {
+    $("#nl-form").passwort.value = ""; loadConfig();
+  }
+};
+$("#nl-mount").onclick = () => act(() => rpc("mount.mount"), "Netzlaufwerk eingehängt");
+$("#nl-umount").onclick = () => act(() => rpc("mount.umount"), "Netzlaufwerk ausgehängt");
+
+// Pakete
+async function loadPkgs() {
+  const p = await act(() => rpc("packages.list"));
+  if (p) $("#pkgs").innerHTML = p.map(x => `<tr><td>${esc(x.name)}</td><td class="mono">${esc(x.version)}</td></tr>`).join("");
+}
+$("#pkg-install").onclick = async () => {
+  $("#pkg-install").disabled = true;
+  if (await act(() => rpc("packages.install", {spec: $("#pkg-spec").value}), r => `${r.spec} installiert`)) { $("#pkg-spec").value = ""; loadPkgs(); }
+  $("#pkg-install").disabled = false;
+};
+
+// Audit
+async function loadAudit() {
+  const rows = await act(() => rpc("audit.tail", {table: $("#audit-table").value, limit: 200}));
+  if (!rows) return;
+  const cols = rows.length ? Object.keys(rows[0]).filter(c => c !== "id") : [];
+  $("#audit-head").innerHTML = "<tr>" + cols.map(c => `<th>${esc(c)}</th>`).join("") + "</tr>";
+  $("#audit-body").innerHTML = rows.map(r => "<tr>" + cols.map(c =>
+    `<td class="${c === "ts" ? "" : "mono"}">${c === "ts" ? fmtTime(r[c]) : esc(String(r[c] ?? "").slice(0, 300))}</td>`).join("") + "</tr>").join("")
+    || '<tr><td class="muted">Keine Einträge</td></tr>';
+}
+$("#audit-table").onchange = loadAudit; $("#audit-reload").onclick = loadAudit;
+
+rpc("controller.status").then(s => { state = s; renderStatus(); }).catch(() => {});
+connectLive();
+</script>
+</body>
+</html>

@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import ROOT
+from .mount import MountConfig
 
 
 @dataclass
@@ -89,6 +90,12 @@ class LLMConfig:
 
 
 @dataclass
+class WebConfig:
+    host: str = "127.0.0.1"
+    port: int = 8080
+
+
+@dataclass
 class Config:
     root: Path = ROOT
     life_space_dir: Path = ROOT / "life-space"
@@ -98,6 +105,10 @@ class Config:
     sdk_dir: Path = ROOT / "sdk"
     allow_unidentified: bool = False  # nur für Tests: IPC ohne Skript-Zuordnung erlauben
     llm: LLMConfig = field(default_factory=LLMConfig)
+    netzlaufwerk: MountConfig = field(default_factory=MountConfig)
+    web: WebConfig = field(default_factory=WebConfig)
+    config_path: Path = ROOT / "config" / "controller.toml"
+    secrets_path: Path = ROOT / "config" / "secrets.toml"
 
     def __post_init__(self):
         if self.runtime_dir is None:
@@ -106,6 +117,10 @@ class Config:
     @property
     def venv_dir(self) -> Path:
         return self.data_dir / "venv"
+
+    @property
+    def git_dir(self) -> Path:
+        return self.data_dir / "life-space.git"
 
     @property
     def log_dir(self) -> Path:
@@ -148,6 +163,7 @@ def _path(value: str | None, default: Path) -> Path:
 
 def load(config_path: Path | None = None, secrets_path: Path | None = None) -> Config:
     config_path = config_path or ROOT / "config" / "controller.toml"
+    target_config = config_path
     if not config_path.exists() and config_path == ROOT / "config" / "controller.toml":
         config_path = ROOT / "config" / "controller.example.toml"
     secrets_path = secrets_path or ROOT / "config" / "secrets.toml"
@@ -164,9 +180,19 @@ def load(config_path: Path | None = None, secrets_path: Path | None = None) -> C
         llm_raw["cert_file"] = str(_path(llm_raw["cert_file"], ROOT))
     llm = LLMConfig(**llm_raw, limits=limits)
 
+    nl = dict(raw.get("netzlaufwerk", {}))
+    nl.update({k: v for k, v in secrets.get("netzlaufwerk", {}).items()
+               if k in ("benutzer", "passwort", "domain")})
+    web = raw.get("web", {})
+
     return Config(
         life_space_dir=_path(paths.get("life_space"), ROOT / "life-space"),
         data_dir=_path(paths.get("data"), ROOT / "data"),
         runtime_dir=_path(paths.get("runtime"), default_runtime_dir()),
         llm=llm,
+        netzlaufwerk=MountConfig(**nl),
+        web=WebConfig(host=os.environ.get("LIFESPACE_WEB_HOST", web.get("host", "127.0.0.1")),
+                      port=int(os.environ.get("LIFESPACE_WEB_PORT", web.get("port", 8080)))),
+        config_path=target_config,
+        secrets_path=secrets_path,
     )

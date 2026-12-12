@@ -1,13 +1,21 @@
 """Kommandozeile:  python -m controller <befehl>
 
-  serve                 Controller starten (Vordergrund)
+  serve [--ohne-web]    Controller samt Weboberfläche starten (Vordergrund)
   status                Zustand des Controllers
   list                  Skripte in life-space/
+  manifest NAME         Manifest eines Skripts
   start NAME            Skript in der Sandbox starten
   stop NAME             Skript sofort beenden (SIGKILL)
   logs NAME [-n N]      Ausgabe eines Skripts
+  llm-test [PROMPT]     Testanfrage an das LLM
   pip-install SPEC      Paket in die Sandbox-venv installieren
   pip-list              Installierte Pakete
+  git-status            Offene Änderungen in life-space/
+  commit -m TEXT        Stand von life-space/ committen (nur manuell)
+  git-log [-n N]        Historie
+  diff [COMMIT]         Offene Änderungen bzw. Änderungen eines Commits
+  rollback COMMIT [--verwerfen]   life-space/ auf einen Commit zurücksetzen
+  mount-status | mount | umount   Netzlaufwerk
   audit [-t TABELLE]    Letzte Einträge im Audit-Log (ipc_log, llm_usage, package_log)
 """
 
@@ -43,11 +51,22 @@ def main(argv=None):
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config", type=Path, help="Pfad zu controller.toml")
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("serve")
+    sub.add_parser("serve").add_argument("--ohne-web", action="store_true")
     sub.add_parser("status")
     sub.add_parser("list")
-    for name in ("start", "stop"):
+    for name in ("start", "stop", "manifest"):
         sub.add_parser(name).add_argument("name")
+    sub.add_parser("llm-test").add_argument("prompt", nargs="?", default="")
+    sub.add_parser("git-status")
+    sub.add_parser("commit").add_argument("-m", "--nachricht", required=True)
+    gl = sub.add_parser("git-log")
+    gl.add_argument("-n", type=int, default=20)
+    sub.add_parser("diff").add_argument("commit", nargs="?", default="")
+    rb = sub.add_parser("rollback")
+    rb.add_argument("commit")
+    rb.add_argument("--verwerfen", action="store_true")
+    for name in ("mount-status", "mount", "umount"):
+        sub.add_parser(name)
     lg = sub.add_parser("logs")
     lg.add_argument("name")
     lg.add_argument("-n", type=int, default=100)
@@ -64,11 +83,14 @@ def main(argv=None):
         from .app import Controller
 
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-        asyncio.run(Controller(cfg).run_forever())
+        asyncio.run(Controller(cfg, web=not args.ohne_web).run_forever())
         return
 
     if args.cmd == "logs":
         print(_admin_call(cfg, "script.logs", {"name": args.name, "lines": args.n})["log"])
+        return
+    if args.cmd == "diff":
+        print(_admin_call(cfg, "git.diff", {"commit": args.commit})["diff"])
         return
     calls = {
         "status": ("controller.status", {}),
@@ -77,6 +99,16 @@ def main(argv=None):
         "stop": ("script.stop", {"name": getattr(args, "name", None)}),
         "pip-install": ("packages.install", {"spec": getattr(args, "spec", None)}),
         "pip-list": ("packages.list", {}),
+        "manifest": ("script.manifest", {"name": getattr(args, "name", None)}),
+        "llm-test": ("llm.test", {"prompt": getattr(args, "prompt", "")}),
+        "git-status": ("git.status", {}),
+        "commit": ("git.commit", {"nachricht": getattr(args, "nachricht", "")}),
+        "git-log": ("git.log", {"limit": getattr(args, "n", 20)}),
+        "rollback": ("git.rollback", {"commit": getattr(args, "commit", ""),
+                                      "verwerfen": getattr(args, "verwerfen", False)}),
+        "mount-status": ("mount.status", {}),
+        "mount": ("mount.mount", {}),
+        "umount": ("mount.umount", {}),
         "audit": ("audit.tail", {"table": getattr(args, "table", None), "limit": getattr(args, "n", 20)}),
     }
     method, params = calls[args.cmd]

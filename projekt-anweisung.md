@@ -152,16 +152,20 @@ Moderne, reaktionsschnelle Web-GUI (FastAPI-Backend mit WebSockets + cleanes Web
 1. **Saubere Architektur:** Trenne strikt zwischen unprivilegiertem Sandbox-Code (`life-space/`), IPC-Protokoll (JSON-RPC 2.0 + binäre Frames über Unix Domain Socket) und Controller (`controller/`).
 2. **Technik:** Python 3 und FastAPI für Controller und GUI-Backend, SQLite für Logs, Verlauf, Optimierungshistorie und Gedächtnis.
 3. **SDK & Beispiel-Skript:** Lege in `sdk/` eine gut dokumentierte Python-Client-Bibliothek an sowie in `examples/` ein erstes Beispiel-Skript mit Manifest, das demonstriert, wie es über den Controller eine Anfrage stellt und sich über `sdk.self.propose_change` selbst anpasst.
-4. **Deployment & Start:** Ein zentrales Start-Skript (`scripts/start.sh`) prüft die Abhängigkeiten, bereitet Socket und Verzeichnisse vor, mountet ggf. das Netzlaufwerk, initialisiert die Blocklists und startet den Controller samt Web-GUI. Zusätzlich eine systemd-Unit (`/run/ai-life-space` über `RuntimeDirectory`). Klare Anleitung in `README.md`.
+4. **Deployment & Start:** Das komplette Projekt läuft in **einem Docker-Container** (`Dockerfile`, `docker-compose.yml`); der Controller ist als **HTML-Seite** (Web-GUI) ausgebildet. `config/`, `data/` und `life-space/` werden eingebunden; Geheimnisse kommen nie ins Image. Für die Entwicklung ohne Docker startet `scripts/start.sh` den Controller samt Web-GUI direkt. Klare Anleitung in `README.md`.
 5. **Tests & Entwicklung ohne Hardware:** Simulierte Kamera, simuliertes Mikrofon und simulierter Lautsprecher, damit alles ohne echte Geräte entwickelt und getestet werden kann.
 
 ---
 
 ## 7. Meilensteine
 * **0.1:** Sandbox, IPC, LLM, Pakete
-* **0.2:** Manifest, manuelle Git-Commits, Rollback, Netzlaufwerk
+* **0.2:** Manifest, manuelle Git-Commits, Rollback, Netzlaufwerk, Web-GUI (Grundausbau), Docker
 * **0.3:** Selbstoptimierung, Gedächtnis, Ereignisse
 * **0.4:** Internet-Proxy
 * **0.5:** Hardware (Mikrofon + STT, Kamera, Lautsprecher)
-* **0.6:** Web-GUI
+* **0.6:** Web-GUI (Ausbau: Selbstoptimierung, Human-in-the-Loop, Proxy-Verlauf)
 * **Später:** TTS (Piper)
+
+### Todo (noch keinem Meilenstein zugeordnet)
+* **Automatische Aktualisierung:** Das System aktualisiert sich selbstständig auf den Stand von `main` auf GitHub (`dev-core-busy/ai-life-space`).
+* **Signierte Commits:** Commits werden signiert; die automatische Aktualisierung übernimmt nur Stände mit gültiger Signatur.
