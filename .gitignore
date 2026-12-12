@@ -4,11 +4,17 @@
 # Laufzeitdaten des Controllers
 /data/
 
-# Zugangsdaten
-/config/secrets*
+# Lokale Konfiguration und Geheimnisse – NIE committen.
+# Im Repo liegen nur die Vorlagen *.example.toml.
+/config/controller.toml
+/config/secrets.toml
+/config/*.pem
+/config/*.key
+/config/.*.tmp*
 
 # Python
 __pycache__/
 *.pyc
 .venv/
 venv/
+.pytest_cache/

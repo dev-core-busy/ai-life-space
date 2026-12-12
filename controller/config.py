@@ -1,0 +1,172 @@
+"""Konfiguration: config/controller.toml (+ config/secrets.toml, gitignored)."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import ROOT
+
+
+@dataclass
+class LLMLimits:
+    requests_per_minute: int = 0
+    requests_per_hour: int = 0
+    requests_per_day: int = 0
+    tokens_per_minute: int = 0
+    tokens_per_hour: int = 0
+    tokens_per_day: int = 0
+
+
+PROVIDERS = ("openai_compatible", "openrouter", "anthropic", "google", "fake")
+PROVIDER_ALIASES = {"openai": "openai_compatible"}
+DEFAULT_URLS = {
+    "openai_compatible": "http://localhost:11434/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
+    "google": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "anthropic": "",
+    "fake": "",
+}
+REASONING_EFFORT_VALUES = ("", "off", "low", "medium", "high", "max")
+TEMPERATURE_AUTO = "auto"
+
+
+def valid_effort(value) -> str:
+    """Unbekannte Stufen werden zu "" (Anbieter-Standard)."""
+    s = str(value or "").strip().lower()
+    return s if s in REASONING_EFFORT_VALUES else ""
+
+
+def valid_temperature(value):
+    """ "auto" (Parameter nicht senden) oder eine Zahl in 0.0..2.0."""
+    if value is None:
+        return TEMPERATURE_AUTO
+    if isinstance(value, str):
+        s = value.strip().lower()
+        if not s or s == TEMPERATURE_AUTO:
+            return TEMPERATURE_AUTO
+        value = s.replace(",", ".")
+    try:
+        return max(0.0, min(float(value), 2.0))
+    except (TypeError, ValueError):
+        return TEMPERATURE_AUTO
+
+
+@dataclass
+class LLMConfig:
+    """Das eine LLM des Systems (Funktionsumfang wie ein jarvis-LLM-Profil)."""
+
+    provider: str = "fake"
+    api_url: str = ""            # leer = Standard-URL des Anbieters
+    model: str = ""
+    api_key: str = ""            # aus config/secrets.toml
+    system_prompt: str = ""
+    reasoning_effort: str = ""   # "" | off | low | medium | high | max
+    temperature: float | str = TEMPERATURE_AUTO  # "auto" = nicht senden
+    prompt_tool_calling: bool = False  # Tools per Prompt statt Tool-API
+    max_tokens: int = 16000
+    timeout: float = 180.0
+    cert_file: str = ""          # PEM-Anker: nur dieses Zertifikat wird akzeptiert
+    cert_check_hostname: bool = True
+    anthropic_fallbacks: bool = True
+    limits: LLMLimits = field(default_factory=LLMLimits)
+
+    def __post_init__(self):
+        prov = str(self.provider or "fake").strip().lower()
+        prov = PROVIDER_ALIASES.get(prov, prov)
+        if prov not in PROVIDERS:
+            raise ValueError(f"Unbekannter LLM-Anbieter: {self.provider!r} (erlaubt: {', '.join(PROVIDERS)})")
+        self.provider = prov
+        self.api_url = (self.api_url or "").strip() or DEFAULT_URLS[prov]
+        self.model = (self.model or "").strip()
+        self.api_key = (self.api_key or "").strip()
+        self.reasoning_effort = valid_effort(self.reasoning_effort)
+        self.temperature = valid_temperature(self.temperature)
+        self.max_tokens = max(256, min(int(self.max_tokens or 16000), 131072))
+        self.timeout = max(10.0, min(float(self.timeout or 180), 1800.0))
+
+
+@dataclass
+class Config:
+    root: Path = ROOT
+    life_space_dir: Path = ROOT / "life-space"
+    data_dir: Path = ROOT / "data"
+    runtime_dir: Path | None = None
+    examples_dir: Path = ROOT / "examples"
+    sdk_dir: Path = ROOT / "sdk"
+    allow_unidentified: bool = False  # nur für Tests: IPC ohne Skript-Zuordnung erlauben
+    llm: LLMConfig = field(default_factory=LLMConfig)
+
+    def __post_init__(self):
+        if self.runtime_dir is None:
+            self.runtime_dir = default_runtime_dir()
+
+    @property
+    def venv_dir(self) -> Path:
+        return self.data_dir / "venv"
+
+    @property
+    def log_dir(self) -> Path:
+        return self.data_dir / "logs"
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "controller.sqlite"
+
+    @property
+    def ipc_dir(self) -> Path:
+        # Eigenes Unterverzeichnis: nur dieses wird in die Sandbox gemountet.
+        return self.runtime_dir / "ipc"
+
+    @property
+    def ipc_socket(self) -> Path:
+        return self.ipc_dir / "ipc.sock"
+
+    @property
+    def admin_socket(self) -> Path:
+        return self.runtime_dir / "admin.sock"
+
+
+def default_runtime_dir() -> Path:
+    system = Path("/run/ai-life-space")
+    if system.is_dir() and os.access(system, os.W_OK):
+        return system
+    xdg = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg:
+        return Path(xdg) / "ai-life-space"
+    return Path("/tmp") / f"ai-life-space-{os.getuid()}"
+
+
+def _path(value: str | None, default: Path) -> Path:
+    if not value:
+        return default
+    p = Path(value).expanduser()
+    return p if p.is_absolute() else ROOT / p
+
+
+def load(config_path: Path | None = None, secrets_path: Path | None = None) -> Config:
+    config_path = config_path or ROOT / "config" / "controller.toml"
+    if not config_path.exists() and config_path == ROOT / "config" / "controller.toml":
+        config_path = ROOT / "config" / "controller.example.toml"
+    secrets_path = secrets_path or ROOT / "config" / "secrets.toml"
+    raw = tomllib.loads(config_path.read_text()) if config_path.exists() else {}
+    secrets = tomllib.loads(secrets_path.read_text()) if secrets_path.exists() else {}
+
+    paths = raw.get("paths", {})
+    llm_raw = dict(raw.get("llm", {}))
+    if "base_url" in llm_raw:  # alter Name
+        llm_raw.setdefault("api_url", llm_raw.pop("base_url"))
+    limits = LLMLimits(**llm_raw.pop("limits", {}))
+    llm_raw["api_key"] = secrets.get("llm", {}).get("api_key", "") or llm_raw.get("api_key", "")
+    if llm_raw.get("cert_file"):
+        llm_raw["cert_file"] = str(_path(llm_raw["cert_file"], ROOT))
+    llm = LLMConfig(**llm_raw, limits=limits)
+
+    return Config(
+        life_space_dir=_path(paths.get("life_space"), ROOT / "life-space"),
+        data_dir=_path(paths.get("data"), ROOT / "data"),
+        runtime_dir=_path(paths.get("runtime"), default_runtime_dir()),
+        llm=llm,
+    )

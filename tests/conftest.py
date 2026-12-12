@@ -1,0 +1,95 @@
+import asyncio
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "sdk"))
+
+from controller.config import Config, LLMConfig, LLMLimits  # noqa: E402
+
+
+def _bwrap_works() -> bool:
+    if shutil.which("bwrap") is None:
+        return False
+    r = subprocess.run(["bwrap", "--ro-bind", "/", "/", "--unshare-all", "true"], capture_output=True)
+    return r.returncode == 0
+
+
+BWRAP_OK = _bwrap_works()
+needs_bwrap = pytest.mark.skipif(not BWRAP_OK, reason="bubblewrap fehlt oder User-Namespaces sind gesperrt")
+
+
+@pytest.fixture(scope="session")
+def shared_data_dir():
+    # Kurzer Pfad (Unix-Socket-Pfade sind auf 108 Zeichen begrenzt); venv wird einmal angelegt.
+    d = Path(tempfile.mkdtemp(prefix="als-data-"))
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
+@pytest.fixture
+def make_config(shared_data_dir):
+    made = []
+
+    def _make(**llm_overrides):
+        base = Path(tempfile.mkdtemp(prefix="als-"))
+        made.append(base)
+        limits = llm_overrides.pop("limits", LLMLimits())
+        allow = llm_overrides.pop("allow_unidentified", False)
+        cfg = Config(
+            life_space_dir=base / "life-space",
+            data_dir=shared_data_dir,
+            runtime_dir=base / "run",
+            examples_dir=base / "keine-beispiele",
+            allow_unidentified=allow,
+            llm=LLMConfig(provider="fake", limits=limits, **llm_overrides),
+        )
+        cfg.life_space_dir.mkdir(parents=True)
+        return cfg
+
+    yield _make
+    for b in made:
+        shutil.rmtree(b, ignore_errors=True)
+
+
+class RunningController:
+    """Controller in eigenem Thread mit eigener Event-Loop."""
+
+    def __init__(self, cfg):
+        from controller.app import Controller
+
+        self.cfg = cfg
+        self.loop = asyncio.new_event_loop()
+        self.controller = Controller(cfg)
+        self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
+        self.thread.start()
+        self.run(self.controller.start())
+
+    def run(self, coro, timeout=120):
+        return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout)
+
+    def close(self):
+        self.run(self.controller.stop())
+        self.loop.call_soon_threadsafe(self.loop.stop)
+        self.thread.join(5)
+
+
+@pytest.fixture
+def controller_factory():
+    running = []
+
+    def _start(cfg):
+        rc = RunningController(cfg)
+        running.append(rc)
+        return rc
+
+    yield _start
+    for rc in running:
+        rc.close()

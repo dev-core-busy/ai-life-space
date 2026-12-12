@@ -1,0 +1,45 @@
+# Vorlage für die Konfiguration des ai-life-space-Controllers.
+#   cp config/controller.example.toml config/controller.toml   (gitignored)
+# Zugangsdaten gehören in config/secrets.toml (gitignored, Vorlage: secrets.example.toml).
+# Ohne config/controller.toml gilt diese Vorlage (Test-LLM "fake").
+
+[paths]
+# Relative Pfade beziehen sich auf das Projektverzeichnis.
+life_space = "life-space"
+data = "data"
+# runtime = "/run/ai-life-space"   # Standard: /run/ai-life-space, sonst $XDG_RUNTIME_DIR/ai-life-space
+
+[llm]
+# Genau ein LLM für das ganze System.
+#   openai_compatible – OpenAI, Ollama, vLLM, LiteLLM … (api_url angeben)
+#   openrouter        – OpenRouter
+#   google            – Gemini (über dessen OpenAI-kompatiblen Endpunkt)
+#   anthropic         – Anthropic-API
+#   fake              – Echo-Modell zum Testen ohne Zugangsdaten
+provider = "fake"
+model = ""
+# Leer = Standard-URL des Anbieters. "/chat/completions" wird bei Bedarf ergänzt.
+api_url = ""
+system_prompt = ""
+# Denktiefe: "" (Anbieter-Standard) | off | low | medium | high | max
+reasoning_effort = ""
+# "auto" = nicht senden (der Anbieter entscheidet), sonst 0.0 … 2.0
+temperature = "auto"
+# Tools per Prompt statt Tool-API – für Modelle ohne natives Function-Calling
+prompt_tool_calling = false
+max_tokens = 16000
+timeout = 180
+# Zertifikatsanker (PEM, gitignored unter config/*.pem): nur dieses Zertifikat wird akzeptiert.
+# cert_file = "config/llm-cert.pem"
+# cert_check_hostname = true
+# Nur bei provider = "anthropic": abgelehnte Anfragen automatisch auf ein Ersatzmodell umleiten
+anthropic_fallbacks = true
+
+[llm.limits]
+# 0 = unbegrenzt
+requests_per_minute = 0
+requests_per_hour = 0
+requests_per_day = 0
+tokens_per_minute = 0
+tokens_per_hour = 0
+tokens_per_day = 0

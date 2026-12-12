@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Verhindert, dass lokale Konfiguration oder Geheimnisse auf GitHub landen.
+# Installation: scripts/install-hooks.sh (macht auch scripts/start.sh).
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+fehler=0
+# 1) Verbotene Dateien
+while IFS= read -r f; do
+    case "$f" in
+        config/controller.toml|config/secrets.toml|config/*.pem|config/*.key|.env|*/.env)
+            echo "BLOCKIERT: $f darf nicht committet werden." >&2; fehler=1 ;;
+    esac
+done < <(git diff --cached --name-only --diff-filter=ACMR)
+
+# 2) Konkrete Werte aus der lokalen Konfiguration im gestagten Inhalt
+werte=$(python3 - <<'PY'
+import tomllib, pathlib, urllib.parse
+vals = set()
+for name in ("config/secrets.toml", "config/controller.toml"):
+    p = pathlib.Path(name)
+    if not p.exists():
+        continue
+    try:
+        d = tomllib.loads(p.read_text())
+    except Exception:
+        continue
+    llm = d.get("llm", {})
+    for k in ("api_key", "session_key", "api_url", "model"):
+        v = str(llm.get(k) or "").strip()
+        if len(v) >= 6:
+            vals.add(v)
+    url = str(llm.get("api_url") or "")
+    host = urllib.parse.urlparse(url).hostname or ""
+    if len(host) >= 6:
+        vals.add(host)
+for v in sorted(vals):
+    print(v)
+PY
+)
+if [[ -n "$werte" ]]; then
+    diff=$(git diff --cached -U0 --no-color | grep '^+' || true)
+    while IFS= read -r w; do
+        [[ -z "$w" ]] && continue
+        if grep -qF -- "$w" <<<"$diff"; then
+            echo "BLOCKIERT: Ein Wert aus der lokalen Konfiguration (${w:0:4}…) steht im Commit." >&2
+            fehler=1
+        fi
+    done <<<"$werte"
+fi
+# 3) Private Schlüssel / Zertifikate
+if git diff --cached -U0 --no-color | grep -qE '^\+.*-----BEGIN (CERTIFICATE|[A-Z ]*PRIVATE KEY)-----'; then
+    echo "BLOCKIERT: Zertifikat oder privater Schlüssel im Commit." >&2; fehler=1
+fi
+exit $fehler
