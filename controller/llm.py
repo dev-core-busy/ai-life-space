@@ -132,6 +132,47 @@ def _text(content) -> str:
     return content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
 
 
+def _parts(content) -> list[dict] | None:
+    """Neutrale Inhaltsteile: {"type": "text", "text"} und {"type": "image", "media_type", "data"(base64)}."""
+    return content if isinstance(content, list) else None
+
+
+def parts_to_openai(content):
+    parts = _parts(content)
+    if parts is None:
+        return content
+    out = []
+    for p in parts:
+        if p.get("type") == "image":
+            out.append({"type": "image_url", "image_url": {
+                "url": f"data:{p.get('media_type', 'image/jpeg')};base64,{p.get('data', '')}"}})
+        else:
+            out.append({"type": "text", "text": str(p.get("text", ""))})
+    return out
+
+
+def parts_to_anthropic(content):
+    parts = _parts(content)
+    if parts is None:
+        return _text(content)
+    out = []
+    for p in parts:
+        if p.get("type") == "image":
+            out.append({"type": "image", "source": {"type": "base64", "media_type": p.get("media_type", "image/jpeg"),
+                                                    "data": p.get("data", "")}})
+        else:
+            out.append({"type": "text", "text": str(p.get("text", ""))})
+    return out
+
+
+def parts_to_text(content) -> str:
+    parts = _parts(content)
+    if parts is None:
+        return _text(content)
+    return "\n".join(str(p.get("text", "")) if p.get("type") != "image" else "[Bild – in diesem Modus nicht übertragbar]"
+                     for p in parts)
+
+
 def chat_completions_url(api_url: str) -> str:
     url = api_url.rstrip("/")
     return url if url.endswith("/chat/completions") else url + "/chat/completions"
@@ -173,8 +214,7 @@ def to_anthropic(messages: list[dict], tools: list[dict], system_prompt: str):
                                "input": tc.get("arguments") or {}})
             out.append({"role": "assistant", "content": blocks})
             continue
-        out.append({"role": role, "content": m.get("content") if isinstance(m.get("content"), list)
-                    else _text(m.get("content"))})
+        out.append({"role": role, "content": parts_to_anthropic(m.get("content"))})
     atools = [{"name": t["name"], "description": t.get("description", ""),
                "input_schema": t.get("parameters") or {"type": "object", "properties": {}}}
               for t in tools]
@@ -215,7 +255,7 @@ def to_openai(messages: list[dict], tools: list[dict], system_prompt: str):
             out.append({"role": "tool", "tool_call_id": m.get("tool_call_id", ""),
                         "content": _text(m.get("content"))})
         else:
-            out.append({"role": m["role"], "content": m.get("content")})
+            out.append({"role": m["role"], "content": parts_to_openai(m.get("content"))})
     otools = [{"type": "function", "function": {
         "name": t["name"], "description": t.get("description", ""),
         "parameters": t.get("parameters") or {"type": "object", "properties": {}}}} for t in tools]
@@ -281,7 +321,7 @@ def to_prompt_mode(messages: list[dict], tools: list[dict], system_prompt: str) 
             name = names.get(m.get("tool_call_id", ""), "?")
             out.append({"role": "user", "content": f"Tool-Ergebnis für '{name}':\n{_text(m.get('content'))}"})
         else:
-            out.append({"role": role, "content": _text(m.get("content"))})
+            out.append({"role": role, "content": parts_to_text(m.get("content"))})
     return out
 
 

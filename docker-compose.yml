@@ -26,7 +26,8 @@ services:
     # Nur für das optionale Netzlaufwerk (mount im Container über das Hilfsskript):
     cap_add:
       - SYS_ADMIN
-    # Hardware (ab 0.5), z. B.:
+    # Hardware: echte Geräte durchreichen (nur vorhandene eintragen – sonst startet der Container nicht).
+    # Danach in der Oberfläche unter "Hardware" die Quelle von "Simulation" auf ALSA bzw. V4L2 stellen.
     # devices:
-    #   - /dev/video0:/dev/video0
-    #   - /dev/snd:/dev/snd
+    #   - /dev/snd:/dev/snd          # Mikrofon/Lautsprecher (ALSA)
+    #   - /dev/video0:/dev/video0    # Kamera

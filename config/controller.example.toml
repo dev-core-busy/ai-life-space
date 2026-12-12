@@ -74,6 +74,40 @@ timeout = 30
 suche_anbieter = "duckduckgo"       # duckduckgo | searxng | brave
 suche_url = ""                      # nur searxng
 
+# --------------------------------------------------------------------------- Hardware
+# Jedes Gerät ist standardmäßig aus. quelle = "sim" simuliert das Gerät (ohne Hardware).
+[mikrofon]
+aktiv = false
+quelle = "sim"            # sim | alsa | pulse
+geraet = "default"        # z. B. hw:0
+zuhoeren = false          # dauerhaft lauschen → Ereignisse mikrofon.sprache/.transkript/.weckwort
+sprach_schwelle = 500
+stille_ms = 800
+weckwort = ""
+
+[kamera]
+aktiv = false
+quelle = "sim"            # sim | v4l2
+geraet = "/dev/video0"
+breite = 640
+hoehe = 480
+fps = 10
+bewegung = false          # → Ereignis kamera.bewegung
+bewegung_schwelle = 12.0
+
+[lautsprecher]
+aktiv = false
+quelle = "sim"            # sim | alsa | pulse
+geraet = "default"
+lautstaerke = 1.0
+
+[stt]
+# fern: WebSocket-Dienst wie in jarvis (wss://…/ws/stt, Token in secrets.toml [stt] token)
+# openai: Whisper-kompatible API (https://…/v1)
+anbieter = ""             # "" | fern | openai | fake
+url = ""
+sprache = "de"
+
 [netzlaufwerk]
 # life-space/ optional auf ein Netzlaufwerk legen. Eingehängt wird vom Controller über das
 # Hilfsskript /usr/local/sbin/ai-life-space-mount (im Docker-Image enthalten).

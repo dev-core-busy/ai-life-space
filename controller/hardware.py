@@ -1,0 +1,707 @@
+"""Hardware-Gateway: Mikrofon, Kamera, Lautsprecher und Spracherkennung (STT).
+
+Nur der Controller öffnet Geräte – jeweils genau einmal – und verteilt die Daten an alle
+Abonnenten. Echte Geräte laufen über ffmpeg (ALSA/PulseAudio/V4L2), jedes Gerät hat
+zusätzlich eine Simulation (``quelle = "sim"``) für Entwicklung und Tests ohne Hardware.
+
+Auslöser (Ereignisse über den Bus):
+  mikrofon.sprache      Äußerung erkannt (Sprachaktivität)        {dauer_ms}
+  mikrofon.transkript   Text der Äußerung (über das STT)          {text}
+  mikrofon.weckwort     Weckwort im Transkript                    {text, weckwort}
+  kamera.bewegung       Bewegung vor der Kamera                   {staerke}
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+import logging
+import math
+import os
+import shutil
+import struct
+import time
+import uuid
+import wave
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import httpx
+
+log = logging.getLogger(__name__)
+
+RATE = 16000                       # Mikrofon/STT: PCM s16le, mono, 16 kHz
+CHUNK_MS = 100
+CHUNK_BYTES = RATE * 2 * CHUNK_MS // 1000
+IDLE_STOP_S = 30.0                 # Gerät ohne Nutzer so lange offen halten
+AUDIO_SOURCES = ("sim", "alsa", "pulse")
+CAMERA_SOURCES = ("sim", "v4l2")
+STT_PROVIDERS = ("", "fern", "openai", "fake")
+
+
+class HardwareError(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------- Konfiguration
+@dataclass
+class MikrofonConfig:
+    aktiv: bool = False
+    quelle: str = "sim"
+    geraet: str = "default"
+    zuhoeren: bool = False         # dauerhaft lauschen: Sprachaktivität, Transkript, Weckwort
+    sprach_schwelle: int = 500     # RMS-Pegel, ab dem Sprache angenommen wird
+    stille_ms: int = 800           # so lange Stille beendet eine Äußerung
+    min_sprache_ms: int = 300
+    max_aeusserung_s: int = 30
+    weckwort: str = ""
+
+    def __post_init__(self):
+        if self.quelle not in AUDIO_SOURCES:
+            raise ValueError(f"mikrofon.quelle muss {', '.join(AUDIO_SOURCES)} sein")
+
+
+@dataclass
+class KameraConfig:
+    aktiv: bool = False
+    quelle: str = "sim"
+    geraet: str = "/dev/video0"
+    breite: int = 640
+    hoehe: int = 480
+    fps: int = 10
+    qualitaet: int = 5             # ffmpeg -q:v (2 = beste … 31)
+    bewegung: bool = False
+    bewegung_schwelle: float = 12.0
+    bewegung_pause_s: float = 5.0
+
+    def __post_init__(self):
+        if self.quelle not in CAMERA_SOURCES:
+            raise ValueError(f"kamera.quelle muss {', '.join(CAMERA_SOURCES)} sein")
+
+
+@dataclass
+class LautsprecherConfig:
+    aktiv: bool = False
+    quelle: str = "sim"
+    geraet: str = "default"
+    lautstaerke: float = 1.0       # 0.0 … 2.0
+    max_lautstaerke: float = 1.5
+
+    def __post_init__(self):
+        if self.quelle not in AUDIO_SOURCES:
+            raise ValueError(f"lautsprecher.quelle muss {', '.join(AUDIO_SOURCES)} sein")
+        self.lautstaerke = max(0.0, min(float(self.lautstaerke), 2.0))
+
+
+@dataclass
+class STTConfig:
+    anbieter: str = ""             # "" (keins) | fern | openai | fake
+    url: str = ""                  # fern: ws(s)://…   openai: https://…/v1
+    token: str = ""                # aus secrets.toml [stt]
+    sprache: str = "de"
+    modell: str = "whisper-1"      # nur openai
+    timeout: float = 60.0
+    cert_file: str = ""            # Zertifikatsanker (PEM): nur genau dieses Server-Zertifikat wird akzeptiert
+
+    def __post_init__(self):
+        if self.anbieter not in STT_PROVIDERS:
+            raise ValueError(f"stt.anbieter muss {', '.join(p or '\"\"' for p in STT_PROVIDERS)} sein")
+
+
+@dataclass
+class HardwareConfig:
+    mikrofon: MikrofonConfig = field(default_factory=MikrofonConfig)
+    kamera: KameraConfig = field(default_factory=KameraConfig)
+    lautsprecher: LautsprecherConfig = field(default_factory=LautsprecherConfig)
+    stt: STTConfig = field(default_factory=STTConfig)
+
+
+# --------------------------------------------------------------------------- Audio-Helfer
+def pcm_to_wav(pcm: bytes, rate: int = RATE) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm)
+    return buf.getvalue()
+
+
+def rms(pcm: bytes) -> float:
+    n = len(pcm) // 2
+    if not n:
+        return 0.0
+    samples = struct.unpack(f"<{n}h", pcm[: n * 2])
+    return math.sqrt(sum(s * s for s in samples) / n)
+
+
+async def to_pcm(audio: bytes) -> bytes:
+    """Beliebige Audiodaten (WAV, MP3, OGG …) → PCM s16le 16 kHz mono."""
+    if audio[:4] == b"RIFF":
+        try:
+            with wave.open(io.BytesIO(audio)) as w:
+                if w.getnchannels() == 1 and w.getsampwidth() == 2 and w.getframerate() == RATE:
+                    return w.readframes(w.getnframes())
+        except wave.Error:
+            pass
+    if not shutil.which("ffmpeg"):
+        raise HardwareError("ffmpeg fehlt – nur WAV 16 kHz mono wird ohne Umwandlung verstanden")
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-nostdin", "-loglevel", "error", "-i", "pipe:0", "-vn", "-f", "s16le", "-ac", "1",
+        "-ar", str(RATE), "pipe:1", stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE)
+    out, err = await proc.communicate(audio)
+    if proc.returncode != 0:
+        raise HardwareError(f"Audio nicht lesbar: {err.decode(errors='replace')[:200]}")
+    return out
+
+
+class _Fanout:
+    """Verteilt Daten an beliebig viele Abonnenten (je eine Queue; Langsame verlieren Altes)."""
+
+    def __init__(self, size: int = 50):
+        self.subs: set[asyncio.Queue] = set()
+        self.size = size
+
+    def add(self) -> asyncio.Queue:
+        q: asyncio.Queue = asyncio.Queue(self.size)
+        self.subs.add(q)
+        return q
+
+    def remove(self, q: asyncio.Queue):
+        self.subs.discard(q)
+
+    def push(self, item):
+        for q in list(self.subs):
+            if q.full():
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            q.put_nowait(item)
+
+
+# --------------------------------------------------------------------------- Mikrofon
+class Mikrofon:
+    def __init__(self, cfg: MikrofonConfig, on_utterance=None):
+        self.cfg = cfg
+        self.fan = _Fanout(200)
+        self.on_utterance = on_utterance       # async (pcm) – vom Hub (VAD → STT → Ereignisse)
+        self._task: asyncio.Task | None = None
+        self._proc: asyncio.subprocess.Process | None = None
+        self._users = 0
+        self._last_use = 0.0
+        self.pegel = 0.0
+        self.fehler = ""
+
+    @property
+    def running(self) -> bool:
+        return bool(self._task and not self._task.done())
+
+    def status(self) -> dict:
+        return {"aktiv": self.cfg.aktiv, "quelle": self.cfg.quelle, "offen": self.running,
+                "zuhoeren": self.cfg.zuhoeren, "pegel": round(self.pegel), "fehler": self.fehler}
+
+    def ensure(self):
+        if not self.cfg.aktiv:
+            raise HardwareError("Mikrofon ist nicht aktiviert")
+        self._last_use = time.monotonic()
+        if not self.running:
+            self._task = asyncio.create_task(self._run())
+
+    async def _chunks(self):
+        if self.cfg.quelle == "sim":
+            # 1 s Ton (440 Hz), 1,5 s Stille – genug für Sprachaktivität und Aufnahmen
+            t = 0
+            while True:
+                phase = (t // CHUNK_MS) % 25
+                if phase < 10:
+                    samples = [int(8000 * math.sin(2 * math.pi * 440 * (i + t * RATE // 1000) / RATE))
+                               for i in range(CHUNK_BYTES // 2)]
+                    chunk = struct.pack(f"<{len(samples)}h", *samples)
+                else:
+                    chunk = bytes(CHUNK_BYTES)
+                t += CHUNK_MS
+                await asyncio.sleep(CHUNK_MS / 1000)
+                yield chunk
+        else:
+            if not shutil.which("ffmpeg"):
+                raise HardwareError("ffmpeg fehlt")
+            self._proc = await asyncio.create_subprocess_exec(
+                "ffmpeg", "-nostdin", "-loglevel", "error", "-f", self.cfg.quelle, "-i", self.cfg.geraet,
+                "-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:1",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            while True:
+                try:
+                    chunk = await self._proc.stdout.readexactly(CHUNK_BYTES)
+                except asyncio.IncompleteReadError:
+                    err = (await self._proc.stderr.read()).decode(errors="replace")
+                    raise HardwareError(f"Mikrofon beendet: {err.strip()[:200]}")
+                yield chunk
+
+    async def _run(self):
+        self.fehler = ""
+        speech, silence_ms, speech_ms = bytearray(), 0, 0
+        try:
+            async for chunk in self._chunks():
+                self.pegel = rms(chunk)
+                self.fan.push(chunk)
+                if self.cfg.zuhoeren and self.on_utterance:
+                    loud = self.pegel >= self.cfg.sprach_schwelle
+                    if loud or speech:
+                        speech += chunk
+                        speech_ms += CHUNK_MS if loud else 0
+                        silence_ms = 0 if loud else silence_ms + CHUNK_MS
+                        too_long = len(speech) >= self.cfg.max_aeusserung_s * RATE * 2
+                        if silence_ms >= self.cfg.stille_ms or too_long:
+                            if speech_ms >= self.cfg.min_sprache_ms:
+                                asyncio.create_task(self.on_utterance(bytes(speech)))
+                            speech, silence_ms, speech_ms = bytearray(), 0, 0
+                idle = time.monotonic() - self._last_use > IDLE_STOP_S
+                if not self.fan.subs and not self.cfg.zuhoeren and idle:
+                    break
+        except HardwareError as exc:
+            self.fehler = str(exc)
+            log.error("Mikrofon: %s", exc)
+        finally:
+            await self._kill()
+
+    async def _kill(self):
+        if self._proc and self._proc.returncode is None:
+            self._proc.kill()
+            await self._proc.wait()
+        self._proc = None
+
+    async def record(self, seconds: float) -> bytes:
+        seconds = max(0.1, min(float(seconds), 300))
+        self.ensure()
+        q = self.fan.add()
+        need = int(seconds * RATE * 2)
+        buf = bytearray()
+        try:
+            while len(buf) < need:
+                if not self.running:
+                    raise HardwareError(self.fehler or "Mikrofon wurde beendet")
+                try:
+                    buf += await asyncio.wait_for(q.get(), 5)
+                except asyncio.TimeoutError as exc:
+                    raise HardwareError(self.fehler or "Mikrofon liefert keine Daten") from exc
+                self._last_use = time.monotonic()
+        finally:
+            self.fan.remove(q)
+        return bytes(buf[:need])
+
+    async def stop(self):
+        if self._task:
+            self._task.cancel()
+            try:
+                await self._task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+        await self._kill()
+
+
+# --------------------------------------------------------------------------- Kamera
+def motion_score(a: bytes, b: bytes) -> float:
+    """Mittlere absolute Helligkeitsdifferenz zweier Graustufenbilder (0–255)."""
+    n = min(len(a), len(b))
+    return sum(abs(x - y) for x, y in zip(a[:n], b[:n])) / n if n else 0.0
+
+
+MOTION_W, MOTION_H = 64, 48
+
+
+class Kamera:
+    def __init__(self, cfg: KameraConfig, on_motion=None):
+        self.cfg = cfg
+        self.fan = _Fanout(5)
+        self.on_motion = on_motion             # async (staerke)
+        self.last_frame: bytes | None = None
+        self.last_ts = 0.0
+        self._task: asyncio.Task | None = None
+        self._proc: asyncio.subprocess.Process | None = None
+        self._last_use = 0.0
+        self._prev_gray: bytes | None = None
+        self._last_motion = 0.0
+        self.fehler = ""
+        self.frames = 0
+
+    @property
+    def running(self) -> bool:
+        return bool(self._task and not self._task.done())
+
+    def status(self) -> dict:
+        return {"aktiv": self.cfg.aktiv, "quelle": self.cfg.quelle, "offen": self.running,
+                "bilder": self.frames, "letztes_bild": self.last_ts or None, "bewegung": self.cfg.bewegung,
+                "fehler": self.fehler}
+
+    def ensure(self):
+        if not self.cfg.aktiv:
+            raise HardwareError("Kamera ist nicht aktiviert")
+        self._last_use = time.monotonic()
+        if not self.running:
+            self._task = asyncio.create_task(self._run())
+
+    def _cmd(self, gray_fd: int) -> list[str]:
+        c = self.cfg
+        if c.quelle == "sim":
+            src = ["-re", "-f", "lavfi", "-i", f"testsrc2=size={c.breite}x{c.hoehe}:rate={c.fps}"]
+        else:
+            src = ["-f", "v4l2", "-framerate", str(c.fps), "-video_size", f"{c.breite}x{c.hoehe}", "-i", c.geraet]
+        return ["ffmpeg", "-nostdin", "-loglevel", "error", *src,
+                "-filter_complex", f"[0:v]split=2[a][b];[b]scale={MOTION_W}:{MOTION_H},format=gray[g]",
+                "-map", "[a]", "-f", "mjpeg", "-q:v", str(c.qualitaet), "pipe:1",
+                "-map", "[g]", "-f", "rawvideo", f"pipe:{gray_fd}"]
+
+    async def _run(self):
+        self.fehler = ""
+        if not shutil.which("ffmpeg"):
+            self.fehler = "ffmpeg fehlt"
+            return
+        r, w = os.pipe()
+        try:
+            self._proc = await asyncio.create_subprocess_exec(
+                *self._cmd(w), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, pass_fds=(w,))
+            os.close(w)
+            w = -1
+            gray_reader = asyncio.StreamReader()
+            loop = asyncio.get_running_loop()
+            await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(gray_reader), os.fdopen(r, "rb", 0))
+            r = -1
+            gray_task = asyncio.create_task(self._read_gray(gray_reader))
+            buf = bytearray()
+            try:
+                while True:
+                    chunk = await self._proc.stdout.read(65536)
+                    if not chunk:
+                        err = (await self._proc.stderr.read()).decode(errors="replace")
+                        raise HardwareError(f"Kamera beendet: {err.strip()[:200]}")
+                    buf += chunk
+                    while True:
+                        start = buf.find(b"\xff\xd8")
+                        end = buf.find(b"\xff\xd9", start + 2) if start >= 0 else -1
+                        if start < 0 or end < 0:
+                            break
+                        frame = bytes(buf[start:end + 2])
+                        del buf[:end + 2]
+                        self.last_frame, self.last_ts = frame, time.time()
+                        self.frames += 1
+                        self.fan.push(frame)
+                    idle = time.monotonic() - self._last_use > IDLE_STOP_S
+                    if not self.fan.subs and not self.cfg.bewegung and idle:
+                        break
+            finally:
+                gray_task.cancel()
+        except HardwareError as exc:
+            self.fehler = str(exc)
+            log.error("Kamera: %s", exc)
+        finally:
+            for fd in (r, w):
+                if fd >= 0:
+                    os.close(fd)
+            if self._proc and self._proc.returncode is None:
+                self._proc.kill()
+                await self._proc.wait()
+            self._proc = None
+
+    async def _read_gray(self, reader: asyncio.StreamReader):
+        size = MOTION_W * MOTION_H
+        while True:
+            try:
+                gray = await reader.readexactly(size)
+            except (asyncio.IncompleteReadError, asyncio.CancelledError):
+                return
+            if self.cfg.bewegung and self._prev_gray is not None and self.on_motion:
+                score = motion_score(self._prev_gray, gray)
+                now = time.monotonic()
+                if score >= self.cfg.bewegung_schwelle and now - self._last_motion >= self.cfg.bewegung_pause_s:
+                    self._last_motion = now
+                    asyncio.create_task(self.on_motion(round(score, 1)))
+            self._prev_gray = gray
+
+    async def snapshot(self, timeout: float = 10.0) -> bytes:
+        self.ensure()
+        if self.last_frame and time.time() - self.last_ts < 1.0:
+            return self.last_frame
+        q = self.fan.add()
+        try:
+            return await asyncio.wait_for(q.get(), timeout)
+        except asyncio.TimeoutError as exc:
+            raise HardwareError(self.fehler or "Kamera liefert kein Bild") from exc
+        finally:
+            self.fan.remove(q)
+
+    async def stop(self):
+        if self._task:
+            self._task.cancel()
+            try:
+                await self._task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+
+
+# --------------------------------------------------------------------------- Lautsprecher
+@dataclass(order=True)
+class _Playback:
+    prio: int
+    seq: int
+    pcm: bytes = field(compare=False)
+    volume: float = field(compare=False)
+    script: str = field(compare=False)
+    done: asyncio.Future = field(compare=False)
+
+
+class Lautsprecher:
+    def __init__(self, cfg: LautsprecherConfig, sim_dir: Path):
+        self.cfg = cfg
+        self.sim_dir = sim_dir
+        self.queue: asyncio.PriorityQueue[_Playback] = asyncio.PriorityQueue()
+        self._seq = 0
+        self._worker: asyncio.Task | None = None
+        self._proc: asyncio.subprocess.Process | None = None
+        self.current: dict | None = None
+        self.played: list[dict] = []           # Protokoll der letzten Wiedergaben
+
+    def status(self) -> dict:
+        return {"aktiv": self.cfg.aktiv, "quelle": self.cfg.quelle, "lautstaerke": self.cfg.lautstaerke,
+                "spielt": self.current, "warteschlange": self.queue.qsize()}
+
+    async def play(self, audio: bytes, script: str, prioritaet: int = 5, lautstaerke: float = 1.0,
+                   warten: bool = True) -> dict:
+        if not self.cfg.aktiv:
+            raise HardwareError("Lautsprecher ist nicht aktiviert")
+        pcm = await to_pcm(audio)
+        if not pcm:
+            raise HardwareError("Keine Audiodaten")
+        vol = max(0.0, min(self.cfg.lautstaerke * float(lautstaerke), self.cfg.max_lautstaerke))
+        self._seq += 1
+        item = _Playback(int(prioritaet), self._seq, pcm, vol, script, asyncio.get_running_loop().create_future())
+        await self.queue.put(item)
+        if not self._worker or self._worker.done():
+            self._worker = asyncio.create_task(self._work())
+            await asyncio.sleep(0)       # Wiedergabe beginnt sofort mit dem ersten Stück
+        info ={"dauer_s": round(len(pcm) / (RATE * 2), 2), "position": self.queue.qsize()}
+        if warten:
+            await item.done
+            info["gespielt"] = True
+        return info
+
+    async def _work(self):
+        while not self.queue.empty():
+            item = await self.queue.get()
+            self.current = {"skript": item.script, "prioritaet": item.prio,
+                            "dauer_s": round(len(item.pcm) / (RATE * 2), 2), "seit": time.time()}
+            try:
+                await self._output(item.pcm, item.volume)
+                self.played.append({"skript": item.script, "prioritaet": item.prio, "ts": time.time(),
+                                    "dauer_s": self.current["dauer_s"]})
+                self.played = self.played[-50:]
+                if not item.done.done():
+                    item.done.set_result(True)
+            except Exception as exc:  # noqa: BLE001
+                log.error("Lautsprecher: %s", exc)
+                if not item.done.done():
+                    item.done.set_exception(HardwareError(f"Wiedergabe fehlgeschlagen: {exc}"))
+            finally:
+                self.current = None
+
+    async def _output(self, pcm: bytes, volume: float):
+        if self.cfg.quelle == "sim":
+            self.sim_dir.mkdir(parents=True, exist_ok=True)
+            scaled = struct.pack(f"<{len(pcm) // 2}h", *(max(-32768, min(32767, int(s * volume)))
+                                                          for s in struct.unpack(f"<{len(pcm) // 2}h", pcm)))
+            (self.sim_dir / "letzte_wiedergabe.wav").write_bytes(pcm_to_wav(scaled))
+            await asyncio.sleep(min(len(pcm) / (RATE * 2), 0.5))   # verkürzte Simulation
+            return
+        if not shutil.which("ffmpeg"):
+            raise HardwareError("ffmpeg fehlt")
+        self._proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "s16le", "-ar", str(RATE), "-ac", "1",
+            "-i", "pipe:0", "-af", f"volume={volume:.2f}", "-f", self.cfg.quelle, self.cfg.geraet,
+            stdin=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        _, err = await self._proc.communicate(pcm)
+        rc = self._proc.returncode
+        self._proc = None
+        if rc not in (0, -9):
+            raise HardwareError(err.decode(errors="replace")[:200])
+
+    async def stop_current(self) -> bool:
+        if self._proc and self._proc.returncode is None:
+            self._proc.kill()
+            return True
+        return False
+
+    async def stop(self):
+        await self.stop_current()
+        if self._worker:
+            self._worker.cancel()
+
+
+# --------------------------------------------------------------------------- STT
+class STT:
+    def __init__(self, cfg: STTConfig):
+        self.cfg = cfg
+        self.letzter_fehler = ""
+
+    def status(self) -> dict:
+        return {"anbieter": self.cfg.anbieter or "keiner", "url": self.cfg.url, "sprache": self.cfg.sprache,
+                "token_gesetzt": bool(self.cfg.token), "letzter_fehler": self.letzter_fehler}
+
+    async def transcribe(self, audio: bytes, sprache: str | None = None) -> str:
+        if not self.cfg.anbieter:
+            raise HardwareError("Kein STT konfiguriert")
+        pcm = await to_pcm(audio)
+        if not pcm:
+            return ""
+        try:
+            if self.cfg.anbieter == "fake":
+                text = f"Erkannt: {len(pcm) / (RATE * 2):.1f} Sekunden"
+            elif self.cfg.anbieter == "openai":
+                text = await self._openai(pcm, sprache)
+            else:
+                text = await self._fern(pcm, sprache)
+        except HardwareError as exc:
+            self.letzter_fehler = str(exc)
+            raise
+        except Exception as exc:  # noqa: BLE001
+            self.letzter_fehler = f"{type(exc).__name__}: {exc}"[:300]
+            raise HardwareError(f"STT fehlgeschlagen: {self.letzter_fehler}") from exc
+        self.letzter_fehler = ""
+        return text
+
+    def _ssl(self):
+        """Mit Anker: Vertrauen allein in das hinterlegte Server-Zertifikat (keine fremde CA)."""
+        import ssl
+        if not self.cfg.cert_file:
+            return None
+        with open(self.cfg.cert_file) as fh:
+            return ssl.create_default_context(cadata=fh.read())
+
+    async def _openai(self, pcm: bytes, sprache: str | None) -> str:
+        url = self.cfg.url.rstrip("/") + "/audio/transcriptions"
+        headers = {"Authorization": f"Bearer {self.cfg.token}"} if self.cfg.token else {}
+        async with httpx.AsyncClient(timeout=self.cfg.timeout, verify=self._ssl() or True) as c:
+            r = await c.post(url, headers=headers,
+                             data={"model": self.cfg.modell, "language": sprache or self.cfg.sprache},
+                             files={"file": ("aufnahme.wav", pcm_to_wav(pcm), "audio/wav")})
+        if r.status_code >= 400:
+            raise HardwareError(f"STT-Fehler {r.status_code}: {r.text[:200]}")
+        return str(r.json().get("text", "")).strip()
+
+    async def _fern(self, pcm: bytes, sprache: str | None) -> str:
+        """DP-SwyxAgent STT WebSocket Protocol (wie jarvis ``stt_fern``)."""
+        import websockets
+
+        url = self.cfg.url
+        if not url.startswith(("ws://", "wss://")):
+            raise HardwareError("STT-Adresse muss mit ws:// oder wss:// beginnen")
+        headers = {"Authorization": f"Bearer {self.cfg.token}"} if self.cfg.token and url.startswith("wss://") else {}
+        session = "lifespace-" + uuid.uuid4().hex[:12]
+        deadline = time.monotonic() + 20 + len(pcm) / (RATE * 2)
+        texts: list[str] = []
+        piece = RATE * 2 // 4
+
+        extra = {"ssl": self._ssl()} if url.startswith("wss://") and self.cfg.cert_file else {}
+        async with websockets.connect(url, open_timeout=5, max_size=2 ** 22, ping_interval=None,
+                                      additional_headers=headers, **extra) as ws:
+            async def read(until: float) -> dict:
+                m = json.loads(await asyncio.wait_for(ws.recv(), max(0.1, until - time.monotonic())))
+                if m.get("type") == "error":
+                    raise HardwareError("STT-Dienst meldet: " + str(m.get("message") or "Fehler")[:200])
+                return m
+
+            await ws.send(json.dumps({"type": "start", "sessionId": session, "language": sprache or self.cfg.sprache,
+                                      "sampleRate": RATE, "channels": 1, "format": "pcm_s16le"}))
+            while (await read(deadline)).get("type") != "ready":
+                pass
+            parts = [pcm[i:i + piece] for i in range(0, len(pcm), piece)]
+            for nr, part in enumerate(parts, 1):
+                await ws.send(json.dumps({"type": "audio", "sessionId": session, "sequence": nr,
+                                          "pcmBase64": base64.b64encode(part).decode(),
+                                          "endOfUtterance": nr == len(parts)}))
+            while True:
+                m = await read(deadline)
+                if m.get("type") == "final":
+                    texts.append(str(m.get("text") or "").strip())
+                    break
+            await ws.send(json.dumps({"type": "stop", "sessionId": session}))
+            try:
+                stop_until = time.monotonic() + 5
+                while True:
+                    m = await read(stop_until)
+                    if m.get("type") == "final":
+                        texts.append(str(m.get("text") or "").strip())
+                    elif m.get("type") == "stopped":
+                        break
+            except (asyncio.TimeoutError, HardwareError):
+                pass
+        return " ".join(t for t in texts if t).strip()
+
+
+# --------------------------------------------------------------------------- Hub
+class HardwareHub:
+    def __init__(self, cfg: HardwareConfig, data_dir: Path, publish=None):
+        self.cfg = cfg
+        self.publish = publish                 # async (topic, data)
+        self.stt = STT(cfg.stt)
+        self.mikrofon = Mikrofon(cfg.mikrofon, on_utterance=self._utterance)
+        self.kamera = Kamera(cfg.kamera, on_motion=self._motion)
+        self.lautsprecher = Lautsprecher(cfg.lautsprecher, data_dir / "lautsprecher")
+
+    async def reconfigure(self, cfg: HardwareConfig):
+        """Neue Einstellungen übernehmen; geänderte oder abgeschaltete Geräte neu öffnen bzw. schließen."""
+        old = self.cfg
+        self.cfg = cfg
+        self.stt.cfg = cfg.stt
+        self.lautsprecher.cfg = cfg.lautsprecher
+        if old.mikrofon != cfg.mikrofon:
+            await self.mikrofon.stop()
+        self.mikrofon.cfg = cfg.mikrofon
+        if old.kamera != cfg.kamera:
+            await self.kamera.stop()
+        self.kamera.cfg = cfg.kamera
+        await self.start()
+
+    async def start(self):
+        """Dauerdienste starten (Lauschen, Bewegungserkennung)."""
+        if self.cfg.mikrofon.aktiv and self.cfg.mikrofon.zuhoeren:
+            self.mikrofon.ensure()
+        if self.cfg.kamera.aktiv and self.cfg.kamera.bewegung:
+            self.kamera.ensure()
+
+    async def stop(self):
+        await self.mikrofon.stop()
+        await self.kamera.stop()
+        await self.lautsprecher.stop()
+
+    def status(self) -> dict:
+        return {"mikrofon": self.mikrofon.status(), "kamera": self.kamera.status(),
+                "lautsprecher": self.lautsprecher.status(), "stt": self.stt.status()}
+
+    async def _emit(self, topic: str, data: dict):
+        if self.publish:
+            try:
+                await self.publish(topic, data)
+            except Exception:  # noqa: BLE001
+                log.exception("Ereignis %s", topic)
+
+    async def _utterance(self, pcm: bytes):
+        await self._emit("mikrofon.sprache", {"dauer_ms": len(pcm) * 1000 // (RATE * 2)})
+        if not self.cfg.stt.anbieter:
+            return
+        try:
+            text = await self.stt.transcribe(pcm_to_wav(pcm))
+        except HardwareError as exc:
+            log.warning("Transkript: %s", exc)
+            return
+        if not text:
+            return
+        await self._emit("mikrofon.transkript", {"text": text})
+        ww = self.cfg.mikrofon.weckwort.strip().lower()
+        if ww and ww in text.lower():
+            await self._emit("mikrofon.weckwort", {"text": text, "weckwort": self.cfg.mikrofon.weckwort})
+
+    async def _motion(self, staerke: float):
+        await self._emit("kamera.bewegung", {"staerke": staerke})

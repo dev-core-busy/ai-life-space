@@ -7,7 +7,7 @@ Der Controller ist eine Weboberfläche; das ganze System läuft in einem Docker-
 
 Spezifikation: [`projekt-anweisung.md`](projekt-anweisung.md) · Version: [`VERSION`](VERSION)
 
-## Stand 0.4
+## Stand 0.5
 
 - **Weboberfläche** (http://127.0.0.1:8080/, Bereiche als Klapp-Container, Hell/Dunkel): Skripte starten/beenden mit Live-Status und
   Ausgabe, Selbstoptimierung (Historie, Messwerte, Rücknahme), Ereignisse und Gedächtnis,
@@ -20,6 +20,13 @@ Spezifikation: [`projekt-anweisung.md`](projekt-anweisung.md) · Version: [`VERS
   Jede Domain – auch bei Weiterleitungen – wird geprüft: manuelle Festlegung, Blocklisten (HaGeZi TIF,
   URLhaus), KI-Bewertung durch das LLM (je Domain zwischengespeichert). Verlauf und Urteile in der
   Oberfläche. Suche: DuckDuckGo (ohne Key, lehnt automatisierte Anfragen aber oft ab), SearXNG oder Brave.
+- **Hardware** (Seite „Hardware“): Kamera (`lifespace.kamera.foto/bilder`, Bewegung als Ereignis),
+  Mikrofon (`lifespace.mikrofon.aufnehmen/transkribieren`, dauerhaftes Zuhören mit Ereignissen
+  `mikrofon.sprache`/`.transkript`/`.weckwort`), Lautsprecher (`lifespace.lautsprecher.abspielen`,
+  Warteschlange mit Prioritäten), STT (`lifespace.stt.transkribieren`; Fern-Dienst wie jarvis oder
+  Whisper-API) und Vision (`lifespace.llm.see(bild, frage)`). Jedes Gerät ist standardmäßig aus und
+  hat eine Simulation; echte Geräte über ffmpeg (ALSA/PulseAudio/V4L2), im Container per `devices:`.
+  Interne TLS-Dienste werden über einen eigenen Zertifikatsanker (nur genau dieses Zertifikat) angebunden.
 - **Gedächtnis** (`lifespace.memory`), **Ereignisse** (`lifespace.events`, Auslöser im Manifest),
   **Zeitpläne** (Cron im Manifest) und **neue Skripte** (`lifespace.process.spawn`).
 - **Sandbox** mit bubblewrap: eigener Netzwerk-, PID-, User- und IPC-Namespace, kein
@@ -120,6 +127,10 @@ if erg["status"].startswith("angenommen"):
 lifespace.process.spawn("helfer", {"main.py": "print('hallo')"}, manifest={"ziel": "…"})
 seite = lifespace.web.fetch("https://www.debian.org/")  # {"titel", "text", "status", …}
 treffer = lifespace.web.search("bubblewrap")            # [{"titel", "url", "auszug"}]
+jpg = lifespace.kamera.foto()                           # JPEG
+print(lifespace.llm.see(jpg, "Was ist zu sehen?"))      # Vision über das LLM
+text = lifespace.mikrofon.transkribieren(5)             # aufnehmen + STT
+lifespace.lautsprecher.abspielen(wav_bytes, prioritaet=1)
 ```
 
 Arbeitsverzeichnis in der Sandbox ist `/life-space/<name>`; das ganze `life-space/` ist schreibbar.

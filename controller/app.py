@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import time
 import logging
 import shutil
 import signal
@@ -17,6 +19,7 @@ from .config import Config
 from .cron import parse as parse_cron
 from .events import EventBus, EventError, matches as topic_matches
 from .gitstore import GitError, LifeSpaceGit
+from .hardware import HardwareError, HardwareHub, pcm_to_wav
 from .internet import Blocked, InternetError, InternetProxy
 from .ipc import CallContext, RpcError, RpcServer
 from .llm import LLMError, LLMService, RateLimitExceeded
@@ -45,6 +48,9 @@ class Controller:
         self.git = LifeSpaceGit(cfg.git_dir, cfg.life_space_dir)
         self.store = Store(cfg.data_dir / "lifespace.sqlite")
         self.internet = InternetProxy(cfg.internet, cfg.data_dir, self.llm)
+        self.hardware = HardwareHub(cfg.hardware, cfg.data_dir,
+                                    publish=lambda t, d: self.events.publish(t, d, von="controller"))
+        self.usage: dict[str, dict[str, float]] = {}   # Skript -> Schnittstelle -> letzte Nutzung
         self.events = EventBus(on_publish=self._on_event)
         self.optimizer = Optimizer(self.sandbox, self.store, cfg.data_dir,
                                    publish=lambda t, d: self.events.publish(t, d, von="controller"))
@@ -53,7 +59,7 @@ class Controller:
         self.ipc = RpcServer(
             cfg.ipc_socket, self._script_methods(), mode=0o660,
             identify=self.sandbox.identify, allow_unidentified=cfg.allow_unidentified,
-            audit=self.audit.ipc, on_disconnect=self.events.unsubscribe,
+            audit=self._audit_ipc, on_disconnect=self.events.unsubscribe,
         )
         self.admin_methods = self._admin_methods()
         self.admin = RpcServer(cfg.admin_socket, self.admin_methods, mode=0o600,
@@ -84,6 +90,7 @@ class Controller:
             self._tasks.append(asyncio.create_task(self._watch_mount(), name="mount-watch"))
         self._tasks.append(asyncio.create_task(self._scheduler(), name="zeitplan"))
         self.internet.load_lists()
+        await self.hardware.start()
         if self.cfg.internet.aktiv and self.cfg.internet.blocklisten:
             self._tasks.append(asyncio.create_task(self.internet.update_loop(), name="blocklisten"))
         if self.web_enabled:
@@ -98,6 +105,7 @@ class Controller:
         if self._web_server:
             self._web_server.should_exit = True
         await self.sandbox.stop_all()
+        await self.hardware.stop()
         await self.ipc.close()
         await self.admin.close()
         await self.llm.close()
@@ -221,7 +229,106 @@ class Controller:
             "self.restart": self._self_restart,
             "web.fetch": self._web_fetch,
             "web.search": self._web_search,
+            "kamera.foto": self._hw_foto,
+            "kamera.stream": self._hw_stream,
+            "mikrofon.aufnehmen": self._hw_record,
+            "mikrofon.transkribieren": self._hw_record_stt,
+            "stt.transkribieren": self._hw_stt,
+            "lautsprecher.abspielen": self._hw_play,
         }
+
+    # Schnittstellen-Nutzung (Live-Anzeige je Skript)
+    IFACES = {"llm": "LLM", "web": "Internet", "kamera": "Kamera", "mikrofon": "Mikrofon",
+              "stt": "STT", "lautsprecher": "Lautsprecher"}
+
+    def _audit_ipc(self, script, method, status, duration_ms, detail=None):
+        self.audit.ipc(script, method, status, duration_ms, detail)
+        iface = self.IFACES.get(method.split(".", 1)[0])
+        if iface and script:
+            self.usage.setdefault(script.split("@")[0], {})[iface] = time.time()
+
+    def _in_use(self, name: str, window: float = 15.0) -> list[str]:
+        now = time.time()
+        return sorted(i for i, t in self.usage.get(name, {}).items() if now - t <= window)
+
+    # Hardware
+    @staticmethod
+    def _hw(exc: Exception) -> RpcError:
+        return RpcError(protocol.CONTROLLER_ERROR, str(exc))
+
+    def _mark(self, ctx, iface: str):
+        if ctx.script:
+            self.usage.setdefault(ctx.script.split("@")[0], {})[iface] = time.time()
+
+    async def _hw_foto(self, ctx, params):
+        self._mark(ctx, "Kamera")
+        try:
+            jpg = await self.hardware.kamera.snapshot()
+        except HardwareError as exc:
+            raise self._hw(exc) from exc
+        return {"jpeg_base64": base64.b64encode(jpg).decode(), "ts": self.hardware.kamera.last_ts,
+                "breite": self.hardware.cfg.kamera.breite, "hoehe": self.hardware.cfg.kamera.hoehe}
+
+    async def _hw_stream(self, ctx, params):
+        """Schickt ``anzahl`` Bilder als binäre Frames (Kopf: request_id, nr, ts)."""
+        anzahl = max(1, min(int(params.get("anzahl") or 10), 10000))
+        fps = max(0.1, min(float(params.get("fps") or 2), 30))
+        try:
+            self.hardware.kamera.ensure()
+        except HardwareError as exc:
+            raise self._hw(exc) from exc
+        q = self.hardware.kamera.fan.add()
+        sent, last = 0, 0.0
+        try:
+            while sent < anzahl and not ctx.conn.closed:
+                self._mark(ctx, "Kamera")
+                frame = await asyncio.wait_for(q.get(), 10)
+                if time.monotonic() - last < 1 / fps:
+                    continue
+                last = time.monotonic()
+                sent += 1
+                await ctx.conn.send_binary({"request_id": ctx.request_id, "nr": sent, "ts": time.time(),
+                                            "typ": "image/jpeg"}, frame)
+        except asyncio.TimeoutError as exc:
+            raise RpcError(protocol.CONTROLLER_ERROR, "Kamera liefert keine Bilder") from exc
+        finally:
+            self.hardware.kamera.fan.remove(q)
+        return {"bilder": sent}
+
+    async def _hw_record(self, ctx, params):
+        self._mark(ctx, "Mikrofon")
+        try:
+            pcm = await self.hardware.mikrofon.record(float(params.get("sekunden") or 3))
+        except HardwareError as exc:
+            raise self._hw(exc) from exc
+        return {"wav_base64": base64.b64encode(pcm_to_wav(pcm)).decode(), "sekunden": len(pcm) / 32000}
+
+    async def _hw_record_stt(self, ctx, params):
+        self._mark(ctx, "Mikrofon")
+        self._mark(ctx, "STT")
+        try:
+            pcm = await self.hardware.mikrofon.record(float(params.get("sekunden") or 5))
+            text = await self.hardware.stt.transcribe(pcm_to_wav(pcm), params.get("sprache"))
+        except HardwareError as exc:
+            raise self._hw(exc) from exc
+        return {"text": text}
+
+    async def _hw_stt(self, ctx, params):
+        try:
+            audio = base64.b64decode(params.get("audio_base64") or "", validate=True)
+            return {"text": await self.hardware.stt.transcribe(audio, params.get("sprache"))}
+        except (HardwareError, ValueError) as exc:
+            raise self._hw(exc) from exc
+
+    async def _hw_play(self, ctx, params):
+        self._mark(ctx, "Lautsprecher")
+        try:
+            audio = base64.b64decode(params.get("audio_base64") or "", validate=True)
+            return await self.hardware.lautsprecher.play(
+                audio, ctx.script or "web", int(params.get("prioritaet", 5)),
+                float(params.get("lautstaerke", 1.0)), bool(params.get("warten", True)))
+        except (HardwareError, ValueError) as exc:
+            raise self._hw(exc) from exc
 
     # Internet
     async def _web_fetch(self, ctx, params):
@@ -438,7 +545,65 @@ class Controller:
             "internet.listen_aktualisieren": self._a_inet_update,
             "web.fetch": self._web_fetch,
             "web.search": self._web_search,
+            "hardware.status": self._a_hw_status,
+            "kamera.foto": self._hw_foto,
+            "mikrofon.test": self._a_mic_test,
+            "lautsprecher.testton": self._a_testtone,
+            "lautsprecher.stopp": self._a_speaker_stop,
+            "stt.transkribieren": self._hw_stt,
+            "stt.zertifikat_holen": self._a_stt_cert,
         }
+
+    async def _a_stt_cert(self, ctx, params):
+        """Zertifikat des STT-Servers holen; gespeichert wird erst mit bestätigtem Fingerabdruck."""
+        import hashlib
+        import ssl
+        from urllib.parse import urlsplit
+
+        u = urlsplit(self.cfg.hardware.stt.url or "")
+        if u.scheme not in ("wss", "https") or not u.hostname:
+            raise RpcError(protocol.INVALID_PARAMS, "STT-Adresse muss mit wss:// oder https:// beginnen")
+        port = u.port or 443
+        try:
+            pem = await asyncio.to_thread(ssl.get_server_certificate, (u.hostname, port), timeout=10)
+        except OSError as exc:
+            raise RpcError(protocol.CONTROLLER_ERROR, f"Server nicht erreichbar: {exc}") from exc
+        fp = "sha256:" + hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+        out = {"host": u.hostname, "port": port, "fingerprint": fp, "gespeichert": False}
+        if params.get("bestaetigen") != fp:
+            return out
+        target = self.cfg.config_path.parent / "stt-cert.pem"
+        target.write_text(pem)
+        target.chmod(0o600)
+        await self._a_config_set(ctx, {"stt": {"cert_file": f"config/{target.name}"}})
+        return {**out, "gespeichert": True, "datei": f"config/{target.name}"}
+
+    async def _a_hw_status(self, ctx, params):
+        return self.hardware.status()
+
+    async def _a_mic_test(self, ctx, params):
+        try:
+            pcm = await self.hardware.mikrofon.record(float(params.get("sekunden") or 3))
+            from .hardware import rms
+            out = {"sekunden": len(pcm) / 32000, "pegel": round(rms(pcm)),
+                   "wav_base64": base64.b64encode(pcm_to_wav(pcm)).decode()}
+            if self.hardware.cfg.stt.anbieter:
+                out["text"] = await self.hardware.stt.transcribe(pcm_to_wav(pcm))
+            return out
+        except HardwareError as exc:
+            raise self._hw(exc) from exc
+
+    async def _a_testtone(self, ctx, params):
+        import math
+        import struct
+        pcm = b"".join(struct.pack("<h", int(6000 * math.sin(2 * math.pi * 440 * i / 16000))) for i in range(16000))
+        try:
+            return await self.hardware.lautsprecher.play(pcm_to_wav(pcm), "web", 1, 1.0, False)
+        except HardwareError as exc:
+            raise self._hw(exc) from exc
+
+    async def _a_speaker_stop(self, ctx, params):
+        return {"gestoppt": await self.hardware.lautsprecher.stop_current()}
 
     async def call_admin(self, method: str, params: dict | None = None):
         """Direkter Aufruf (Weboberfläche) mit Audit."""
@@ -469,7 +634,8 @@ class Controller:
             "llm": self.llm.status(),
             "netzlaufwerk": self.mount.status(),
             "skripte_gesperrt": self.mount.start_block_reason(),
-            "scripts": self.sandbox.status(),
+            "hardware": self.hardware.status(),
+            "scripts": [{**s, "schnittstellen": self._in_use(s["name"])} for s in self.sandbox.status()],
         }
 
     async def _a_list(self, ctx, params):
@@ -649,7 +815,7 @@ class Controller:
 
     async def _a_config_set(self, ctx, params):
         try:
-            new_llm, new_fb, new_nl, new_inet = settings.save(self.cfg, params)
+            new_llm, new_fb, new_nl, new_inet, new_hw = settings.save(self.cfg, params)
         except (ValueError, TypeError) as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
         old_llm = self.llm
@@ -661,6 +827,8 @@ class Controller:
         self.internet.llm = self.llm
         self.cfg.internet = new_inet
         self.internet.cfg = new_inet
+        self.cfg.hardware = new_hw
+        await self.hardware.reconfigure(new_hw)
         self.cfg.netzlaufwerk = new_nl
         self.mount.cfg = new_nl
         if new_nl.aktiv and not any(t.get_name() == "mount-watch" for t in self._tasks):

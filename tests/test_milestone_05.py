@@ -1,0 +1,178 @@
+"""Meilenstein 0.5: Mikrofon + STT, Kamera, Lautsprecher (simuliert), Vision, Schnittstellen-Anzeige."""
+
+import asyncio
+import base64
+import json
+import math
+import shutil
+import struct
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+import lifespace
+from controller.hardware import (HardwareConfig, HardwareError, KameraConfig, Lautsprecher, LautsprecherConfig,
+                                 MikrofonConfig, STT, STTConfig, motion_score, pcm_to_wav, rms, to_pcm)
+from controller.llm import to_anthropic, to_openai
+from lifespace.client import Client, LifespaceError
+
+needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg fehlt")
+
+
+def tone(seconds=0.5, amp=6000):
+    n = int(16000 * seconds)
+    return struct.pack(f"<{n}h", *(int(amp * math.sin(2 * math.pi * 440 * i / 16000)) for i in range(n)))
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+# --------------------------------------------------------------------------- Hilfsfunktionen
+def test_audio_helpers():
+    pcm = tone(0.2)
+    assert run(to_pcm(pcm_to_wav(pcm))) == pcm               # WAV 16 kHz mono ohne Umwandlung
+    assert rms(bytes(3200)) == 0 and rms(pcm) > 3000
+    assert motion_score(bytes(100), bytes(100)) == 0 and motion_score(bytes(100), bytes([50]) * 100) == 50
+
+
+def test_vision_parts_conversion():
+    msg = [{"role": "user", "content": [{"type": "text", "text": "Was ist das?"},
+                                        {"type": "image", "media_type": "image/jpeg", "data": "QUJD"}]}]
+    o, _ = to_openai(msg, [], "")
+    assert o[0]["content"][1] == {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,QUJD"}}
+    _, a, _ = to_anthropic(msg, [], "")
+    assert a[0]["content"][1]["source"] == {"type": "base64", "media_type": "image/jpeg", "data": "QUJD"}
+
+
+# --------------------------------------------------------------------------- Lautsprecher
+def test_speaker_priority_queue(tmp_path):
+    async def go():
+        ls = Lautsprecher(LautsprecherConfig(aktiv=True, quelle="sim"), tmp_path)
+        wav = pcm_to_wav(tone(0.3))
+        await ls.play(wav, "erst", 5, warten=False)            # spielt sofort
+        await ls.play(wav, "unwichtig", 9, warten=False)
+        await ls.play(wav, "dringend", 1, warten=True)
+        while ls.current or not ls.queue.empty():
+            await asyncio.sleep(0.05)
+        return [p["skript"] for p in ls.played]
+    assert run(go()) == ["erst", "dringend", "unwichtig"]
+    assert (tmp_path / "letzte_wiedergabe.wav").exists()
+    with pytest.raises(HardwareError, match="nicht aktiviert"):
+        run(Lautsprecher(LautsprecherConfig(aktiv=False), tmp_path).play(b"x", "s"))
+
+
+# --------------------------------------------------------------------------- STT
+def test_stt_fern_protocol():
+    import websockets
+
+    received = {}
+
+    async def handler(ws):
+        received["auth"] = ws.request.headers.get("Authorization")
+        audio = b""
+        async for raw in ws:
+            m = json.loads(raw)
+            if m["type"] == "start":
+                received["start"] = m
+                await ws.send(json.dumps({"type": "ready"}))
+            elif m["type"] == "audio":
+                audio += base64.b64decode(m["pcmBase64"])
+                if m["endOfUtterance"]:
+                    await ws.send(json.dumps({"type": "final", "text": f"{len(audio)} Bytes gehört"}))
+            elif m["type"] == "stop":
+                await ws.send(json.dumps({"type": "stopped"}))
+
+    async def go():
+        async with websockets.serve(handler, "127.0.0.1", 0) as srv:
+            port = srv.sockets[0].getsockname()[1]
+            stt = STT(STTConfig(anbieter="fern", url=f"ws://127.0.0.1:{port}/ws/stt", token="geheim"))
+            return await stt.transcribe(pcm_to_wav(tone(1.0)))
+    assert run(go()) == "32000 Bytes gehört"
+    assert received["start"]["sampleRate"] == 16000 and received["start"]["language"] == "de"
+    assert received["auth"] is None                          # Token nur über wss://
+
+
+def test_stt_openai():
+    got = {}
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            got["path"], got["auth"] = self.path, self.headers.get("Authorization")
+            self.rfile.read(int(self.headers["Content-Length"]))
+            body = json.dumps({"text": "Hallo Welt"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        stt = STT(STTConfig(anbieter="openai", url=f"http://127.0.0.1:{srv.server_port}/v1", token="k"))
+        assert run(stt.transcribe(pcm_to_wav(tone(0.3)))) == "Hallo Welt"
+        assert got == {"path": "/v1/audio/transcriptions", "auth": "Bearer k"}
+    finally:
+        srv.shutdown()
+    with pytest.raises(HardwareError, match="Kein STT"):
+        run(STT(STTConfig()).transcribe(b"x"))
+
+
+# --------------------------------------------------------------------------- über den Controller
+@pytest.fixture
+def hw(make_config, controller_factory, monkeypatch):
+    def start(**hwcfg):
+        cfg = make_config(allow_unidentified=True)
+        cfg.hardware = HardwareConfig(**hwcfg)
+        rc = controller_factory(cfg)
+        monkeypatch.setenv("LIFESPACE_SOCKET", str(cfg.ipc_socket))
+        monkeypatch.setattr(lifespace.client, "_default", None)
+        return rc
+    yield start
+    if lifespace.client._default:
+        lifespace.client._default.close()
+
+
+def test_microphone_record_and_disabled(hw):
+    hw(mikrofon=MikrofonConfig(aktiv=True, quelle="sim"), stt=STTConfig(anbieter="fake"))
+    wav = lifespace.mikrofon.aufnehmen(0.5)
+    assert wav[:4] == b"RIFF" and len(wav) == 44 + 16000
+    assert lifespace.mikrofon.transkribieren(0.3).startswith("Erkannt: 0.3")
+    with pytest.raises(LifespaceError, match="nicht aktiviert"):
+        lifespace.kamera.foto()
+
+
+def test_listening_events_and_wakeword(hw):
+    rc = hw(mikrofon=MikrofonConfig(aktiv=True, quelle="sim", zuhoeren=True, stille_ms=300, weckwort="erkannt"),
+            stt=STTConfig(anbieter="fake"))
+    admin = Client(str(rc.cfg.admin_socket))
+    try:
+        end = time.time() + 15
+        topics = set()
+        while time.time() < end and not {"mikrofon.sprache", "mikrofon.transkript", "mikrofon.weckwort"} <= topics:
+            time.sleep(0.2)
+            topics = {e["topic"] for e in admin.call("events.recent", {"limit": 50})}
+        assert {"mikrofon.sprache", "mikrofon.transkript", "mikrofon.weckwort"} <= topics
+    finally:
+        admin.close()
+
+
+@needs_ffmpeg
+def test_camera_photo_stream_and_usage(hw):
+    rc = hw(kamera=KameraConfig(aktiv=True, quelle="sim", breite=160, hoehe=120, fps=10))
+    jpg = lifespace.kamera.foto()
+    assert jpg[:2] == b"\xff\xd8" and jpg[-2:] == b"\xff\xd9"
+    bilder = list(lifespace.kamera.bilder(anzahl=3, fps=10))
+    assert len(bilder) == 3 and all(b[:2] == b"\xff\xd8" for b in bilder)
+    assert "Kamera" in rc.controller._in_use("extern")
+    st = Client(str(rc.cfg.admin_socket))
+    try:
+        assert st.call("hardware.status")["kamera"]["offen"] is True
+    finally:
+        st.close()

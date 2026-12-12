@@ -6,12 +6,14 @@ ARG GID=1000
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      python3 python3-venv bubblewrap git sudo ca-certificates nfs-common cifs-utils \
+      python3 python3-venv bubblewrap git sudo ca-certificates nfs-common cifs-utils ffmpeg \
  && rm -rf /var/lib/apt/lists/*
 
 # Controller läuft unprivilegiert; nur das Mount-Hilfsskript darf er per sudo aufrufen.
+# audio/video: Zugriff auf durchgereichte Geräte (/dev/snd, /dev/video*) – nur der Controller,
+# die Sandbox sieht kein /dev.
 RUN groupadd -g "${GID}" lifespace \
- && useradd -m -u "${UID}" -g "${GID}" -s /bin/bash lifespace
+ && useradd -m -u "${UID}" -g "${GID}" -G audio,video -s /bin/bash lifespace
 COPY scripts/mount-helper.sh /usr/local/sbin/ai-life-space-mount
 RUN chmod 0755 /usr/local/sbin/ai-life-space-mount \
  && echo "lifespace ALL=(root) NOPASSWD: /usr/local/sbin/ai-life-space-mount" > /etc/sudoers.d/ai-life-space \

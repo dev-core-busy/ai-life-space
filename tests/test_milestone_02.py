@@ -201,7 +201,7 @@ def test_settings_save_keeps_secrets_out_of_config(make_config, tmp_path):
     cfg = make_config()
     cfg.config_path = tmp_path / "controller.toml"
     cfg.secrets_path = tmp_path / "secrets.toml"
-    new_llm, new_fb, new_nl, _ = settings.save(cfg, {
+    new_llm, new_fb, new_nl, _, _ = settings.save(cfg, {
         "llm": {"provider": "openai", "model": "m1", "api_url": "http://x/v1", "api_key": "geheim-123",
                 "temperature": "0,3", "reasoning_effort": "low", "limits": {"tokens_per_day": 1000}},
         "netzlaufwerk": {"aktiv": True, "typ": "cifs", "quelle": "//nas/f", "benutzer": "u", "passwort": "pw"},
@@ -216,7 +216,7 @@ def test_settings_save_keeps_secrets_out_of_config(make_config, tmp_path):
     assert new_fb is None
 
     # Fallback anlegen: eigener Key in secrets.toml, nicht in controller.toml
-    _, fb, _, _ = settings.save(cfg, {"llm_fallback": {"provider": "openai", "model": "f", "api_key": "fb-key",
+    _, fb, _, _, _ = settings.save(cfg, {"llm_fallback": {"provider": "openai", "model": "f", "api_key": "fb-key",
                                                     "api_url": "http://fb/v1", "aktiv": True}})
     assert fb.model == "f" and fb.api_key == "fb-key" and "fb-key" not in cfg.config_path.read_text()
     assert tomllib.loads(cfg.secrets_path.read_text())["llm_fallback"]["api_key"] == "fb-key"

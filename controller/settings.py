@@ -23,6 +23,14 @@ LIMIT_FIELDS = ("requests_per_minute", "requests_per_hour", "requests_per_day",
                 "tokens_per_minute", "tokens_per_hour", "tokens_per_day")
 MOUNT_FIELDS = ("aktiv", "typ", "quelle", "optionen")
 MOUNT_SECRETS = ("benutzer", "passwort", "domain")
+HW_SECTIONS = {
+    "mikrofon": ("aktiv", "quelle", "geraet", "zuhoeren", "sprach_schwelle", "stille_ms", "min_sprache_ms",
+                 "max_aeusserung_s", "weckwort"),
+    "kamera": ("aktiv", "quelle", "geraet", "breite", "hoehe", "fps", "qualitaet", "bewegung",
+               "bewegung_schwelle", "bewegung_pause_s"),
+    "lautsprecher": ("aktiv", "quelle", "geraet", "lautstaerke", "max_lautstaerke"),
+    "stt": ("anbieter", "url", "sprache", "modell", "timeout", "cert_file"),
+}
 INTERNET_FIELDS = ("aktiv", "ki_bewertung", "bei_bewertungsfehler", "bewertung_gueltig_tage", "blocklisten",
                    "aktualisierung_stunden", "max_bytes", "timeout", "suche_anbieter", "suche_url")
 
@@ -97,6 +105,10 @@ def current(cfg) -> dict:
         "netzlaufwerk": {**{k: getattr(nl, k) for k in MOUNT_FIELDS},
                          "benutzer": nl.benutzer, "domain": nl.domain,
                          "passwort_gesetzt": bool(nl.passwort)},
+        **{name: {k: (_rel(getattr(getattr(cfg.hardware, name), k)) if k == "cert_file"
+                      else getattr(getattr(cfg.hardware, name), k)) for k in fields}
+           for name, fields in HW_SECTIONS.items()},
+        "stt_token_gesetzt": bool(cfg.hardware.stt.token),
         "internet": {**{k: getattr(cfg.internet, k) for k in INTERNET_FIELDS},
                      "suche_key_gesetzt": bool(cfg.internet.suche_key)},
         "auswahl": {"provider": list(PROVIDERS), "reasoning_effort": list(REASONING_EFFORT_VALUES),
@@ -128,7 +140,7 @@ def _merge_llm(section: dict, sec: dict, update: dict, with_limits: bool) -> tup
     return section, sec
 
 
-def save(cfg, update: dict) -> tuple[LLMConfig, LLMConfig | None, MountConfig, "InternetConfig"]:
+def save(cfg, update: dict) -> tuple:
     """Übernimmt Änderungen, schreibt beide Dateien und liefert die neuen Objekte.
 
     Wirft ValueError bei ungültigen Werten – dann wird nichts geschrieben.
@@ -170,8 +182,20 @@ def save(cfg, update: dict) -> tuple[LLMConfig, LLMConfig | None, MountConfig, "
     if str(u_inet.get("suche_key") or "").strip():
         sec_inet["suche_key"] = str(u_inet["suche_key"]).strip()
 
+    for name, fields in HW_SECTIONS.items():
+        u = update.get(name) or {}
+        if u or name in raw:
+            sec_raw = dict(raw.get(name, {}))
+            for k in fields:
+                if k in u:
+                    sec_raw[k] = u[k]
+            raw[name] = sec_raw
+    if str((update.get("stt") or {}).get("token") or "").strip():
+        secrets["stt"] = {**secrets.get("stt", {}), "token": str(update["stt"]["token"]).strip()}
+
     # Erst prüfen (wirft ValueError), dann schreiben.
-    from .config import internet_from_raw
+    from .config import hardware_from_raw, internet_from_raw
+    new_hw = hardware_from_raw(raw, secrets)
     new_inet = internet_from_raw(inet_raw, sec_inet)
     new_llm = llm_from_raw(raw.get("llm", {}), secrets.get("llm", {}))
     new_fb = llm_from_raw(raw["llm_fallback"], secrets.get("llm_fallback", {})) if raw.get("llm_fallback") else None
@@ -185,4 +209,4 @@ def save(cfg, update: dict) -> tuple[LLMConfig, LLMConfig | None, MountConfig, "
         secrets["internet"] = sec_inet
     _write(cfg.config_path, raw, "# Lokal, gitignored – NIE committen. Geschrieben vom Controller.", 0o600)
     _write(cfg.secrets_path, secrets, "# Lokal, gitignored – NIE committen.", 0o600)
-    return new_llm, new_fb, new_nl, new_inet
+    return new_llm, new_fb, new_nl, new_inet, new_hw

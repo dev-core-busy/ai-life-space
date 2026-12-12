@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import ROOT
+from .hardware import HardwareConfig, KameraConfig, LautsprecherConfig, MikrofonConfig, STTConfig
 from .internet import InternetConfig
 from .mount import MountConfig
 
@@ -110,6 +111,7 @@ class Config:
     llm_fallback: LLMConfig | None = None
     netzlaufwerk: MountConfig = field(default_factory=MountConfig)
     internet: InternetConfig = field(default_factory=InternetConfig)
+    hardware: HardwareConfig = field(default_factory=HardwareConfig)
     web: WebConfig = field(default_factory=WebConfig)
     config_path: Path = ROOT / "config" / "controller.toml"
     secrets_path: Path = ROOT / "config" / "secrets.toml"
@@ -165,6 +167,17 @@ def _path(value: str | None, default: Path) -> Path:
     return p if p.is_absolute() else ROOT / p
 
 
+def hardware_from_raw(raw: dict, secrets: dict) -> HardwareConfig:
+    stt = dict(raw.get("stt", {}))
+    stt["token"] = (secrets.get("stt") or {}).get("token", "") or stt.get("token", "")
+    if stt.get("cert_file"):
+        stt["cert_file"] = str(_path(stt["cert_file"], ROOT))
+    return HardwareConfig(mikrofon=MikrofonConfig(**raw.get("mikrofon", {})),
+                          kamera=KameraConfig(**raw.get("kamera", {})),
+                          lautsprecher=LautsprecherConfig(**raw.get("lautsprecher", {})),
+                          stt=STTConfig(**stt))
+
+
 def internet_from_raw(section: dict, secrets: dict) -> InternetConfig:
     raw = dict(section or {})
     raw["suche_key"] = (secrets or {}).get("suche_key", "") or raw.get("suche_key", "")
@@ -209,6 +222,7 @@ def load(config_path: Path | None = None, secrets_path: Path | None = None) -> C
         llm_fallback=llm_fallback,
         netzlaufwerk=MountConfig(**nl),
         internet=internet_from_raw(raw.get("internet", {}), secrets.get("internet", {})),
+        hardware=hardware_from_raw(raw, secrets),
         web=WebConfig(host=os.environ.get("LIFESPACE_WEB_HOST", web.get("host", "127.0.0.1")),
                       port=int(os.environ.get("LIFESPACE_WEB_PORT", web.get("port", 8080)))),
         config_path=target_config,

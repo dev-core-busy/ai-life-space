@@ -16,24 +16,28 @@ done < <(git diff --cached --name-only --diff-filter=ACMR)
 # 2) Konkrete Werte aus der lokalen Konfiguration im gestagten Inhalt
 werte=$(python3 - <<'PY'
 import tomllib, pathlib, urllib.parse
+# Geheime bzw. umgebungsspezifische Felder aus ALLEN Abschnitten der lokalen Konfiguration
+KEYS = {"api_key", "session_key", "token", "passwort", "benutzer", "suche_key", "api_url", "url",
+        "suche_url", "quelle", "model", "domain"}
 vals = set()
+def walk(d):
+    for k, v in d.items():
+        if isinstance(v, dict):
+            walk(v)
+        elif k in KEYS and isinstance(v, str):
+            v = v.strip()
+            if len(v) >= 6:
+                vals.add(v)
+            host = urllib.parse.urlparse(v).hostname or ""
+            if len(host) >= 6:
+                vals.add(host)
 for name in ("config/secrets.toml", "config/controller.toml"):
     p = pathlib.Path(name)
-    if not p.exists():
-        continue
-    try:
-        d = tomllib.loads(p.read_text())
-    except Exception:
-        continue
-    llm = d.get("llm", {})
-    for k in ("api_key", "session_key", "api_url", "model"):
-        v = str(llm.get(k) or "").strip()
-        if len(v) >= 6:
-            vals.add(v)
-    url = str(llm.get("api_url") or "")
-    host = urllib.parse.urlparse(url).hostname or ""
-    if len(host) >= 6:
-        vals.add(host)
+    if p.exists():
+        try:
+            walk(tomllib.loads(p.read_text()))
+        except Exception:
+            pass
 for v in sorted(vals):
     print(v)
 PY

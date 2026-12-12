@@ -81,10 +81,9 @@
     <button data-tab="skripte">Skripte</button>
     <button data-tab="optimierung">Selbstoptimierung</button>
     <button data-tab="ereignisse">Ereignisse</button>
-    <button data-tab="internet">Internet</button>
     <button data-tab="git">Versionierung</button>
+    <button data-tab="hardware">Hardware</button>
     <button data-tab="config">Konfiguration</button>
-    <button data-tab="pakete">Pakete</button>
     <button data-tab="audit">Audit-Log</button>
     <button id="fold-all" title="Alle Container dieser Seite auf- bzw. zuklappen">⇕</button>
   </nav>
@@ -145,53 +144,72 @@
     </div>
   </section>
 
-  <!-- Internet -->
-  <section id="internet">
-    <div class="cards">
-      <div class="card"><div class="label">Internetzugang</div><div class="value" id="in-aktiv">–</div></div>
-      <div class="card"><div class="label">Blocklisten</div><div class="value" id="in-listen">–</div></div>
-      <div class="card"><div class="label">KI-Bewertung</div><div class="value" id="in-ki">–</div></div>
-      <div class="card"><div class="label">Suche</div><div class="value" id="in-suche">–</div></div>
-    </div>
-    <div class="panel">
-      <h2>URL prüfen</h2>
-      <div class="row"><input id="in-url" placeholder="https://…" style="flex:1">
-        <button class="btn" id="in-check">Prüfen</button>
-        <button class="btn" id="in-update">Blocklisten jetzt aktualisieren</button></div>
-      <div class="muted" id="in-check-res" style="margin-top:8px"></div>
-    </div>
-    <div class="panel">
-      <div class="row"><h2 style="margin:0">Verlauf</h2>
-        <input id="in-filter" placeholder="Suche in URL/Begründung" style="width:240px;margin-left:auto">
-        <select id="in-status" style="width:auto"><option value="">alle</option><option>ERLAUBT</option><option>BLOCKIERT</option><option>FEHLER</option></select>
-        <button class="btn" id="in-reload">Aktualisieren</button></div>
-      <table style="margin-top:10px"><thead><tr><th>Zeit</th><th>Skript</th><th>URL</th><th>Status</th><th>Quelle</th><th>Begründung</th><th>HTTP</th></tr></thead>
-        <tbody id="in-hist"></tbody></table>
-    </div>
-    <div class="panel">
-      <h2>Domain-Urteile <span class="muted" style="font-weight:400">– KI-Bewertungen und manuelle Festlegungen</span></h2>
-      <div class="row"><input id="in-dom" placeholder="domain.example" style="flex:1">
-        <button class="btn" onclick="setVerdict($('#in-dom').value, 'erlaubt')">Immer erlauben</button>
-        <button class="btn danger" onclick="setVerdict($('#in-dom').value, 'blockiert')">Immer blockieren</button></div>
-      <table style="margin-top:10px"><thead><tr><th>Domain</th><th>Urteil</th><th>Quelle</th><th>Begründung</th><th>Zeit</th><th></th></tr></thead>
-        <tbody id="in-verdicts"></tbody></table>
-    </div>
-    <div class="panel">
-      <h2>Einstellungen</h2>
-      <form class="grid" id="in-form" autocomplete="off">
-        <label>Internetzugang aktiv</label><input name="aktiv" type="checkbox">
-        <label>KI-Bewertung (Stufe 2)</label><input name="ki_bewertung" type="checkbox">
-        <label>Wenn Bewertung scheitert</label><select name="bei_bewertungsfehler"><option value="blockieren">blockieren</option><option value="erlauben">erlauben</option></select>
-        <label>Bewertung gültig (Tage)</label><input name="bewertung_gueltig_tage" type="number" min="1">
-        <label>Blocklisten (je Zeile eine URL)</label><textarea name="blocklisten" rows="3"></textarea>
-        <label>Aktualisierung (Stunden)</label><input name="aktualisierung_stunden" type="number" min="1">
-        <label>Max. Antwortgröße (Bytes)</label><input name="max_bytes" type="number" min="1024">
-        <label>Timeout (s)</label><input name="timeout" type="number" min="1">
-        <label>Suchanbieter</label><select name="suche_anbieter"><option value="duckduckgo">DuckDuckGo (ohne Key)</option><option value="searxng">SearXNG</option><option value="brave">Brave Search</option></select>
-        <label>SearXNG-URL</label><input name="suche_url" placeholder="https://searx.example">
-        <label>Brave-API-Key</label><input name="suche_key" type="password" placeholder="leer = unverändert">
+  <!-- Hardware -->
+  <section id="hardware">
+    <div class="panel" id="p-kamera">
+      <h2>Kamera</h2>
+      <div class="row"><button class="btn primary" id="hw-foto">Foto aufnehmen</button>
+        <span class="muted" id="hw-kamera-st"></span></div>
+      <img id="hw-bild" alt="" style="display:none;max-width:100%;margin-top:10px;border-radius:6px;border:1px solid var(--line)">
+      <form class="grid" data-hw="kamera" style="margin-top:12px" autocomplete="off">
+        <label>Aktiv</label><input name="aktiv" type="checkbox">
+        <label>Quelle</label><select name="quelle"><option value="sim">Simulation</option><option value="v4l2">V4L2 (echte Kamera)</option></select>
+        <label>Gerät</label><input name="geraet" placeholder="/dev/video0">
+        <label>Breite × Höhe</label><div class="row"><input name="breite" type="number" style="width:110px"><input name="hoehe" type="number" style="width:110px"></div>
+        <label>Bilder/s</label><input name="fps" type="number" min="1" max="60">
+        <label>JPEG-Qualität (2 = beste)</label><input name="qualitaet" type="number" min="2" max="31">
+        <label>Bewegungserkennung</label><input name="bewegung" type="checkbox">
+        <label>Bewegungsschwelle</label><input name="bewegung_schwelle" type="number" step="0.5">
+        <label>Pause zwischen Meldungen (s)</label><input name="bewegung_pause_s" type="number" step="0.5">
       </form>
-      <div class="row" style="margin-top:12px"><button class="btn primary" id="in-save">Speichern</button><span class="muted" id="in-key"></span></div>
+      <div class="row" style="margin-top:12px"><button class="btn primary" data-save="kamera">Speichern</button></div>
+    </div>
+    <div class="panel" id="p-mikrofon">
+      <h2>Mikrofon</h2>
+      <div class="row"><button class="btn primary" id="hw-mic-test">3 s aufnehmen und erkennen</button>
+        <span class="muted" id="hw-mic-st"></span></div>
+      <audio id="hw-audio" controls style="display:none;margin-top:10px;width:100%"></audio>
+      <div id="hw-mic-res" style="margin-top:8px"></div>
+      <form class="grid" data-hw="mikrofon" style="margin-top:12px" autocomplete="off">
+        <label>Aktiv</label><input name="aktiv" type="checkbox">
+        <label>Quelle</label><select name="quelle"><option value="sim">Simulation</option><option value="alsa">ALSA</option><option value="pulse">PulseAudio/PipeWire</option></select>
+        <label>Gerät</label><input name="geraet" placeholder="default oder hw:0">
+        <label>Dauerhaft zuhören</label><input name="zuhoeren" type="checkbox">
+        <label>Sprachschwelle (Pegel)</label><input name="sprach_schwelle" type="number">
+        <label>Stille beendet Äußerung (ms)</label><input name="stille_ms" type="number">
+        <label>Mindestlänge Sprache (ms)</label><input name="min_sprache_ms" type="number">
+        <label>Max. Äußerung (s)</label><input name="max_aeusserung_s" type="number">
+        <label>Weckwort</label><input name="weckwort" placeholder="z. B. jarvis">
+      </form>
+      <div class="row" style="margin-top:12px"><button class="btn primary" data-save="mikrofon">Speichern</button></div>
+    </div>
+    <div class="panel" id="p-lautsprecher">
+      <h2>Lautsprecher</h2>
+      <div class="row"><button class="btn primary" id="hw-ton">Testton</button><button class="btn" id="hw-ton-stopp">Wiedergabe stoppen</button>
+        <span class="muted" id="hw-ls-st"></span></div>
+      <form class="grid" data-hw="lautsprecher" style="margin-top:12px" autocomplete="off">
+        <label>Aktiv</label><input name="aktiv" type="checkbox">
+        <label>Quelle</label><select name="quelle"><option value="sim">Simulation</option><option value="alsa">ALSA</option><option value="pulse">PulseAudio/PipeWire</option></select>
+        <label>Gerät</label><input name="geraet" placeholder="default">
+        <label>Lautstärke (1.0 = 100 %)</label><input name="lautstaerke" type="number" step="0.05" min="0" max="2">
+        <label>Höchste Lautstärke</label><input name="max_lautstaerke" type="number" step="0.05" min="0" max="2">
+      </form>
+      <div class="row" style="margin-top:12px"><button class="btn primary" data-save="lautsprecher">Speichern</button></div>
+    </div>
+    <div class="panel" id="p-stt">
+      <h2>Spracherkennung (STT)</h2>
+      <div class="muted" id="hw-stt-st"></div>
+      <form class="grid" data-hw="stt" style="margin-top:12px" autocomplete="off">
+        <label>Anbieter</label><select name="anbieter"><option value="">keiner</option><option value="fern">Fern-Dienst (WebSocket, wie jarvis)</option><option value="openai">OpenAI-kompatibel (Whisper-API)</option><option value="fake">Test (fake)</option></select>
+        <label>Adresse</label><input name="url" placeholder="wss://…/ws/stt oder https://…/v1">
+        <label>Token</label><input name="token" type="password" placeholder="leer = unverändert">
+        <label>Sprache</label><input name="sprache" placeholder="de">
+        <label>Modell (nur OpenAI)</label><input name="modell">
+        <label>Zertifikatsanker</label><div class="row"><input name="cert_file" placeholder="leer = öffentliche CAs" style="flex:1">
+          <button type="button" class="btn" id="hw-stt-cert">Zertifikat des Servers übernehmen</button></div>
+        <label>Timeout (s)</label><input name="timeout" type="number">
+      </form>
+      <div class="row" style="margin-top:12px"><button class="btn primary" data-save="stt">Speichern</button></div>
     </div>
   </section>
 
@@ -236,17 +254,61 @@
         <span class="muted" id="nl-state"></span>
       </div>
     </div>
-    <p class="muted mono" id="config-file"></p>
-  </section>
 
-  <!-- Pakete -->
-  <section id="pakete">
+    <div class="panel" id="p-inet-status">
+      <h2>Internet – Status und Prüfung</h2>
+    <div class="cards">
+      <div class="card"><div class="label">Internetzugang</div><div class="value" id="in-aktiv">–</div></div>
+      <div class="card"><div class="label">Blocklisten</div><div class="value" id="in-listen">–</div></div>
+      <div class="card"><div class="label">KI-Bewertung</div><div class="value" id="in-ki">–</div></div>
+      <div class="card"><div class="label">Suche</div><div class="value" id="in-suche">–</div></div>
+    </div>
+      <div class="row" style="margin-top:4px"><input id="in-url" placeholder="https://…" style="flex:1">
+        <button class="btn" id="in-check">Prüfen</button>
+        <button class="btn" id="in-update">Blocklisten jetzt aktualisieren</button></div>
+      <div class="muted" id="in-check-res" style="margin-top:8px"></div>
+    </div>
     <div class="panel">
-      <h2>Python-Pakete für die Skripte</h2>
+      <div class="row"><h2 style="margin:0">Internet – Verlauf</h2>
+        <input id="in-filter" placeholder="Suche in URL/Begründung" style="width:240px;margin-left:auto">
+        <select id="in-status" style="width:auto"><option value="">alle</option><option>ERLAUBT</option><option>BLOCKIERT</option><option>FEHLER</option></select>
+        <button class="btn" id="in-reload">Aktualisieren</button></div>
+      <table style="margin-top:10px"><thead><tr><th>Zeit</th><th>Skript</th><th>URL</th><th>Status</th><th>Quelle</th><th>Begründung</th><th>HTTP</th></tr></thead>
+        <tbody id="in-hist"></tbody></table>
+    </div>
+    <div class="panel">
+      <h2>Internet – Domain-Urteile <span class="muted" style="font-weight:400">– KI-Bewertungen und manuelle Festlegungen</span></h2>
+      <div class="row"><input id="in-dom" placeholder="domain.example" style="flex:1">
+        <button class="btn" onclick="setVerdict($('#in-dom').value, 'erlaubt')">Immer erlauben</button>
+        <button class="btn danger" onclick="setVerdict($('#in-dom').value, 'blockiert')">Immer blockieren</button></div>
+      <table style="margin-top:10px"><thead><tr><th>Domain</th><th>Urteil</th><th>Quelle</th><th>Begründung</th><th>Zeit</th><th></th></tr></thead>
+        <tbody id="in-verdicts"></tbody></table>
+    </div>
+    <div class="panel">
+      <h2>Internet – Einstellungen</h2>
+      <form class="grid" id="in-form" autocomplete="off">
+        <label>Internetzugang aktiv</label><input name="aktiv" type="checkbox">
+        <label>KI-Bewertung (Stufe 2)</label><input name="ki_bewertung" type="checkbox">
+        <label>Wenn Bewertung scheitert</label><select name="bei_bewertungsfehler"><option value="blockieren">blockieren</option><option value="erlauben">erlauben</option></select>
+        <label>Bewertung gültig (Tage)</label><input name="bewertung_gueltig_tage" type="number" min="1">
+        <label>Blocklisten (je Zeile eine URL)</label><textarea name="blocklisten" rows="3"></textarea>
+        <label>Aktualisierung (Stunden)</label><input name="aktualisierung_stunden" type="number" min="1">
+        <label>Max. Antwortgröße (Bytes)</label><input name="max_bytes" type="number" min="1024">
+        <label>Timeout (s)</label><input name="timeout" type="number" min="1">
+        <label>Suchanbieter</label><select name="suche_anbieter"><option value="duckduckgo">DuckDuckGo (ohne Key)</option><option value="searxng">SearXNG</option><option value="brave">Brave Search</option></select>
+        <label>SearXNG-URL</label><input name="suche_url" placeholder="https://searx.example">
+        <label>Brave-API-Key</label><input name="suche_key" type="password" placeholder="leer = unverändert">
+      </form>
+      <div class="row" style="margin-top:12px"><button class="btn primary" id="in-save">Speichern</button><span class="muted" id="in-key"></span></div>
+    </div>
+
+    <div class="panel">
+      <h2>Pakete – Python-Pakete für die Skripte</h2>
       <div class="row"><input id="pkg-spec" placeholder="z. B. numpy oder requests>=2" style="flex:1">
         <button class="btn primary" id="pkg-install">Installieren</button></div>
       <table style="margin-top:12px"><thead><tr><th>Paket</th><th>Version</th></tr></thead><tbody id="pkgs"></tbody></table>
     </div>
+    <p class="muted mono" id="config-file"></p>
   </section>
 
   <!-- Audit -->
@@ -286,8 +348,10 @@ async function act(fn, ok) {
 }
 
 // Seiten (Menü) – Daten lädt eine Seite beim Öffnen
-const LOADERS = {git: () => loadGit(), config: () => loadConfig(), pakete: () => loadPkgs(), audit: () => loadAudit(),
-                 optimierung: () => loadOpt(), ereignisse: () => loadEvents(), internet: () => loadInternet()};
+const LOADERS = {git: () => loadGit(), config: () => { loadConfig(); loadInternet(); loadPkgs(); },
+                 audit: () => loadAudit(), optimierung: () => loadOpt(), ereignisse: () => loadEvents(),
+                 hardware: () => loadHardware(),
+                 internet: () => showPage("config"), pakete: () => showPage("config")};
 let currentTab = "skripte";
 function showPage(id) {
   if (!document.getElementById(id)) id = "skripte";
@@ -295,6 +359,7 @@ function showPage(id) {
   document.querySelectorAll("main > section").forEach(x => x.classList.toggle("active", x.id === id));
   document.querySelectorAll("nav button[data-tab]").forEach(b => b.classList.toggle("active", b.dataset.tab === id));
   history.replaceState(null, "", "#" + id);
+  window.scrollTo(0, 0);
   if (LOADERS[id]) LOADERS[id]();
 }
 document.querySelectorAll("nav button[data-tab]").forEach(b => b.onclick = () => showPage(b.dataset.tab));
@@ -356,6 +421,7 @@ function renderStatus() {
       : x.neustart_abgebrochen ? '<span class="badge err">Neustart abgebrochen</span>'
       : x.returncode === null ? '<span class="badge">nie gestartet</span>'
       : `<span class="badge ${x.returncode === 0 ? "" : "err"}">beendet (${x.returncode})</span>`;
+    if ((x.schnittstellen || []).length) st += `<div style="margin-top:3px">${x.schnittstellen.map(i => `<span class="badge ok">${esc(i)}</span>`).join(" ")}</div>`;
     if (x.manifest_fehler) st += ` <span class="badge err" title="${esc(x.manifest_fehler)}">Manifest fehlerhaft</span>`;
     return `<tr class="${x.name === logName ? "sel" : ""}">
       <td><b>${esc(x.name)}</b><div class="muted mono">${esc(mf.einstiegspunkt || "")}</div></td>
@@ -635,6 +701,47 @@ $("#in-save").onclick = async () => {
 };
 $("#in-reload").onclick = loadInternet; $("#in-status").onchange = loadInternet;
 $("#in-filter").onkeydown = e => { if (e.key === "Enter") loadInternet(); };
+
+// Hardware
+function stText(d) {
+  if (!d.aktiv) return "nicht aktiviert";
+  return `${d.quelle === "sim" ? "Simulation" : d.quelle}${d.offen ? " · geöffnet" : ""}${d.fehler ? " · Fehler: " + d.fehler : ""}`;
+}
+async function loadHardware() {
+  const [st, c] = await Promise.all([act(() => rpc("hardware.status")), act(() => rpc("config.get"))]);
+  if (st) {
+    $("#hw-kamera-st").textContent = stText(st.kamera) + (st.kamera.letztes_bild ? ` · letztes Bild ${fmtTime(st.kamera.letztes_bild)}` : "");
+    $("#hw-mic-st").textContent = stText(st.mikrofon) + (st.mikrofon.offen ? ` · Pegel ${st.mikrofon.pegel}` : "") + (st.mikrofon.zuhoeren ? " · hört zu" : "");
+    $("#hw-ls-st").textContent = stText(st.lautsprecher) + (st.lautsprecher.spielt ? ` · spielt (${st.lautsprecher.spielt.skript})` : "")
+      + (st.lautsprecher.warteschlange ? ` · ${st.lautsprecher.warteschlange} in der Warteschlange` : "");
+    $("#hw-stt-st").textContent = `Anbieter: ${st.stt.anbieter}${st.stt.url ? " · " + st.stt.url : ""}${st.stt.token_gesetzt ? " · Token gesetzt" : ""}${st.stt.letzter_fehler ? " · letzter Fehler: " + st.stt.letzter_fehler : ""}`;
+  }
+  if (c) document.querySelectorAll("form[data-hw]").forEach(f => fillForm(f, c[f.dataset.hw] || {}));
+}
+document.querySelectorAll("[data-save]").forEach(b => b.onclick = async () => {
+  const sec = b.dataset.save, v = readForm($(`form[data-hw="${sec}"]`));
+  if (await act(() => rpc("config.set", {[sec]: v}), "Gespeichert")) loadHardware();
+});
+$("#hw-foto").onclick = async () => {
+  const r = await act(() => rpc("kamera.foto"));
+  if (r) { const img = $("#hw-bild"); img.src = "data:image/jpeg;base64," + r.jpeg_base64; img.style.display = "block"; loadHardware(); }
+};
+$("#hw-mic-test").onclick = async () => {
+  const b = $("#hw-mic-test"); b.disabled = true; $("#hw-mic-res").textContent = "nehme auf …";
+  const r = await act(() => rpc("mikrofon.test", {sekunden: 3}));
+  b.disabled = false;
+  if (!r) return $("#hw-mic-res").textContent = "";
+  const a = $("#hw-audio"); a.src = "data:audio/wav;base64," + r.wav_base64; a.style.display = "block";
+  $("#hw-mic-res").innerHTML = `Pegel ${r.pegel}` + (r.text !== undefined ? ` · erkannt: <b>${esc(r.text || "(nichts)")}</b>` : " · kein STT eingerichtet");
+};
+$("#hw-stt-cert").onclick = async () => {
+  const r = await act(() => rpc("stt.zertifikat_holen"));
+  if (!r) return;
+  if (!confirm(`Zertifikat von ${r.host}:${r.port}\nFingerabdruck ${r.fingerprint}\n\nAls Anker übernehmen? Danach wird nur noch genau dieses Zertifikat akzeptiert.`)) return;
+  if (await act(() => rpc("stt.zertifikat_holen", {bestaetigen: r.fingerprint}), "Zertifikat übernommen")) loadHardware();
+};
+$("#hw-ton").onclick = () => act(() => rpc("lautsprecher.testton"), "Testton eingereiht");
+$("#hw-ton-stopp").onclick = () => act(() => rpc("lautsprecher.stopp"), r => r.gestoppt ? "gestoppt" : "nichts zu stoppen");
 
 // Pakete
 async function loadPkgs() {
