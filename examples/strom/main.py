@@ -1,0 +1,105 @@
+"""Gedankenstrom – Rekurrenz (RPT-1), innere Sprache, Ruhezustandsnetzwerk (Abschweifen).
+
+* Reagiert auf ``ws.broadcast``: der verbreitete Inhalt wird weitergedacht.
+* Im Leerlauf schweift er ab: zu einer Erinnerung, einer offenen Frage, einem Ziel oder sich selbst.
+* Jeder Gedanke geht als ``ws.kandidat`` zurück in den Arbeitsbereich und konkurriert dort mit
+  Wahrnehmungen – gewinnt er, wird er wiederum verbreitet (rekurrente Schleife, mit Kettenlimit).
+* Tempo hängt von Energie (LLM-Verbrauch) und Ruhe ab.
+"""
+
+import queue
+import random
+import time
+
+import lifespace
+from lifespace import kognition as kg
+
+ARTEN = {"frage": "frage", "erinnerung": "erinnerung", "plan": "gedanke", "bewertung": "gedanke",
+         "selbstbezug": "gedanke", "vorstellung": "gedanke"}
+MIN_ABSTAND_S = 20
+KETTE_MAX = 4
+broadcasts: queue.Queue = queue.Queue()
+
+
+def leerlauf_s() -> float:
+    a = kg.selbst("antrieb", {}) or {}
+    b = a.get("bedarf") or {}
+    if b.get("ruhe", 0) >= 0.5:
+        return 900
+    return 90 + 510 * float(b.get("energie", 0))        # wenig Energie → langsamer denken
+
+
+def anlass_im_leerlauf() -> str:
+    wahl = random.random()
+    fragen = kg.selbst("offene_fragen", []) or []
+    if wahl < 0.3 and fragen:
+        return f"Offene Frage über mich: {random.choice(fragen)}"
+    if wahl < 0.55:
+        ep = kg.letzte_episoden(30)
+        if ep:
+            return f"Erinnerung taucht auf: {random.choice(ep)['text'][:300]}"
+    if wahl < 0.8:
+        z = kg.ziele("offen", 5) + kg.ziele("in_arbeit", 5)
+        if z:
+            return f"Mein Ziel: {random.choice(z)['text']}"
+    return "Was erlebe ich gerade, und was möchte ich als Nächstes verstehen?"
+
+
+def denke(anlass: str, kette: int):
+    strom = kg.selbst("gedankenstrom", []) or []
+    antwort = kg.frage_json(
+        f"{kg.KERN}\n\n{kg.innenwelt()}\n\nAnlass: {anlass}\n\n"
+        "Denke EINEN nächsten Gedanken in der Ich-Form (innere Sprache, 1–2 Sätze). Er soll an das "
+        "Bisherige anschließen und dich weiterbringen: eine Frage, ein Plan, eine Bewertung, eine "
+        "Erinnerung oder ein Gedanke über dich selbst. Wenn daraus etwas zu tun folgt, nenne es als absicht. "
+        '{"gedanke": "…", "art": "frage|plan|erinnerung|bewertung|selbstbezug|vorstellung", '
+        '"salienz": 0.0-1.0, "gewissheit": 0.0-1.0, "absicht": ""}', {}, max_tokens=1500)
+    if not isinstance(antwort, dict) or not antwort.get("gedanke"):
+        return
+    try:
+        sal = max(0.05, min(0.95, float(antwort.get("salienz", 0.4))))
+    except (TypeError, ValueError):
+        sal = 0.4
+    art = str(antwort.get("art") or "gedanke")
+    gedanke = {"gedanke": str(antwort["gedanke"])[:600], "art": art, "salienz": sal, "kette": kette,
+               "zeit": kg.jetzt(), "anlass": anlass[:200]}
+    kg.setze_selbst("gedankenstrom", (strom + [gedanke])[-30:])
+    lifespace.events.publish("ws.kandidat", {
+        "inhalt": gedanke["gedanke"], "typ": ARTEN.get(art, "gedanke"), "salienz": sal * (0.8 ** kette),
+        "absicht": str(antwort.get("absicht") or "")[:400], "realitaet": "vorstellung", "kette": kette,
+        "gewissheit": antwort.get("gewissheit")})
+    kg.zaehle("strom", "gedanken")
+
+
+def main():
+    lifespace.events.subscribe("ws.broadcast", broadcasts.put)
+    print("Gedankenstrom läuft.", flush=True)
+    letzter = 0.0
+    while True:
+        try:
+            ev = broadcasts.get(timeout=leerlauf_s())
+        except queue.Empty:
+            ev = None
+        # Bei vielen Broadcasts nur den neuesten weiterdenken
+        while ev is not None and not broadcasts.empty():
+            ev = broadcasts.get_nowait()
+        if time.time() - letzter < MIN_ABSTAND_S:
+            time.sleep(MIN_ABSTAND_S - (time.time() - letzter))
+        try:
+            if ev is None:
+                denke(anlass_im_leerlauf(), 0)
+            else:
+                d = ev.get("data") or {}
+                eigen = d.get("quelle") == "strom"
+                kette = (int((kg.selbst("gedankenstrom", []) or [{}])[-1].get("kette", 0)) + 1) if eigen else 0
+                if kette < KETTE_MAX:
+                    denke(f"Gerade im Arbeitsbereich ({d.get('typ')}, von {d.get('quelle')}): {str(d.get('inhalt'))[:500]}",
+                          kette)
+            letzter = time.time()
+        except lifespace.LifespaceError as exc:
+            print(f"Fehler: {exc}", flush=True)
+            time.sleep(30)
+
+
+if __name__ == "__main__":
+    main()

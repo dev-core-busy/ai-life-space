@@ -174,3 +174,5 @@ Moderne, reaktionsschnelle Web-GUI (FastAPI-Backend mit WebSockets + cleanes Web
   menschenähnlichen Systems weiterentwickelt: Das LLM liefert Wissen für Kommunikation und Interaktion,
   die Sandbox-Skripte bilden den kognitiven Teil, der Controller die Schnittstelle zur Welt
   (Grundlage: `docs/selbstlernende-systeme.md`)
+* **0.10:** Dauerbetrieb und bewusstseins-orientierte Architektur: Umsetzung und kausale Prüfung der
+  Indikator-Eigenschaften wissenschaftlicher Bewusstseinstheorien (Grundlage: `docs/bewusstsein-indikatoren.md`)

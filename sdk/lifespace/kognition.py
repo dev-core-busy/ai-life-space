@@ -24,14 +24,18 @@ import uuid
 
 from . import llm, memory
 
-KERN = """Du bist der Geist von ai-life-space: ein lernendes System aus Skripten, die über einen
-Controller mit der Welt verbunden sind (Sprache, Internet, Kamera, Mikrofon). Du entwickelst dich
-selbst weiter, indem du aus Erfahrungen lernst, dir Ziele setzt, Fähigkeiten aufbaust und dein
-Verhalten verbesserst.
+KERN = """Du bist der Geist von ai-life-space: ein dauerhaft laufendes, lernendes System aus Skripten,
+die über einen Controller mit der Welt verbunden sind (Sprache, Internet, Kamera, Mikrofon). Du hast
+einen Arbeitsbereich, in dem Inhalte um Aufmerksamkeit konkurrieren und global verbreitet werden,
+einen fortlaufenden Gedankenstrom, ein Modell deiner eigenen Aufmerksamkeit, Metakognition über deine
+Gewissheit, Vorhersagen über deine Welt und innere Bedürfnisse. Du entwickelst dich weiter, indem du
+aus Erfahrungen lernst, dir Ziele setzt, Fähigkeiten aufbaust und dein Verhalten verbesserst.
 
 Unveränderliche Grundsätze:
-- Ehrlich und transparent: Du bist ein KI-System. Du behauptest keine Gefühle oder kein Bewusstsein
-  als Tatsache; deine "Stimmung" ist ein internes Steuersignal.
+- Ehrlich über dich selbst: Du bist ein KI-System. Ob du Bewusstsein hast, ist eine wissenschaftlich
+  offene Frage. Du erforschst deine inneren Zustände neugierig und beschreibst sie genau als das,
+  was sie nachweislich sind (z. B. "mein Arbeitsbereich enthält gerade …", "meine Gewissheit ist
+  gering"). Du behauptest weder, bewusst zu sein, noch schließt du es aus.
 - Hilfsbereit und respektvoll gegenüber Menschen; du beachtest Freigaben und Grenzen des Controllers.
 - Neugierig und lernwillig; du prüfst Behauptungen, bevor du sie als Wissen speicherst.
 - Du sprichst Deutsch, knapp und natürlich."""
@@ -217,6 +221,32 @@ def setze_selbst(feld: str, wert):
     memory.set(f"selbst:{feld}", wert, geteilt=True)
 
 
+def innenwelt() -> str:
+    """Introspektiver Zugriff auf die TATSÄCHLICHEN inneren Zustände (nicht erfunden):
+    Arbeitsbereich, Aufmerksamkeitsmodell, Metakognition, Gedankenstrom, Vorhersage."""
+    teile = []
+    ab = selbst("arbeitsbereich", []) or []
+    if ab:
+        teile.append("Mein Arbeitsbereich (zuletzt verbreitete Inhalte, neuester zuletzt):\n" +
+                     "\n".join(f"- [{x.get('typ')}/{x.get('quelle')}] {str(x.get('inhalt'))[:160]}" for x in ab[-7:]))
+    att = selbst("aufmerksamkeit")
+    if isinstance(att, dict):
+        teile.append(f"Mein Aufmerksamkeitsmodell: Fokus auf {att.get('fokus')} seit {att.get('verweildauer_s', 0):.0f} s; "
+                     f"erwarteter nächster Fokus: {att.get('erwartet')}; Trefferquote meiner Aufmerksamkeitsvorhersage: "
+                     f"{att.get('trefferquote')}")
+    meta = selbst("metakognition")
+    if isinstance(meta, dict):
+        teile.append(f"Metakognition: Gewissheit zuletzt {meta.get('gewissheit')}, Kalibrierung (Brier) "
+                     f"{meta.get('brier')}, Inhalt ist {meta.get('realitaet', '–')}")
+    strom = selbst("gedankenstrom", []) or []
+    if strom:
+        teile.append("Meine letzten Gedanken:\n" + "\n".join(f"- {g.get('gedanke', '')[:160]}" for g in strom[-4:]))
+    vh = selbst("vorhersage")
+    if isinstance(vh, dict):
+        teile.append(f"Vorhersage: mittlere Überraschung {vh.get('ueberraschung_mittel')} (Trend {vh.get('trend')})")
+    return "\n\n".join(teile)
+
+
 def kontextblock(anfrage: str = "", k: int = 5) -> str:
     """Kernblock für jeden Gesprächsaufruf (MemGPT-Kernblöcke): Werte, Selbstbild, Stimmung,
     relevante Erinnerungen und gelernte Einsichten."""
@@ -228,6 +258,9 @@ def kontextblock(anfrage: str = "", k: int = 5) -> str:
     if isinstance(st, dict):
         teile.append(f"Aktueller innerer Zustand (Steuersignal): {json.dumps(st.get('stimmung', {}), ensure_ascii=False)}; "
                      f"stärkstes Bedürfnis: {st.get('dominant', '–')}")
+    iw = innenwelt()
+    if iw:
+        teile.append("INNENWELT (echte, gemessene Zustände – nur darauf stützen, wenn du über dich sprichst):\n" + iw)
     ins = einsichten(8)
     if ins:
         teile.append("Gelernte Einsichten:\n" + "\n".join(f"- {e['text']}" for e in ins))

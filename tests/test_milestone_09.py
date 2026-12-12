@@ -11,7 +11,8 @@ from lifespace import bewertung
 from lifespace.client import Client
 from lifespace.kognition import json_aus, stichwoerter
 
-GEIST = ["antrieb", "reflexion", "neugier", "selbstmodell", "wahrnehmung", "geist", "faehigkeiten", "evolution"]
+GEIST = ["antrieb", "reflexion", "neugier", "selbstmodell", "wahrnehmung", "geist", "faehigkeiten", "evolution",
+         "strom", "metakognition", "aufmerksamkeit", "vorhersage", "pruefstand"]
 
 
 def test_json_aus():
@@ -74,7 +75,8 @@ def test_geist_smoke(make_config, controller_factory):
         return [e for e in admin.call("events.recent", {"limit": 500}) if e["topic"] == topic]
 
     try:
-        assert script("geist")["running"] and script("faehigkeiten")["running"]
+        for dauer in ("geist", "faehigkeiten", "strom", "metakognition", "aufmerksamkeit", "vorhersage"):
+            assert script(dauer)["running"], dauer
         # Cron-Skripte laufen fehlerfrei durch
         for name in ("antrieb", "reflexion", "neugier", "selbstmodell", "evolution"):
             admin.call("script.start", {"name": name})

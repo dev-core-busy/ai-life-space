@@ -1,0 +1,6 @@
+einstiegspunkt: main.py
+ziel: Vorhersage der eigenen Welt (Predictive Processing) und Lernen, was eigene Handlungen bewirken
+messwert: Mittlere Überraschung (sinkt, wenn das Weltmodell besser wird); Treffer der Handlungsfolgen
+autostart: true
+neustart: immer
+limits: {ram_mb: 256}

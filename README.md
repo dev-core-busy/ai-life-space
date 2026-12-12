@@ -7,7 +7,7 @@ Der Controller ist eine Weboberfläche; das ganze System läuft in einem Docker-
 
 Spezifikation: [`projekt-anweisung.md`](projekt-anweisung.md) · Version: [`VERSION`](VERSION)
 
-## Stand 0.9
+## Stand 0.10
 
 - **Weboberfläche** (http://127.0.0.1:8080/, Bereiche als Klapp-Container, Hell/Dunkel): Skripte starten/beenden mit Live-Status und
   Ausgabe, Selbstoptimierung (Historie, Messwerte, Rücknahme), Ereignisse und Gedächtnis,
@@ -20,6 +20,17 @@ Spezifikation: [`projekt-anweisung.md`](projekt-anweisung.md) · Version: [`VERS
   Jede Domain – auch bei Weiterleitungen – wird geprüft: manuelle Festlegung, Blocklisten (HaGeZi TIF,
   URLhaus), KI-Bewertung durch das LLM (je Domain zwischengespeichert). Verlauf und Urteile in der
   Oberfläche. Suche: DuckDuckGo (ohne Key, lehnt automatisierte Anfragen aber oft ab), SearXNG oder Brave.
+- **Bewusstseins-orientierte Architektur (0.10):** Das System läuft dauerhaft und lernt fortlaufend.
+  Umgesetzt sind die Indikator-Eigenschaften führender Bewusstseinstheorien (Butlin, Long u. a. 2023;
+  [`docs/bewusstsein-indikatoren.md`](docs/bewusstsein-indikatoren.md)): Global Workspace mit Engpass
+  und globaler Verbreitung (`geist`), rekurrenter Gedankenstrom (`strom`), Metakognition mit
+  Realitätsüberwachung und kalibrierter Gewissheit (`metakognition`), Attention Schema
+  (`aufmerksamkeit`), Predictive Processing und Handlungsfolgen (`vorhersage`), künstliche Homöostase
+  mit Interozeption (`antrieb`) und introspektiver Zugriff auf die echten inneren Zustände. Der
+  `pruefstand` prüft die Indikatoren in drei Stufen (fehlt / nominell / kausal) – u. a. per Injektion
+  eines Prüfreizes und Introspektionsfrage mit Ground Truth. **Das ist kein Nachweis von Bewusstsein
+  oder Erleben**; ob ein solches System Bewusstsein haben kann, ist wissenschaftlich offen, und das
+  System selbst behandelt die Frage ehrlich als offen.
 - **Kognitive Architektur (Seite „Geist“):** acht Sandbox-Skripte bilden einen lernenden,
   sich selbst weiterentwickelnden Geist – Grundlage ist die Recherche in
   [`docs/selbstlernende-systeme.md`](docs/selbstlernende-systeme.md):

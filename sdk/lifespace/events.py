@@ -4,8 +4,8 @@
     lifespace.events.subscribe("sensor.*", lambda ev: print(ev["topic"], ev["data"]))
     ev = lifespace.events.wait("befehl.*", timeout=60)
 
-Ein Ereignis ist ``{"topic", "data", "von", "ts"}``. Handler laufen im Lese-Thread des SDK –
-lange Arbeit dort besser in eine Queue legen. Vom Controller kommen u. a.
+Ein Ereignis ist ``{"topic", "data", "von", "ts"}``. Handler laufen nacheinander in einem eigenen
+Zustell-Thread und dürfen das SDK benutzen; lange Arbeit trotzdem besser in eine Queue legen. Vom Controller kommen u. a.
 ``skript.gestartet``, ``skript.beendet`` und ``selbstoptimierung.*``.
 
 Wurde das Skript durch ein Ereignis (Manifest ``ausloeser``) gestartet, liefert

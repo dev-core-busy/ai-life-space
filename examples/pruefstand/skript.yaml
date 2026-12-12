@@ -1,0 +1,6 @@
+einstiegspunkt: main.py
+ziel: Funktionale Bewusstseins-Indikatoren prüfen (fehlt / nominell / kausal) – kein Nachweis von Erleben
+messwert: Anzahl kausal nachgewiesener Indikatoren (Logik unveränderlich im SDK)
+zeitplan: "30 2,14 * * *"
+ausloeser: [pruefstand.start]
+limits: {ram_mb: 256}

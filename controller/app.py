@@ -98,6 +98,7 @@ class Controller:
             self._tasks.append(asyncio.create_task(self._watch_mount(), name="mount-watch"))
         self._tasks.append(asyncio.create_task(self._scheduler(), name="zeitplan"))
         self._tasks.append(asyncio.create_task(self.updater.loop(), name="aktualisierung"))
+        self._tasks.append(asyncio.create_task(self._dauerbetrieb(), name="dauerbetrieb"))
         self.internet.load_lists()
         await self.hardware.start()
         if self.cfg.internet.aktiv and self.cfg.internet.blocklisten:
@@ -203,6 +204,15 @@ class Controller:
             await asyncio.sleep(60 - now.second - now.microsecond / 1e6 + 0.05)
             await self.run_schedule(datetime.now().replace(second=0, microsecond=0))
 
+    async def _dauerbetrieb(self):
+        """Hält Dauerläufer (autostart) am Leben – auch nach ausgeschöpften Neustarts."""
+        while True:
+            await asyncio.sleep(300)
+            if self.mount.start_block_reason() is None:
+                belebt = await self.sandbox.revive()
+                if belebt:
+                    log.info("Wiederbelebt: %s", ", ".join(belebt))
+
     async def run_schedule(self, when: datetime) -> list[str]:
         started = []
         if self.mount.start_block_reason():
@@ -230,6 +240,7 @@ class Controller:
             "ping": self._ping,
             "whoami": self._whoami,
             "llm.chat": self._llm_chat,
+            "llm.verbrauch": self._llm_usage,
             "packages.install": self._packages_install,
             "packages.list": self._packages_list,
             "memory.get": self._mem_get,
@@ -492,6 +503,13 @@ class Controller:
     async def _whoami(self, ctx: CallContext, params):
         return {"script": ctx.script}
 
+    async def _llm_usage(self, ctx: CallContext, params):
+        """Interozeption: Verbrauch und Limits des LLM (ohne Zugangsdaten)."""
+        lim = self.cfg.llm.limits
+        return {"verbrauch": self.llm.limiter.usage(), "aktiv": self.llm.last_used,
+                "limits": {k: getattr(lim, k) for k in ("requests_per_hour", "requests_per_day",
+                                                         "tokens_per_hour", "tokens_per_day")}}
+
     async def _llm_chat(self, ctx: CallContext, params):
         stream = bool(params.get("stream"))
 
@@ -740,6 +758,10 @@ class Controller:
                 "offene_fragen": g("selbst:offene_fragen"), "bilanz": g("selbst:bilanz"),
                 "kalibrierung": g("selbst:kalibrierung"), "faehigkeiten": g("selbst:faehigkeiten", []),
                 "einsichten": einsichten, "ziele": ziele, "evolution": evo,
+                "arbeitsbereich": g("selbst:arbeitsbereich", []), "gedankenstrom": g("selbst:gedankenstrom", []),
+                "aufmerksamkeit": g("selbst:aufmerksamkeit"), "metakognition": g("selbst:metakognition"),
+                "vorhersage": g("selbst:vorhersage"), "indikatoren": g("selbst:indikatoren"),
+                "indikatoren_verlauf": g("selbst:indikatoren_verlauf", []),
                 "zahlen": {"episoden": sum(k.startswith("ep:") for k in keys),
                            "einsichten": sum(k.startswith("einsicht:") for k in keys),
                            "ziele": sum(k.startswith("ziel:") for k in keys),

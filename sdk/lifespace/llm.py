@@ -56,6 +56,11 @@ def see(bild: bytes, prompt: str, media_type: str = "image/jpeg", timeout: float
     return chat([{"role": "user", "content": content}], timeout=timeout)["content"]
 
 
+def verbrauch() -> dict:
+    """LLM-Verbrauch je Minute/Stunde/Tag und gesetzte Limits (Interozeption)."""
+    return default_client().call("llm.verbrauch")
+
+
 class Stream:
     """Iteriert über Text-Stücke; danach steht die vollständige Antwort in ``result``."""
 

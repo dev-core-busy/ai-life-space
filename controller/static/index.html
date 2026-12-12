@@ -128,6 +128,17 @@
         <button class="btn primary" id="chat-send">Senden</button></div>
       <div class="muted" style="margin-top:6px">Antwortet nur, wenn das Skript <span class="mono">geist</span> läuft.</div>
     </div>
+    <div class="panel" id="p-indikatoren">
+      <h2>Funktionale Bewusstseins-Indikatoren</h2>
+      <div class="muted">Architektur-Eigenschaften, die führende Bewusstseinstheorien für notwendig halten
+        (Butlin, Long u. a. 2023). Nur „kausal“ zählt als Nachweis – und auch das belegt <b>kein</b>
+        Bewusstsein oder Erleben, sondern die Eigenschaft. Hintergrund: docs/bewusstsein-indikatoren.md</div>
+      <div class="row" style="margin-top:8px"><button class="btn primary" id="g-pruefen">Jetzt prüfen</button>
+        <span class="muted" id="g-ind-sum"></span></div>
+      <table style="margin-top:8px"><thead><tr><th>Indikator</th><th>Stufe</th><th>Beleg</th></tr></thead><tbody id="g-ind"></tbody></table>
+    </div>
+    <div class="panel" id="p-arbeitsbereich"><h2>Arbeitsbereich (Global Workspace)</h2><table><tbody id="g-ws"></tbody></table></div>
+    <div class="panel" id="p-strom"><h2>Gedankenstrom</h2><table><tbody id="g-strom"></tbody></table></div>
     <div class="panel" id="p-innen">
       <h2>Innerer Zustand</h2>
       <div id="g-antrieb"></div>
@@ -873,11 +884,27 @@ async function loadGeist() {
   loadChat();
   const g = await act(() => rpc("geist.zustand"));
   if (!g) return;
+  const ST = {kausal: "ok", nominell: "warn", fehlt: "err"};
+  const ind = g.indikatoren;
+  $("#g-ind-sum").textContent = ind ? `zuletzt ${fmtTime(ind.zeit)}: kausal ${ind.kausal} · nominell ${ind.nominell} · fehlt ${ind.fehlt} von ${ind.gesamt}`
+    + ((g.indikatoren_verlauf || []).length > 1 ? ` · Verlauf kausal: ${g.indikatoren_verlauf.slice(-8).map(v => v.kausal).join(" → ")}` : "")
+    : "noch nicht geprüft";
+  $("#g-ind").innerHTML = ind ? Object.entries(ind.indikatoren).map(([n, e]) => `<tr><td>${esc(n)}</td>
+      <td><span class="badge ${ST[e.stufe] || ""}">${esc(e.stufe)}</span></td><td class="muted">${esc(e.beleg)}</td></tr>`).join("") : "";
+  $("#g-ws").innerHTML = (g.arbeitsbereich || []).slice().reverse().map(w => `<tr><td style="width:150px">${fmtTime(w.zeit)}</td>
+      <td style="width:160px"><span class="badge">${esc(w.typ)}</span> <span class="muted">${esc(w.quelle)}</span></td>
+      <td>${esc(w.inhalt)}</td><td class="muted" style="width:70px">${w.salienz}</td></tr>`).join("") || '<tr><td class="muted">leer</td></tr>';
+  $("#g-strom").innerHTML = (g.gedankenstrom || []).slice().reverse().slice(0, 15).map(t => `<tr><td style="width:150px">${fmtTime(t.zeit)}</td>
+      <td style="width:110px"><span class="badge">${esc(t.art)}</span></td><td>${esc(t.gedanke)}</td></tr>`).join("") || '<tr><td class="muted">noch keine Gedanken</td></tr>';
   const a = g.antrieb;
   $("#g-antrieb").innerHTML = a ? `<table>${Object.entries(a.bedarf || {}).map(([k, v]) =>
       `<tr><td style="width:140px">Bedarf: ${esc(k)}</td><td>${balken(v)}</td></tr>`).join("")}
       <tr><td>Stimmung</td><td>Valenz ${a.stimmung?.valenz ?? "–"} · Erregung ${a.stimmung?.erregung ?? "–"} · stärkstes Bedürfnis: <b>${esc(a.dominant || "–")}</b></td></tr></table>`
     : '<span class="muted">Noch kein Zustand – das Skript antrieb läuft minütlich.</span>';
+  const att = g.aufmerksamkeit || {}, mk = g.metakognition || {}, vh = g.vorhersage || {};
+  $("#g-antrieb").innerHTML += `<div style="margin-top:8px">Aufmerksamkeit: Fokus <b>${esc(att.fokus || "–")}</b>, erwartet ${esc(att.erwartet || "–")},
+    Trefferquote ${att.trefferquote ?? "–"} · Metakognition: Gewissheit ${mk.gewissheit ?? "–"}, Brier ${mk.brier ?? "–"}, Inhalt gilt als ${esc(mk.realitaet || "–")}
+    · Vorhersage: Überraschung ${vh.ueberraschung_mittel ?? "–"} (Trend ${vh.trend ?? "–"}), Handlungsfolgen ${vh.kontingenzen ?? 0}</div>`;
   $("#g-zahlen").textContent = `Erinnerungen ${g.zahlen.episoden} · Einsichten ${g.zahlen.einsichten} · Ziele ${g.zahlen.ziele} · Personen ${g.zahlen.personen}`
     + (g.kalibrierung ? ` · Kalibrierung (Brier) ${g.kalibrierung.brier}` : "");
   $("#g-bio").innerHTML = g.biografie ? `<div>${esc(g.biografie)}</div>` + ((g.offene_fragen || []).length
@@ -895,6 +922,11 @@ async function loadGeist() {
     <td class="mono">${esc(e.eltern || "–")}</td><td>${e.messwert ?? "–"}</td><td>${esc(e.status || (e.aktiv ? "aktiv" : ""))}</td>
     <td>${esc(String(e.strategie?.stil || "").slice(0, 160))}</td></tr>`).join("") || '<tr><td colspan="6" class="muted">Noch keine Evolution – läuft nachts</td></tr>';
 }
+$("#g-pruefen").onclick = async () => {
+  if (await act(() => rpc("events.publish", {topic: "pruefstand.start", data: {}}), "Prüfstand gestartet – dauert bis zu 4 Minuten")) {
+    setTimeout(loadGeist, 60000);
+  }
+};
 $("#chat-send").onclick = async () => {
   const text = $("#chat-in").value.trim();
   if (!text) return;

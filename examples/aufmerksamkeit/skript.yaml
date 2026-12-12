@@ -1,0 +1,6 @@
+einstiegspunkt: main.py
+ziel: Modell der eigenen Aufmerksamkeit (Attention Schema) – vorhersagen und steuern
+messwert: Trefferquote der Vorhersage des nächsten Fokus
+autostart: true
+neustart: immer
+limits: {ram_mb: 256}

@@ -59,6 +59,8 @@ class ScriptState:
     """Was über die Läufe eines Skripts hinweg erhalten bleibt."""
     restarts: list[float] = field(default_factory=list)
     gave_up: bool = False
+    gave_up_at: float = 0.0
+    manually_stopped: bool = False
     restart_pending: asyncio.Task | None = None
 
 
@@ -250,6 +252,7 @@ class SandboxManager:
         if not _restart:          # manueller Start setzt die Neustart-Zählung zurück
             st.restarts.clear()
             st.gave_up = False
+        st.manually_stopped = False
         if st.restart_pending and not st.restart_pending.done() \
                 and st.restart_pending is not asyncio.current_task():
             st.restart_pending.cancel()
@@ -289,6 +292,7 @@ class SandboxManager:
         st.restarts = [t for t in st.restarts if now - t <= RESTART_WINDOW]
         if len(st.restarts) >= mf.max_neustarts:
             st.gave_up = True
+            st.gave_up_at = time.time()
             self._log(name, f"Neustart abgebrochen: {mf.max_neustarts} Neustarts in "
                             f"{RESTART_WINDOW // 60} Minuten erreicht")
             log.warning("Skript %s: Neustart-Limit erreicht", name)
@@ -365,6 +369,7 @@ class SandboxManager:
         if run is None or not run.running:
             raise SandboxError(f"Skript {name!r} läuft nicht")
         run.stopped_manually = True
+        st.manually_stopped = True
         # SIGKILL an bwrap (bzw. sudo); --die-with-parent beendet alles in der Sandbox.
         if run.paused:
             self._signal_tree(run, signal.SIGCONT)
@@ -389,6 +394,27 @@ class SandboxManager:
 
     def any_running(self) -> bool:
         return any(r.running for r in self.runs.values())
+
+    async def revive(self, pause_s: float = 1800) -> list[str]:
+        """Dauerbetrieb: Autostart-Skripte, die nicht laufen und nicht von Hand gestoppt wurden,
+        wieder starten – nach ausgeschöpften Neustarts erst nach ``pause_s``."""
+        out = []
+        for name in self.discover():
+            run, st = self.runs.get(name), self.states.get(name)
+            if (run and run.running) or (st and (st.manually_stopped or
+                                                  (st.restart_pending and not st.restart_pending.done()))):
+                continue
+            if st and st.gave_up and time.time() - st.gave_up_at < pause_s:
+                continue
+            try:
+                if not self.manifest(name).autostart:
+                    continue
+                await self.start(name)
+                out.append(name)
+                self._log(name, "Wiederbelebt (Dauerbetrieb)")
+            except SandboxError as exc:
+                log.warning("Wiederbelebung von %s: %s", name, exc)
+        return out
 
     async def autostart(self) -> list[str]:
         started = []

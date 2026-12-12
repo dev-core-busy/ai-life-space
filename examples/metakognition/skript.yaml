@@ -1,0 +1,6 @@
+einstiegspunkt: main.py
+ziel: Metakognition – Realitätsüberwachung und kalibrierte Gewissheit über eigene Antworten und Ziele
+messwert: Kalibrierung (Brier-Score, niedriger ist besser) der eigenen Gewissheit
+autostart: true
+neustart: immer
+limits: {ram_mb: 512}

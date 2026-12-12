@@ -1,18 +1,18 @@
-"""Geist – Grundzyklus (Global Workspace Theory, CoALA-Entscheidungszyklus).
+"""Geist – Global Workspace (Baars/Dehaene; Indikatoren GWT-1…4, RPT-1, AE-1).
 
-1. Wahrnehmen: Ereignisse vom Bus (Dialog, Sprache, Bild, Ziele, Ergebnisse) landen in einer Queue.
-2. Arbeitsgedächtnis: In einem kurzen Zeitfenster gewinnt der Kandidat mit der höchsten Salienz
-   (gewichtet mit den Bedürfnissen aus ``antrieb``) und wird als ``ws.broadcast`` veröffentlicht.
-3. Handeln: Antworten (Dialog) oder ein Ziel mit Werkzeugen abarbeiten (ReAct).
-4. Erinnern: Jede Erfahrung wird als Episode gespeichert; Misserfolge stoßen die Reflexion an.
-
-Die Gesprächsstrategie (``/life-space/evolution/strategie.json``) wird vom Skript ``evolution``
-weiterentwickelt und hier bei jedem Zyklus neu gelesen.
+* Spezialisierte Module arbeiten parallel (eigene Skripte) und reichen Inhalte als ``ws.kandidat``
+  ein; Wahrnehmungen (Dialog, Sprache, Bild) kommen direkt vom Bus.
+* Engpass: Pro Zyklus gewinnt EIN Inhalt. Die Aufmerksamkeit ist zustandsabhängig – Bedürfnisse
+  (antrieb), Aufmerksamkeitssteuerung (aufmerksamkeit, Attention Schema) und Überraschung (vorhersage).
+* Globale Verbreitung: ``ws.broadcast`` mit Inhalt und Arbeitsbereich (7 Plätze) an alle Module.
+  Deren Reaktionen kommen als neue Kandidaten zurück → Rekurrenz.
+* Handeln: Dialog beantworten, Ziele mit Werkzeugen verfolgen; Gedanken mit Absicht werden zu Zielen.
 """
 
 import json
 import queue
 import time
+from collections import deque
 from pathlib import Path
 
 import lifespace
@@ -21,12 +21,18 @@ from lifespace.bewertung import systemprompt
 
 STRATEGIE = Path("/life-space/evolution/strategie.json")
 FENSTER_S = 1.5
-SALIENZ = {"dialog.eingabe": 1.0, "mikrofon.weckwort": 1.0, "mikrofon.transkript": 0.7,
-           "ziel.neu": 0.6, "wahrnehmung.bild": 0.3, "faehigkeit.gelernt": 0.3}
-BEDARF = {"dialog.eingabe": "kontakt", "mikrofon.weckwort": "kontakt", "mikrofon.transkript": "kontakt",
-          "ziel.neu": "kompetenz", "wahrnehmung.bild": "neugier", "faehigkeit.gelernt": "kompetenz"}
+PLAETZE = 7
+WAHRNEHMUNG = {"dialog.eingabe": ("dialog", 1.0), "mikrofon.weckwort": ("dialog", 1.0),
+               "mikrofon.transkript": ("sprache", 0.7), "ziel.neu": ("ziel", 0.6),
+               "wahrnehmung.bild": ("bild", 0.35), "faehigkeit.gelernt": ("lernen", 0.3)}
+BEDARF = {"dialog": "kontakt", "sprache": "kontakt", "ziel": "kompetenz", "bild": "neugier",
+          "lernen": "kompetenz", "gedanke": "neugier", "frage": "neugier", "metakognition": "gewissheit",
+          "vorhersage": "gewissheit", "erinnerung": "neugier"}
 
 eingang: queue.Queue = queue.Queue()
+steuerung: dict = {"gewichte": {}}
+ueberraschung: dict = {}
+arbeitsbereich: deque = deque(maxlen=PLAETZE)
 
 
 def strategie() -> dict:
@@ -36,19 +42,40 @@ def strategie() -> dict:
         return {"stil": "", "max_schritte": 5, "gedaechtnis_k": 5}
 
 
-def salienz(ev: dict) -> float:
+def kandidat(ev: dict) -> dict:
+    """Einheitliche Darstellung: Wahrnehmung vom Bus oder Kandidat eines Moduls."""
+    if ev["topic"] == "ws.kandidat":
+        d = ev.get("data") or {}
+        return {"typ": str(d.get("typ") or "gedanke"), "quelle": str(ev.get("von") or d.get("quelle") or "?"),
+                "inhalt": str(d.get("inhalt") or "")[:1500], "basis": float(d.get("salienz", 0.4) or 0.4),
+                "daten": d, "topic": "ws.kandidat"}
+    typ, basis = WAHRNEHMUNG.get(ev["topic"], ("wahrnehmung", 0.3))
+    d = ev.get("data") or {}
+    inhalt = d.get("text") or d.get("beschreibung") or json.dumps(d, ensure_ascii=False)[:500]
+    return {"typ": typ, "quelle": ev["topic"], "inhalt": str(inhalt)[:1500], "basis": basis, "daten": d,
+            "topic": ev["topic"], "eingang": time.time()}
+
+
+def nimm(ev: dict) -> dict:
+    """Zurückgestellte Kandidaten (``_k``) unverändert, sonst neu einlesen."""
+    return ev["_k"] if "_k" in ev else kandidat(ev)
+
+
+def salienz(k: dict) -> float:
     antrieb = kg.selbst("antrieb", {}) or {}
-    gewicht = 1.0 + float((antrieb.get("bedarf") or {}).get(BEDARF.get(ev["topic"], ""), 0))
-    return SALIENZ.get(ev["topic"], 0.2) * gewicht
+    bedarf = float((antrieb.get("bedarf") or {}).get(BEDARF.get(k["typ"], ""), 0))
+    aufm = float(steuerung["gewichte"].get(k["typ"], 1.0))
+    ueber = float(ueberraschung.pop(k.get("quelle"), 0)) if k.get("quelle") in ueberraschung else 0.0
+    alter = max(0.0, time.time() - k.get("eingang", time.time()))
+    return k["basis"] * (1 + bedarf) * aufm * (1 + ueber) * (1 + min(alter, 120) / 120)   # Wartende steigen auf
 
 
 # --------------------------------------------------------------------------- Dialog
-def dialog(ev: dict, st: dict):
-    data = ev.get("data") or {}
-    text = str(data.get("text") or "").strip()
+def dialog(k: dict, st: dict):
+    text = k["inhalt"].strip()
     if not text:
         return
-    person = str(data.get("von") or "mensch")
+    person = str(k["daten"].get("von") or ("stimme" if k["typ"] == "sprache" else "mensch"))
     pkey = f"person:{person}"
     bild = lifespace.memory.get(pkey, {}, geteilt=True) or {}
     verlauf = (kg.selbst("dialogverlauf", []) or [])[-8:]
@@ -111,8 +138,8 @@ def werkzeug(aktion: str, eingabe) -> str:
     return f"unbekanntes Werkzeug {aktion!r}"
 
 
-def ziel_verfolgen(ev: dict, st: dict):
-    key = (ev.get("data") or {}).get("key")
+def ziel_verfolgen(k: dict, st: dict):
+    key = k["daten"].get("key")
     z = lifespace.memory.get(key, None, geteilt=True) if key else None
     if not isinstance(z, dict) or z.get("status") != "offen":
         return
@@ -126,13 +153,14 @@ def ziel_verfolgen(ev: dict, st: dict):
                   f"Vorhandene Fähigkeiten: {', '.join(f.get('name', '') for f in faehigkeiten) or 'keine'}\n\n"
                   "Bisherige Schritte:\n" + ("\n".join(protokoll) or "keine") +
                   f"\n\nSchritt {schritt + 1}. Antworte als JSON: "
-                  '{"gedanke": "…", "aktion": "…", "eingabe": …, "erreicht": true|false}')
+                  '{"gedanke": "…", "aktion": "…", "eingabe": …, "erreicht": true|false, "gewissheit": 0.0-1.0}')
         plan = kg.frage_json(prompt, {})
         if not isinstance(plan, dict) or not plan.get("aktion"):
             protokoll.append("(kein verwertbarer Plan)")
             continue
         if plan["aktion"] == "fertig":
             ergebnis, erreicht = str(plan.get("eingabe", ""))[:2000], bool(plan.get("erreicht", True))
+            z["gewissheit"] = plan.get("gewissheit")
             break
         beobachtung = werkzeug(plan["aktion"], plan.get("eingabe"))
         protokoll.append(f"{schritt + 1}. {plan.get('gedanke', '')[:200]} → {plan['aktion']}"
@@ -143,48 +171,69 @@ def ziel_verfolgen(ev: dict, st: dict):
     kg.zaehle(f"ziele:{z.get('kategorie', 'allgemein')}", "erfolg" if erreicht else "misserfolg")
     kg.merke(f"Ziel '{z['text']}' {'erreicht' if erreicht else 'nicht erreicht'}: {z['ergebnis'][:600]}",
              typ="ziel", quelle="geist", wichtigkeit=6 if erreicht else 7)
-    lifespace.events.publish("ziel.erledigt", {"key": key, "erreicht": erreicht, "kategorie": z.get("kategorie")})
+    lifespace.events.publish("ziel.erledigt", {"key": key, "erreicht": erreicht, "kategorie": z.get("kategorie"),
+                                               "gewissheit": z.get("gewissheit")})
     if not erreicht:
         lifespace.events.publish("reflexion.anstoss", {"grund": "ziel_gescheitert", "key": key})
 
 
+def gedanke_umsetzen(k: dict):
+    """Gedanken mit Absicht werden zu Zielen; bedeutsame Gedanken werden erinnert."""
+    d = k["daten"]
+    if d.get("absicht") and len(kg.ziele("offen", 10)) < 3:
+        key = kg.ziel_anlegen(str(d["absicht"])[:500], str(d.get("kategorie") or "eigenantrieb"), quelle=k["quelle"])
+        eingang.put({"topic": "ziel.neu", "data": {"key": key}})
+    if k["basis"] >= 0.6:
+        kg.merke(k["inhalt"], typ="gedanke", quelle=k["quelle"])
+
+
 # --------------------------------------------------------------------------- Zyklus
 def zyklus():
-    kandidaten = [eingang.get()]
+    kandidaten = [nimm(eingang.get())]
     ende = time.time() + FENSTER_S
     while time.time() < ende:
         try:
-            kandidaten.append(eingang.get(timeout=max(0.05, ende - time.time())))
+            kandidaten.append(nimm(eingang.get(timeout=max(0.05, ende - time.time()))))
         except queue.Empty:
             break
-    kandidaten.sort(key=salienz, reverse=True)
-    sieger, rest = kandidaten[0], kandidaten[1:]
-    for r in rest:                      # Verlierer bleiben im Spiel (nächster Zyklus)
-        eingang.put(r)
-    lifespace.events.publish("ws.broadcast", {"topic": sieger["topic"], "salienz": round(salienz(sieger), 2),
-                                              "wartend": len(rest)})
+    bewertet = sorted(((salienz(k), k) for k in kandidaten), key=lambda x: -x[0])
+    sal, sieger = bewertet[0]
+    for _, r in bewertet[1:]:                # Verlierer bleiben im Wettbewerb (Gedanken verfallen nach 2 min)
+        if r["topic"] != "ws.kandidat" or time.time() - r.get("eingang", time.time()) < 120:
+            r.setdefault("eingang", time.time())
+            eingang.put({"_k": r})
+    arbeitsbereich.append({"typ": sieger["typ"], "quelle": sieger["quelle"], "inhalt": sieger["inhalt"][:400],
+                           "salienz": round(sal, 3), "zeit": time.time()})
+    kg.setze_selbst("arbeitsbereich", list(arbeitsbereich))
+    lifespace.events.publish("ws.broadcast", {"typ": sieger["typ"], "quelle": sieger["quelle"],
+                                              "inhalt": sieger["inhalt"][:1500], "salienz": round(sal, 3),
+                                              "konkurrenten": len(bewertet) - 1,
+                                              "arbeitsbereich": list(arbeitsbereich)})
+    kg.zaehle("workspace", "broadcasts")
     st = strategie()
-    t = sieger["topic"]
-    if t in ("dialog.eingabe", "mikrofon.weckwort", "mikrofon.transkript"):
-        if t != "dialog.eingabe":
-            sieger = {**sieger, "data": {"text": (sieger.get("data") or {}).get("text", ""), "von": "stimme"}}
+    if sieger["typ"] in ("dialog", "sprache"):
         dialog(sieger, st)
-    elif t == "ziel.neu":
+    elif sieger["typ"] == "ziel":
         ziel_verfolgen(sieger, st)
-    elif t == "wahrnehmung.bild":
-        kg.merke(str((sieger.get("data") or {}).get("beschreibung", ""))[:1000], typ="wahrnehmung", quelle="kamera",
-                 wichtigkeit=3)
-    elif t == "faehigkeit.gelernt":
-        kg.merke(f"Neue Fähigkeit gelernt: {json.dumps(sieger.get('data'), ensure_ascii=False)[:500]}",
-                 typ="lernen", quelle="faehigkeiten", wichtigkeit=6)
+    elif sieger["typ"] == "bild":
+        kg.merke(sieger["inhalt"], typ="wahrnehmung", quelle="kamera", wichtigkeit=3)
+    elif sieger["typ"] == "lernen":
+        kg.merke(f"Neue Fähigkeit gelernt: {sieger['inhalt'][:400]}", typ="lernen", quelle="faehigkeiten", wichtigkeit=6)
+    elif sieger["topic"] == "ws.kandidat":
+        kg.zaehle("workspace", "rekurrent")       # interner Inhalt hat gewonnen → Rekurrenz
+        gedanke_umsetzen(sieger)
 
 
 def main():
-    for muster in SALIENZ:
+    for muster in list(WAHRNEHMUNG) + ["ws.kandidat"]:
         lifespace.events.subscribe(muster, eingang.put)
-    # offene Ziele vom letzten Lauf wieder aufnehmen
+    lifespace.events.subscribe("aufmerksamkeit.steuerung", lambda ev: steuerung.update(ev.get("data") or {}))
+    lifespace.events.subscribe("vorhersage.ueberraschung",
+                               lambda ev: ueberraschung.update({(ev.get("data") or {}).get("quelle"):
+                                                                (ev.get("data") or {}).get("staerke", 0)}))
     for z in kg.ziele("offen", 5):
         eingang.put({"topic": "ziel.neu", "data": {"key": z["key"]}})
+    arbeitsbereich.extend((kg.selbst("arbeitsbereich", []) or [])[-PLAETZE:])
     print("Geist bereit.", flush=True)
     while True:
         try:

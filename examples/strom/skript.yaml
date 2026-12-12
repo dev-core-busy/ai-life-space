@@ -1,0 +1,7 @@
+einstiegspunkt: main.py
+ziel: Fortlaufender Gedankenstrom – innere Sprache, Rekurrenz in den Arbeitsbereich, Abschweifen im Leerlauf
+messwert: Anteil eigener Gedanken, die den Arbeitsbereich gewinnen und zu Zielen/Einsichten führen
+autostart: true
+neustart: immer
+max_neustarts: 10
+limits: {ram_mb: 512}
