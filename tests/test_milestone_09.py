@@ -51,6 +51,52 @@ def test_examples_installed_once(make_config, controller_factory):
     assert not (cfg.life_space_dir / "neugier").exists()
 
 
+def test_examples_merge_on_update(make_config, controller_factory, tmp_path):
+    """Neuer Werksstand: Unverändertes wird ersetzt, vom System Verändertes bleibt."""
+    beispiele = tmp_path / "examples"
+    (beispiele / "modul").mkdir(parents=True)
+    (beispiele / "modul" / "main.py").write_text("v1")
+    (beispiele / "modul" / "strategie.json").write_text("{}")
+    (beispiele / "modul" / "alt.txt").write_text("weg")
+    cfg = make_config()
+    cfg.examples_dir = beispiele
+    rc = controller_factory(cfg)
+    ziel = cfg.life_space_dir / "modul"
+    (ziel / "strategie.json").write_text('{"weiterentwickelt": true}')   # Selbständerung
+    (ziel / "gelernt.py").write_text("eigen")                           # vom System ergänzt
+    (beispiele / "modul" / "main.py").write_text("v2")                  # neue Version
+    (beispiele / "modul" / "strategie.json").write_text('{"neu": 1}')
+    (beispiele / "modul" / "neu.py").write_text("neu")
+    (beispiele / "modul" / "alt.txt").unlink()
+    geaendert = rc.controller.sandbox.init_life_space()
+    assert (ziel / "main.py").read_text() == "v2" and (ziel / "neu.py").read_text() == "neu"
+    assert (ziel / "strategie.json").read_text() == '{"weiterentwickelt": true}'
+    assert (ziel / "gelernt.py").exists() and not (ziel / "alt.txt").exists()
+    assert "modul/main.py" in geaendert and "modul/alt.txt (entfernt)" in geaendert
+
+
+def test_examples_legacy_list_uses_baseline(make_config, tmp_path):
+    """Altes Format (Namensliste): Vergleich gegen die examples/ der vorherigen Code-Version."""
+    import json as _json
+    alt, neu = tmp_path / "alt", tmp_path / "neu"
+    for d, inhalt in ((alt, "v1"), (neu, "v2")):
+        (d / "m").mkdir(parents=True)
+        (d / "m" / "main.py").write_text(inhalt)
+        (d / "m" / "s.json").write_text("{}" if d is alt else '{"n": 1}')
+    cfg = make_config()
+    cfg.examples_dir = neu
+    (cfg.life_space_dir / "m").mkdir()
+    (cfg.life_space_dir / "m" / "main.py").write_text("v1")
+    (cfg.life_space_dir / "m" / "s.json").write_text('{"selbst": 1}')
+    cfg.data_dir = tmp_path / "daten"
+    cfg.data_dir.mkdir()
+    (cfg.data_dir / "beispiele.json").write_text(_json.dumps(["m"]))
+    from controller.sandbox import SandboxManager
+    SandboxManager(cfg).init_life_space(baseline=alt)
+    assert (cfg.life_space_dir / "m" / "main.py").read_text() == "v2"
+    assert (cfg.life_space_dir / "m" / "s.json").read_text() == '{"selbst": 1}'
+
+
 def wait_for(pred, timeout=60):
     end = time.time() + timeout
     while time.time() < end:

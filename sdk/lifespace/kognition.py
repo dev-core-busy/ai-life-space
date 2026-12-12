@@ -68,15 +68,32 @@ def json_aus(text: str, standard=None):
     return standard
 
 
-def frage_json(prompt: str, standard=None, system: str | None = None, max_tokens: int = 4000):
+TOKENS = 8000          # denkende Modelle verbrauchen vor der Antwort oft 2000–3000 Tokens
+
+
+def antwort(msgs: list[dict], max_tokens: int = TOKENS) -> str:
+    """LLM-Antwort als Text. Bricht sie wegen Länge leer ab (Denkbudget erschöpft), einmal mit
+    doppeltem Budget wiederholen."""
+    r = llm.chat(msgs, max_tokens=max_tokens)
+    if r.get("stop_reason") in ("length", "max_tokens") and not str(r.get("content") or "").strip():
+        r = llm.chat(msgs, max_tokens=max_tokens * 2)
+    return str(r.get("content") or "").strip()
+
+
+def frage_json(prompt: str, standard=None, system: str | None = None, max_tokens: int = TOKENS):
     """LLM fragen und eine JSON-Antwort erwarten; bei Fehlern ``standard``."""
     msgs = [{"role": "system", "content": system}] if system else []
     msgs.append({"role": "user", "content": prompt + "\n\nAntworte ausschließlich mit JSON."})
     try:
-        return json_aus(llm.chat(msgs, max_tokens=max_tokens)["content"], standard)
+        text = antwort(msgs, max_tokens)
     except Exception as exc:  # noqa: BLE001 – ein Denkfehler darf kein Skript beenden
         print(f"[kognition] LLM-Fehler: {exc}", flush=True)
         return standard
+    ergebnis = json_aus(text, None)
+    if ergebnis is None:
+        print(f"[kognition] keine JSON-Antwort: {text[:200]!r}", flush=True)
+        return standard
+    return ergebnis
 
 
 STOPPWOERTER = set("der die das und oder ein eine einer eines einem einen ist sind war waren zu im in am an auf "

@@ -53,7 +53,7 @@ def denke(anlass: str, kette: int):
         "Bisherige anschließen und dich weiterbringen: eine Frage, ein Plan, eine Bewertung, eine "
         "Erinnerung oder ein Gedanke über dich selbst. Wenn daraus etwas zu tun folgt, nenne es als absicht. "
         '{"gedanke": "…", "art": "frage|plan|erinnerung|bewertung|selbstbezug|vorstellung", '
-        '"salienz": 0.0-1.0, "gewissheit": 0.0-1.0, "absicht": ""}', {}, max_tokens=1500)
+        '"salienz": 0.0-1.0, "gewissheit": 0.0-1.0, "absicht": ""}', {})
     if not isinstance(antwort, dict) or not antwort.get("gedanke"):
         return
     try:

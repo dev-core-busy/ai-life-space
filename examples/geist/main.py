@@ -84,7 +84,7 @@ def dialog(k: dict, st: dict):
         system += f"\n\nWas du über {person} weißt: " + "; ".join(bild["notizen"][-8:])
     msgs = [{"role": "system", "content": system}] + verlauf + [{"role": "user", "content": text}]
     try:
-        antwort = lifespace.llm.chat(msgs, max_tokens=3000)["content"].strip()
+        antwort = kg.antwort(msgs)
     except lifespace.LifespaceError as exc:
         antwort = f"(Ich kann gerade nicht denken: {exc.message})"
     lifespace.events.publish("dialog.antwort", {"text": antwort, "an": person, "auf": text})

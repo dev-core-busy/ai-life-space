@@ -45,7 +45,7 @@ def antwort_bewerten(d: dict):
     urteil = kg.frage_json(
         f"Frage von {d.get('an')}: {d.get('auf')}\nMeine Antwort: {d.get('text')}\n\n"
         "Wie sicher bin ich, dass diese Antwort zutrifft und dem Gegenüber wirklich hilft? "
-        '{"gewissheit": 0.0-1.0, "grund": "…"}', {}, max_tokens=800)
+        '{"gewissheit": 0.0-1.0, "grund": "…"}', {})
     try:
         p = max(0.0, min(1.0, float((urteil or {}).get("gewissheit"))))
     except (TypeError, ValueError):
@@ -62,7 +62,7 @@ def rueckmeldung(d: dict):
     urteil = kg.frage_json(
         f"Meine Antwort: {vorher['antwort']}\nDarauf schreibt {person}: {d.get('text')}\n\n"
         "Zeigt diese Reaktion, dass meine Antwort falsch, unpassend oder missverstanden war? "
-        '{"fehler": true|false, "eindeutig": true|false}', {}, max_tokens=600)
+        '{"fehler": true|false, "eindeutig": true|false}', {})
     if isinstance(urteil, dict) and urteil.get("eindeutig"):
         brier(vorher["p"], not bool(urteil.get("fehler")))
 

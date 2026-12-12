@@ -13,6 +13,7 @@ import re
 
 from . import llm
 from .kognition import KERN
+from .kognition import antwort as kognition_antwort
 
 
 def _zahl(text: str):
@@ -76,8 +77,8 @@ def bewerte_strategie(strategie: dict, wiederholungen: int = 1) -> dict:
     for _ in range(max(1, wiederholungen)):
         for kat, frage, pruefe in AUFGABEN:
             try:
-                antwort = llm.chat([{"role": "system", "content": system},
-                                    {"role": "user", "content": frage}], max_tokens=2000)["content"]
+                antwort = kognition_antwort([{"role": "system", "content": system},
+                                             {"role": "user", "content": frage}])
                 ok = bool(pruefe(antwort.strip()))
             except Exception:  # noqa: BLE001 – Fehler zählen als nicht bestanden
                 ok = False

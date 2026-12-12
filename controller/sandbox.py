@@ -104,11 +104,26 @@ class SandboxManager:
                     except (PermissionError, FileNotFoundError):
                         pass
 
-    def init_life_space(self) -> list[str]:
-        """Legt life-space/ an und installiert neue Beispiele aus examples/.
+    @staticmethod
+    def _hashes(folder: Path) -> dict[str, str]:
+        import hashlib
+        out = {}
+        if folder.is_dir():
+            for f in sorted(folder.rglob("*")):
+                if f.is_file() and "__pycache__" not in f.parts:
+                    out[str(f.relative_to(folder))] = hashlib.sha256(f.read_bytes()).hexdigest()
+        return out
 
-        Was einmal installiert war, wird nicht erneut angelegt – auch nicht, wenn es gelöscht wurde
-        (Liste in data/beispiele.json). Vorhandene Verzeichnisse werden nie überschrieben."""
+    def init_life_space(self, baseline: Path | None = None) -> list[str]:
+        """Legt life-space/ an und hält die Beispiele aus examples/ aktuell.
+
+        * Neue Beispiele werden einmalig installiert; vom Benutzer gelöschte nie wieder angelegt.
+        * Bei neuen Versionen wird je Datei zusammengeführt: Datei unverändert seit der letzten
+          Installation → neuer Werksstand; vom System selbst verändert (Selbstoptimierung, Evolution)
+          → bleibt; neu im Werksstand → wird ergänzt; im Werksstand entfallen und unverändert → entfernt.
+        * ``data/beispiele.json`` hält je Beispiel die installierten Datei-Hashes. Altes Format
+          (reine Namensliste): Bezugsstand ist ``baseline`` (examples/ der vorherigen Code-Version).
+        """
         import json as _json
         ls = self.cfg.life_space_dir
         ls.mkdir(parents=True, exist_ok=True)
@@ -116,20 +131,55 @@ class SandboxManager:
             return []
         liste = self.cfg.data_dir / "beispiele.json"
         try:
-            bekannt = set(_json.loads(liste.read_text()))
+            stand = _json.loads(liste.read_text())
         except (OSError, ValueError):
-            bekannt = {d.name for d in ls.iterdir() if d.is_dir()}   # Bestand vor dieser Regel
-        neu = []
+            stand = {d.name: None for d in ls.iterdir() if d.is_dir()}       # Bestand vor dieser Regel
+        if isinstance(stand, list):                                         # altes Format
+            stand = {n: None for n in stand}
+        if baseline is None:
+            vorher = self.cfg.data_dir / "update" / "vorher" / "examples"
+            baseline = vorher if vorher.is_dir() else None
+        geaendert = []
         for example in sorted(self.cfg.examples_dir.iterdir()):
-            if example.is_dir() and example.name not in bekannt and not (ls / example.name).exists():
-                shutil.copytree(example, ls / example.name)
-                neu.append(example.name)
-            bekannt.add(example.name)
+            if not example.is_dir():
+                continue
+            name, ziel = example.name, ls / example.name
+            neu = self._hashes(example)
+            if name not in stand:
+                if not ziel.exists():
+                    shutil.copytree(example, ziel)
+                    geaendert.append(f"{name} (neu)")
+                stand[name] = neu
+                continue
+            if not ziel.exists():                                           # vom Benutzer gelöscht
+                continue
+            alt = stand[name]
+            if alt is None:                                                 # altes Format: Bezugsstand
+                alt = self._hashes(baseline / name) if baseline and (baseline / name).is_dir() else {}
+            aktuell = self._hashes(ziel)
+            erg = dict(alt)
+            for rel, h_neu in neu.items():
+                h_akt, h_alt = aktuell.get(rel), alt.get(rel)
+                if h_akt == h_neu:
+                    erg[rel] = h_neu
+                elif (h_akt is None and h_alt is None) or (h_akt is not None and h_akt == h_alt):
+                    (ziel / rel).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(example / rel, ziel / rel)
+                    erg[rel] = h_neu
+                    geaendert.append(f"{name}/{rel}")
+                else:
+                    log.info("Beispiel %s/%s vom System verändert – bleibt", name, rel)
+            for rel, h_alt in alt.items():
+                if rel not in neu and aktuell.get(rel) == h_alt:
+                    (ziel / rel).unlink(missing_ok=True)
+                    erg.pop(rel, None)
+                    geaendert.append(f"{name}/{rel} (entfernt)")
+            stand[name] = erg
         liste.parent.mkdir(parents=True, exist_ok=True)
-        liste.write_text(_json.dumps(sorted(bekannt)))
-        if neu:
-            log.info("Beispiele installiert: %s", ", ".join(neu))
-        return neu
+        liste.write_text(_json.dumps(stand, indent=1))
+        if geaendert:
+            log.info("Beispiele aktualisiert: %s", ", ".join(geaendert))
+        return geaendert
 
     def manifest(self, name: str) -> Manifest:
         if not manifest_mod.NAME_RE.match(name or ""):
