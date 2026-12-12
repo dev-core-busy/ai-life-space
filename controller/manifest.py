@@ -6,10 +6,14 @@ Beispiel::
     ziel: Begrüßt die Welt
     messwert: Anzahl erfolgreicher Läufe
     autostart: true              # beim Start des Controllers mitstarten
-    zeitplan: ""                 # Cron-Ausdruck (wird ab 0.3 ausgewertet)
+    zeitplan: "*/15 * * * *"     # Cron-Ausdruck: startet das Skript zu diesen Zeiten
     neustart: bei_fehler         # nie | bei_fehler | immer
     max_neustarts: 5             # innerhalb von 10 Minuten, danach Abbruch
-    ausloeser: []                # abonnierte Ereignisse (ab 0.3)
+    ausloeser: [sensor.*]        # Ereignisse, die das Skript starten, wenn es nicht läuft
+    test: test.py                # Bewertung einer Selbständerung (Exit 0 = bestanden);
+                                 # letzte Ausgabezeile {"messwert": <Zahl>} = gemessener Wert
+    messwert_richtung: hoch      # hoch | niedrig – was als besser gilt
+    test_timeout: 300            # Sekunden
 
 Ohne Manifest gilt: Einstiegspunkt ``main.py`` oder ``main.sh``, kein Autostart, kein Neustart.
 """
@@ -27,7 +31,8 @@ DEFAULT_ENTRYPOINTS = ("main.py", "main.sh")
 RESTART_POLICIES = ("nie", "bei_fehler", "immer")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]*$")
 _KNOWN = {"einstiegspunkt", "ziel", "messwert", "autostart", "zeitplan", "neustart",
-          "max_neustarts", "ausloeser"}
+          "max_neustarts", "ausloeser", "test", "messwert_richtung", "test_timeout"}
+DIRECTIONS = ("hoch", "niedrig")
 
 
 class ManifestError(Exception):
@@ -45,6 +50,9 @@ class Manifest:
     neustart: str = "nie"
     max_neustarts: int = 5
     ausloeser: list[str] = field(default_factory=list)
+    test: str = ""
+    messwert_richtung: str = "hoch"
+    test_timeout: int = 300
     hat_manifest: bool = False
 
     def as_dict(self) -> dict:
@@ -103,15 +111,36 @@ def load(folder: Path) -> Manifest:
     if not isinstance(autostart, bool):
         raise ManifestError("autostart muss true oder false sein")
 
+    zeitplan = str(raw.get("zeitplan") or "").strip()
+    if zeitplan:
+        from .cron import CronError, parse as parse_cron
+        try:
+            parse_cron(zeitplan)
+        except CronError as exc:
+            raise ManifestError(f"zeitplan von {name!r}: {exc}") from exc
+    test = str(raw.get("test") or "")
+    if test:
+        _entry_ok(folder, test)
+    richtung = str(raw.get("messwert_richtung") or "hoch").strip().lower()
+    if richtung not in DIRECTIONS:
+        raise ManifestError("messwert_richtung muss hoch oder niedrig sein")
+    try:
+        test_timeout = max(5, int(raw.get("test_timeout", 300)))
+    except (TypeError, ValueError) as exc:
+        raise ManifestError("test_timeout muss eine Zahl sein") from exc
+
     return Manifest(
         name=name,
         einstiegspunkt=entry,
         ziel=str(raw.get("ziel") or ""),
         messwert=str(raw.get("messwert") or ""),
         autostart=autostart,
-        zeitplan=str(raw.get("zeitplan") or ""),
+        zeitplan=zeitplan,
         neustart=neustart,
         max_neustarts=max(0, max_neustarts),
         ausloeser=ausloeser,
+        test=test,
+        messwert_richtung=richtung,
+        test_timeout=test_timeout,
         hat_manifest=True,
     )

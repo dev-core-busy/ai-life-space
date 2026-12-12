@@ -34,6 +34,12 @@ docker compose up -d --build
 # → http://127.0.0.1:8080/   (aus dem Netz: LIFESPACE_BIND=0.0.0.0 docker compose up -d)
 ```
 
+Der Container startet automatisch, sobald Docker läuft (`restart: always`). Im Container hält
+ein Supervisor (`controller/supervisor.py`) den Controller am Laufen: Nach einem Absturz startet
+er ihn neu, und antwortet die Weboberfläche dreimal hintereinander nicht, beendet er den
+hängenden Controller und startet ihn ebenfalls neu. Fällt der Supervisor selbst aus, startet
+Docker den Container neu.
+
 Eingebunden werden `config/`, `data/` und `life-space/`. Der Container braucht für bubblewrap
 `seccomp=unconfined`, `apparmor=unconfined` und `systempaths=unconfined`, für das
 Netzlaufwerk zusätzlich `SYS_ADMIN` – alles in `docker-compose.yml` gesetzt.

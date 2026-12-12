@@ -35,4 +35,5 @@ ENV LIFESPACE_WEB_HOST=0.0.0.0 \
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
   CMD /app/.venv/bin/python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/', timeout=4)" || exit 1
-CMD ["/app/.venv/bin/python", "-m", "controller", "serve"]
+# Der Supervisor startet den Controller und startet ihn nach Absturz oder Hängen neu.
+CMD ["/app/.venv/bin/python", "-m", "controller.supervisor"]
