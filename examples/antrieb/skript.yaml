@@ -1,0 +1,5 @@
+einstiegspunkt: main.py
+ziel: Bedürfnisse und Stimmung berechnen (Psi-Theorie) und das Arbeitsgedächtnis gewichten
+messwert: Stabilität der Bedürfnisse; Bedürfnis führt zu passender Handlung
+zeitplan: "* * * * *"
+limits: {ram_mb: 256}

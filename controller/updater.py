@@ -211,7 +211,8 @@ class Updater:
         text = out.decode(errors="replace")
         if proc.returncode != 0:
             raise UpdateError(f"Tests des neuen Stands fehlgeschlagen:\n{text[-1500:]}")
-        return text.strip().splitlines()[-1] if text.strip() else ""
+        zeilen = [z for z in text.strip().splitlines() if " passed" in z or " failed" in z]
+        return zeilen[-1].strip() if zeilen else (text.strip().splitlines() or [""])[-1]
 
     # -- Gesamtablauf -----------------------------------------------------------
     def status(self) -> dict:

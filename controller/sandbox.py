@@ -102,15 +102,32 @@ class SandboxManager:
                     except (PermissionError, FileNotFoundError):
                         pass
 
-    def init_life_space(self):
-        """Legt life-space/ an und kopiert beim ersten Mal die Beispiele hinein."""
+    def init_life_space(self) -> list[str]:
+        """Legt life-space/ an und installiert neue Beispiele aus examples/.
+
+        Was einmal installiert war, wird nicht erneut angelegt – auch nicht, wenn es gelöscht wurde
+        (Liste in data/beispiele.json). Vorhandene Verzeichnisse werden nie überschrieben."""
+        import json as _json
         ls = self.cfg.life_space_dir
         ls.mkdir(parents=True, exist_ok=True)
-        if any(ls.iterdir()) or not self.cfg.examples_dir.is_dir():
-            return
-        for example in self.cfg.examples_dir.iterdir():
-            if example.is_dir():
+        if not self.cfg.examples_dir.is_dir():
+            return []
+        liste = self.cfg.data_dir / "beispiele.json"
+        try:
+            bekannt = set(_json.loads(liste.read_text()))
+        except (OSError, ValueError):
+            bekannt = {d.name for d in ls.iterdir() if d.is_dir()}   # Bestand vor dieser Regel
+        neu = []
+        for example in sorted(self.cfg.examples_dir.iterdir()):
+            if example.is_dir() and example.name not in bekannt and not (ls / example.name).exists():
                 shutil.copytree(example, ls / example.name)
+                neu.append(example.name)
+            bekannt.add(example.name)
+        liste.parent.mkdir(parents=True, exist_ok=True)
+        liste.write_text(_json.dumps(sorted(bekannt)))
+        if neu:
+            log.info("Beispiele installiert: %s", ", ".join(neu))
+        return neu
 
     def manifest(self, name: str) -> Manifest:
         if not manifest_mod.NAME_RE.match(name or ""):

@@ -1,0 +1,6 @@
+einstiegspunkt: main.py
+ziel: Selbstbild aus Messdaten pflegen (Biografie, Fähigkeiten, Kalibrierung)
+messwert: Kalibrierung – vorhergesagte vs. tatsächliche Erfolgsquote (Brier-Score)
+zeitplan: "45 3 * * *"
+ausloeser: [reflexion.fertig]
+limits: {ram_mb: 512}

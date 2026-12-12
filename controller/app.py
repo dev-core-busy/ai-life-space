@@ -537,6 +537,8 @@ class Controller:
             "update.status": self._a_upd_status,
             "update.pruefen": self._a_upd_check,
             "update.installieren": self._a_upd_install,
+            "geist.zustand": self._a_geist,
+            "geist.ziel": self._a_geist_ziel,
             "freigabe.offen": self._a_fg_pending,
             "freigabe.liste": self._a_fg_list,
             "freigabe.entscheiden": self._a_fg_decide,
@@ -719,6 +721,42 @@ class Controller:
             return await self.updater.check_and_install(force=bool(params.get("erzwingen")))
         except UpdateError as exc:
             raise _err(exc) from exc
+
+    async def _a_geist(self, ctx, params):
+        """Innerer Zustand der Geist-Skripte aus dem geteilten Gedächtnis (nur lesend)."""
+        g = lambda k, d=None: self.store.mem_get(SHARED, k, d)  # noqa: E731
+        keys = self.store.mem_keys(SHARED)
+        def sammle(prefix, n):
+            out = []
+            for k in [k for k in keys if k.startswith(prefix)][-n:]:
+                v = g(k)
+                if isinstance(v, dict):
+                    out.append({"key": k, **v})
+            return out
+        einsichten = sorted(sammle("einsicht:", 200), key=lambda e: -e.get("stimmen", 1))[:20]
+        ziele = sorted(sammle("ziel:", 500), key=lambda z: -z.get("erstellt", 0))[:20]
+        evo = sorted(sammle("evo:strategie:", 200), key=lambda e: -e.get("erstellt", 0))[:15]
+        return {"antrieb": g("selbst:antrieb"), "biografie": g("selbst:biografie"),
+                "offene_fragen": g("selbst:offene_fragen"), "bilanz": g("selbst:bilanz"),
+                "kalibrierung": g("selbst:kalibrierung"), "faehigkeiten": g("selbst:faehigkeiten", []),
+                "einsichten": einsichten, "ziele": ziele, "evolution": evo,
+                "zahlen": {"episoden": sum(k.startswith("ep:") for k in keys),
+                           "einsichten": sum(k.startswith("einsicht:") for k in keys),
+                           "ziele": sum(k.startswith("ziel:") for k in keys),
+                           "personen": sum(k.startswith("person:") for k in keys)}}
+
+    async def _a_geist_ziel(self, ctx, params):
+        """Ein Ziel von außen vorgeben (wie neugier es selbst täte)."""
+        import uuid
+        text = str(params.get("text") or "").strip()
+        if not text:
+            raise RpcError(protocol.INVALID_PARAMS, "text fehlt")
+        key = f"ziel:{uuid.uuid4().hex[:10]}"
+        self.store.mem_set(SHARED, key, {"text": text[:1000], "kategorie": str(params.get("kategorie") or "vorgabe"),
+                                         "status": "offen", "erstellt": time.time(), "quelle": "mensch",
+                                         "ergebnis": None})
+        await self.events.publish("ziel.neu", {"key": key, "text": text}, von="admin")
+        return {"key": key}
 
     async def _a_fg_pending(self, ctx, params):
         return self.approvals.pending()

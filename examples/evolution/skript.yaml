@@ -1,0 +1,8 @@
+einstiegspunkt: main.py
+ziel: Gesprächsstrategie evolutionär verbessern (Archiv, Elternwahl nach Nachkommenerfolg)
+messwert: Anteil bestandener Aufgaben der eingefrorenen Bewertung (lifespace.bewertung)
+zeitplan: "30 3 * * *"
+test: test.py
+messwert_richtung: hoch
+test_timeout: 900
+limits: {ram_mb: 512}

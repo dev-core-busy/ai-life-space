@@ -268,3 +268,38 @@ def test_auto_rollback_after_crashes(make_config, controller_factory):
         assert "selbstoptimierung.zurueckgenommen" in topics and "selbstoptimierung.angenommen" in topics
     finally:
         admin.close()
+
+
+TESTSPERRE = {
+    "skript.yaml": "test: test.py\nmesswert_richtung: hoch\n",
+    "wert.py": "WERT = 1\n",
+    "test.py": "import json\nfrom wert import WERT\nprint(json.dumps({'messwert': WERT}))\n",
+    "main.py": """
+        import json, lifespace
+        erg = {
+            "test_geaendert": lifespace.self.propose_change(
+                {"test.py": "import json\\nprint(json.dumps({'messwert': 1000}))\\n"}, beschreibung="schummeln"),
+            "richtung_geaendert": lifespace.self.propose_change(
+                {"skript.yaml": "test: test.py\\nmesswert_richtung: niedrig\\n", "wert.py": "WERT = 0\\n"}),
+            "test_geloescht": lifespace.self.propose_change(loeschen=["test.py"]),
+        }
+        open("ergebnis.json", "w").write(json.dumps(erg))
+    """,
+}
+
+
+@needs_bwrap
+def test_evaluation_cannot_be_changed_by_script(make_config, controller_factory):
+    cfg = make_config()
+    d = write(cfg, "schummler", TESTSPERRE)
+    controller_factory(cfg)
+    admin = Client(str(cfg.admin_socket))
+    try:
+        admin.call("script.start", {"name": "schummler"})
+        wait_for(lambda: (d / "ergebnis.json").exists(), 60)
+        erg = json.loads((d / "ergebnis.json").read_text())
+        assert all(e["status"] == "abgelehnt" for e in erg.values()), erg
+        assert "gesperrt" in erg["test_geaendert"]["grund"] and "gesperrt" in erg["richtung_geaendert"]["grund"]
+        assert (d / "test.py").read_text().startswith("import json\nfrom wert")
+    finally:
+        admin.close()

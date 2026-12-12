@@ -1,0 +1,6 @@
+einstiegspunkt: main.py
+ziel: Aus Erfahrungen lernen – Wichtigkeit bewerten, Einsichten bilden, nachts konsolidieren
+messwert: Einsichten mit positivem Stimmen-Saldo; Erfolgsquote mit vs. ohne Einsichten
+zeitplan: "17 * * * *"
+ausloeser: [reflexion.anstoss]
+limits: {ram_mb: 512}

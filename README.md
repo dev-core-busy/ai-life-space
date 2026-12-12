@@ -7,7 +7,7 @@ Der Controller ist eine Weboberfläche; das ganze System läuft in einem Docker-
 
 Spezifikation: [`projekt-anweisung.md`](projekt-anweisung.md) · Version: [`VERSION`](VERSION)
 
-## Stand 0.8
+## Stand 0.9
 
 - **Weboberfläche** (http://127.0.0.1:8080/, Bereiche als Klapp-Container, Hell/Dunkel): Skripte starten/beenden mit Live-Status und
   Ausgabe, Selbstoptimierung (Historie, Messwerte, Rücknahme), Ereignisse und Gedächtnis,
@@ -20,6 +20,18 @@ Spezifikation: [`projekt-anweisung.md`](projekt-anweisung.md) · Version: [`VERS
   Jede Domain – auch bei Weiterleitungen – wird geprüft: manuelle Festlegung, Blocklisten (HaGeZi TIF,
   URLhaus), KI-Bewertung durch das LLM (je Domain zwischengespeichert). Verlauf und Urteile in der
   Oberfläche. Suche: DuckDuckGo (ohne Key, lehnt automatisierte Anfragen aber oft ab), SearXNG oder Brave.
+- **Kognitive Architektur (Seite „Geist“):** acht Sandbox-Skripte bilden einen lernenden,
+  sich selbst weiterentwickelnden Geist – Grundlage ist die Recherche in
+  [`docs/selbstlernende-systeme.md`](docs/selbstlernende-systeme.md):
+  `geist` (Grundzyklus: Wahrnehmung → Arbeitsgedächtnis/Global Workspace → Dialog bzw. Ziele mit
+  Werkzeugen), `antrieb` (Bedürfnisse und Stimmung, Psi-Theorie), `reflexion` (Einsichten aus
+  Erfahrung, ExpeL/Generative Agents), `neugier` (eigene Lernziele, OMNI/Voyager/MAGELLAN),
+  `faehigkeiten` (geprüfte Fähigkeitenbibliothek, Voyager), `selbstmodell` (Selbstbild aus
+  Messdaten), `wahrnehmung` (Kamera bei Bewegung) und `evolution` (Strategie-Evolution mit Archiv,
+  Darwin-/Huxley-Gödel-Machine). Das LLM liefert Sprache und Wissen, die Skripte den kognitiven
+  Teil, der Controller die Verbindung zur Welt. Unveränderlich im SDK: Wertekern, Gedächtnis-Aufbau
+  (`lifespace.kognition`) und die eingefrorene, deterministische Bewertung (`lifespace.bewertung`).
+  Selbständerungen dürfen Test und Bewertungsfelder nicht ändern (Schutz gegen Messwert-Fälschung).
 - **Automatische Aktualisierung mit signierten Commits:** Der Container holt den Stand von `main`
   (Read-only-Deploy-Key) und übernimmt ihn nur mit gültiger SSH-Signatur – geprüft gegen
   `deploy/allowed_signers` der laufenden Version. Der neue Stand wird getestet, aktiviert und der

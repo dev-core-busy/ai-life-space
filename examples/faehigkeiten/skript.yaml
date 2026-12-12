@@ -1,0 +1,9 @@
+einstiegspunkt: main.py
+ziel: Bibliothek geprüfter Fähigkeiten (Python-Funktionen) aufbauen und ausführen
+messwert: Anzahl Fähigkeiten, deren Test besteht (mindestens zwei Prüfungen je Test)
+autostart: true
+neustart: immer
+test: test.py
+messwert_richtung: hoch
+test_timeout: 120
+limits: {ram_mb: 512}

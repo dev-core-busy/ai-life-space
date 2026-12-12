@@ -1,0 +1,5 @@
+einstiegspunkt: main.py
+ziel: Bei Bewegung vor der Kamera kurz beschreiben, was zu sehen ist
+messwert: Anteil der Beschreibungen, die später genutzt werden
+ausloeser: [kamera.bewegung]
+limits: {ram_mb: 512}

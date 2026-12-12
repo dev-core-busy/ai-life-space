@@ -80,6 +80,7 @@
   <h1>ai-life-space</h1><span class="version" id="version"></span>
   <nav>
     <button data-tab="skripte">Skripte</button>
+    <button data-tab="geist">Geist</button>
     <button data-tab="optimierung">Selbstoptimierung</button>
     <button data-tab="ereignisse">Ereignisse</button>
     <button data-tab="git">Versionierung</button>
@@ -115,6 +116,37 @@
       <div class="row"><h2 style="margin:0">Ausgabe: <span id="logname"></span></h2>
         <span class="muted" style="margin-left:auto">aktualisiert automatisch</span></div>
       <pre id="log" style="margin-top:10px"></pre>
+    </div>
+  </section>
+
+  <!-- Geist -->
+  <section id="geist">
+    <div class="panel" id="p-dialog">
+      <h2>Dialog</h2>
+      <div id="chat" style="max-height:420px;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:4px"></div>
+      <div class="row" style="margin-top:10px"><input id="chat-in" placeholder="Nachricht an den Geist …" style="flex:1">
+        <button class="btn primary" id="chat-send">Senden</button></div>
+      <div class="muted" style="margin-top:6px">Antwortet nur, wenn das Skript <span class="mono">geist</span> läuft.</div>
+    </div>
+    <div class="panel" id="p-innen">
+      <h2>Innerer Zustand</h2>
+      <div id="g-antrieb"></div>
+      <div id="g-zahlen" class="muted" style="margin-top:8px"></div>
+    </div>
+    <div class="panel" id="p-selbstbild"><h2>Selbstbild</h2><div id="g-bio"></div></div>
+    <div class="panel" id="p-einsichten"><h2>Einsichten</h2><table><tbody id="g-einsichten"></tbody></table></div>
+    <div class="panel" id="p-ziele">
+      <h2>Ziele</h2>
+      <div class="row"><input id="g-ziel" placeholder="Ziel vorgeben, z. B. „Finde heraus, was Bubblewrap ist“" style="flex:1">
+        <button class="btn primary" id="g-ziel-send">Vorgeben</button></div>
+      <table style="margin-top:10px"><thead><tr><th>Zeit</th><th>Ziel</th><th>Kategorie</th><th>Status</th><th>Quelle</th></tr></thead>
+        <tbody id="g-ziele"></tbody></table>
+    </div>
+    <div class="panel" id="p-faehigkeiten"><h2>Fähigkeiten</h2><table><tbody id="g-faehigkeiten"></tbody></table></div>
+    <div class="panel" id="p-evolution">
+      <h2>Evolution der Gesprächsstrategie</h2>
+      <table><thead><tr><th>Zeit</th><th>Variante</th><th>Eltern</th><th>Messwert</th><th>Status</th><th>Stil</th></tr></thead>
+        <tbody id="g-evo"></tbody></table>
     </div>
   </section>
 
@@ -386,7 +418,7 @@ async function act(fn, ok) {
 // Seiten (Menü) – Daten lädt eine Seite beim Öffnen
 const LOADERS = {git: () => loadGit(), config: () => { loadConfig(); loadInternet(); loadPkgs(); },
                  audit: () => { loadAudit(); loadApprovalHistory(); }, optimierung: () => loadOpt(), ereignisse: () => loadEvents(),
-                 hardware: () => loadHardware(),
+                 hardware: () => loadHardware(), geist: () => loadGeist(),
                  internet: () => showPage("config"), pakete: () => showPage("config")};
 let currentTab = "skripte";
 function showPage(id) {
@@ -817,6 +849,66 @@ $("#in-save").onclick = async () => {
 };
 $("#in-reload").onclick = loadInternet; $("#in-status").onchange = loadInternet;
 $("#in-filter").onkeydown = e => { if (e.key === "Enter") loadInternet(); };
+
+// Geist
+async function loadChat() {
+  const evs = await rpc("events.recent", {limit: 500}).catch(() => null);
+  if (!evs) return;
+  const msgs = evs.filter(e => e.topic === "dialog.eingabe" || e.topic === "dialog.antwort").reverse().slice(-60);
+  const box = $("#chat"), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 10;
+  box.innerHTML = msgs.map(e => {
+    const mine = e.topic === "dialog.eingabe";
+    return `<div style="align-self:${mine ? "flex-end" : "flex-start"};max-width:75%;padding:8px 12px;border-radius:10px;
+      background:${mine ? "var(--accent)" : "var(--bg)"};color:${mine ? "#fff" : "var(--text)"};border:1px solid var(--line);white-space:pre-wrap">${esc((e.data || {}).text || "")}
+      <div style="font-size:11px;opacity:.7;margin-top:2px">${fmtTime(e.ts)}</div></div>`;
+  }).join("") || '<div class="muted">Noch kein Gespräch</div>';
+  if (atEnd) box.scrollTop = box.scrollHeight;
+}
+function balken(wert) {
+  const w = Math.round(Math.max(0, Math.min(1, wert)) * 100);
+  return `<div style="background:var(--line);border-radius:4px;height:8px;width:160px;display:inline-block;vertical-align:middle">
+    <div style="background:var(--accent);height:8px;border-radius:4px;width:${w}%"></div></div> <span class="muted">${w} %</span>`;
+}
+async function loadGeist() {
+  loadChat();
+  const g = await act(() => rpc("geist.zustand"));
+  if (!g) return;
+  const a = g.antrieb;
+  $("#g-antrieb").innerHTML = a ? `<table>${Object.entries(a.bedarf || {}).map(([k, v]) =>
+      `<tr><td style="width:140px">Bedarf: ${esc(k)}</td><td>${balken(v)}</td></tr>`).join("")}
+      <tr><td>Stimmung</td><td>Valenz ${a.stimmung?.valenz ?? "–"} · Erregung ${a.stimmung?.erregung ?? "–"} · stärkstes Bedürfnis: <b>${esc(a.dominant || "–")}</b></td></tr></table>`
+    : '<span class="muted">Noch kein Zustand – das Skript antrieb läuft minütlich.</span>';
+  $("#g-zahlen").textContent = `Erinnerungen ${g.zahlen.episoden} · Einsichten ${g.zahlen.einsichten} · Ziele ${g.zahlen.ziele} · Personen ${g.zahlen.personen}`
+    + (g.kalibrierung ? ` · Kalibrierung (Brier) ${g.kalibrierung.brier}` : "");
+  $("#g-bio").innerHTML = g.biografie ? `<div>${esc(g.biografie)}</div>` + ((g.offene_fragen || []).length
+      ? `<div class="muted" style="margin-top:6px">Offene Fragen: ${g.offene_fragen.map(esc).join(" · ")}</div>` : "")
+    : '<span class="muted">Noch kein Selbstbild – entsteht nach Reflexionen bzw. nachts.</span>';
+  $("#g-einsichten").innerHTML = g.einsichten.map(e => `<tr><td>${esc(e.text)}</td><td class="muted" style="width:90px">Stimmen ${e.stimmen ?? 1}</td></tr>`).join("")
+    || '<tr><td class="muted">Noch keine Einsichten</td></tr>';
+  const ZS = {offen: "", in_arbeit: "warn", erreicht: "ok", gescheitert: "err"};
+  $("#g-ziele").innerHTML = g.ziele.map(z => `<tr><td>${fmtTime(z.erstellt)}</td><td>${esc(z.text)}${z.ergebnis ? `<div class="muted">${esc(String(z.ergebnis).slice(0, 300))}</div>` : ""}</td>
+    <td>${esc(z.kategorie || "")}</td><td><span class="badge ${ZS[z.status] || ""}">${esc(z.status)}</span></td><td>${esc(z.quelle || "")}</td></tr>`).join("")
+    || '<tr><td colspan="5" class="muted">Noch keine Ziele</td></tr>';
+  $("#g-faehigkeiten").innerHTML = (g.faehigkeiten || []).map(f => `<tr><td class="mono" style="width:200px">${esc(f.name)}</td><td>${esc(f.beschreibung)}</td></tr>`).join("")
+    || '<tr><td class="muted">Noch keine Fähigkeiten</td></tr>';
+  $("#g-evo").innerHTML = g.evolution.map(e => `<tr><td>${fmtTime(e.erstellt)}</td><td class="mono">${esc(e.key.split(":").pop())}</td>
+    <td class="mono">${esc(e.eltern || "–")}</td><td>${e.messwert ?? "–"}</td><td>${esc(e.status || (e.aktiv ? "aktiv" : ""))}</td>
+    <td>${esc(String(e.strategie?.stil || "").slice(0, 160))}</td></tr>`).join("") || '<tr><td colspan="6" class="muted">Noch keine Evolution – läuft nachts</td></tr>';
+}
+$("#chat-send").onclick = async () => {
+  const text = $("#chat-in").value.trim();
+  if (!text) return;
+  if (await act(() => rpc("events.publish", {topic: "dialog.eingabe", data: {text, von: "mensch"}}))) {
+    $("#chat-in").value = ""; loadChat();
+  }
+};
+$("#chat-in").onkeydown = e => { if (e.key === "Enter") $("#chat-send").click(); };
+$("#g-ziel-send").onclick = async () => {
+  const text = $("#g-ziel").value.trim();
+  if (text && await act(() => rpc("geist.ziel", {text}), "Ziel vorgegeben")) { $("#g-ziel").value = ""; loadGeist(); }
+};
+setInterval(() => { if (currentTab === "geist") loadChat(); }, 2000);
+setInterval(() => { if (currentTab === "geist") loadGeist(); }, 15000);
 
 // Hardware
 function stText(d) {

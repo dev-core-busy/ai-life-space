@@ -158,6 +158,20 @@ class Optimizer:
                 new_mf = manifest_mod.load(new_dir / script)
             except ManifestError as exc:
                 return self._reject(script, beschreibung, dateien, f"Neues Manifest ungültig: {exc}")
+            # Bewertung ist gesperrt: Hat das Skript einen Test, darf eine Selbständerung weder die
+            # Testdatei noch die Bewertungsfelder im Manifest ändern – sonst könnte es seinen eigenen
+            # Messwert fälschen (bei der Darwin Gödel Machine beobachtet). Gemessen wird beides mit
+            # dem ALTEN Test.
+            if old_mf and old_mf.test:
+                touched = {str(p) for p in changes} | {str(p) for p in deletions}
+                if old_mf.test in touched:
+                    return self._reject(script, beschreibung, dateien,
+                                        f"Die Testdatei {old_mf.test} ist für Selbständerungen gesperrt")
+                if (new_mf.test, new_mf.messwert_richtung, new_mf.test_timeout) != \
+                        (old_mf.test, old_mf.messwert_richtung, old_mf.test_timeout):
+                    return self._reject(script, beschreibung, dateien,
+                                        "test, messwert_richtung und test_timeout im Manifest sind gesperrt")
+                new_mf = old_mf.__class__(**{**new_mf.as_dict(), "test": old_mf.test})
 
             vorher = nachher = None
             ausgabe = ""

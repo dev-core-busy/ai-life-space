@@ -168,6 +168,9 @@ Moderne, reaktionsschnelle Web-GUI (FastAPI-Backend mit WebSockets + cleanes Web
 * **0.6:** Web-GUI (Ausbau: Selbstoptimierung, Human-in-the-Loop, Proxy-Verlauf)
 * **Später:** TTS (Piper)
 
-### Todo (noch keinem Meilenstein zugeordnet)
-* **Automatische Aktualisierung:** Das System aktualisiert sich selbstständig auf den Stand von `main` auf GitHub (`dev-core-busy/ai-life-space`).
-* **Signierte Commits:** Commits werden signiert; die automatische Aktualisierung übernimmt nur Stände mit gültiger Signatur.
+* **0.7:** Ressourcen-Limits, eigener Skript-Benutzer
+* **0.8:** Signierte Commits, automatische Aktualisierung vom GitHub-Stand (nur gültig signierte Stände)
+* **0.9:** Kognitive Architektur in der Sandbox – ein System, das sich selbst in Richtung eines autonomen,
+  menschenähnlichen Systems weiterentwickelt: Das LLM liefert Wissen für Kommunikation und Interaktion,
+  die Sandbox-Skripte bilden den kognitiven Teil, der Controller die Schnittstelle zur Welt
+  (Grundlage: `docs/selbstlernende-systeme.md`)

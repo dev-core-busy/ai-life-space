@@ -1,0 +1,7 @@
+einstiegspunkt: main.py
+ziel: Grundzyklus des Geistes – wahrnehmen, auswählen (Arbeitsgedächtnis), antworten und Ziele verfolgen
+messwert: Erfolgsquote erledigter Ziele und Gesprächsqualität (siehe evolution)
+autostart: true
+neustart: immer
+max_neustarts: 10
+limits: {ram_mb: 1024}
