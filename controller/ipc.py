@@ -82,15 +82,18 @@ class RpcServer:
     def __init__(self, path: Path, methods: dict[str, Handler], *, mode: int,
                  identify: Callable[[int], str | None] | None = None,
                  allow_unidentified: bool = False,
-                 audit: Callable[..., None] | None = None):
+                 audit: Callable[..., None] | None = None,
+                 on_disconnect: Callable[[Connection], None] | None = None):
         self.path = path
         self.methods = methods
         self.mode = mode
         self.identify = identify
         self.allow_unidentified = allow_unidentified
         self.audit = audit
+        self.on_disconnect = on_disconnect
         self._server: asyncio.base_events.Server | None = None
         self._tasks: set[asyncio.Task] = set()
+        self._writers: set[asyncio.StreamWriter] = set()
 
     async def start(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -104,13 +107,20 @@ class RpcServer:
             self._server.close()
             for t in list(self._tasks):
                 t.cancel()
-            await self._server.wait_closed()
+            # Seit Python 3.12 wartet wait_closed() auf alle Verbindungen – offene Clients schließen.
+            for w in list(self._writers):
+                w.close()
+            try:
+                await asyncio.wait_for(self._server.wait_closed(), 5)
+            except asyncio.TimeoutError:
+                log.warning("Socket %s: Verbindungen schließen nicht rechtzeitig", self.path)
         try:
             self.path.unlink()
         except FileNotFoundError:
             pass
 
     async def _handle(self, reader, writer):
+        self._writers.add(writer)
         script = None
         if self.identify:
             pid = peer_pid(writer)
@@ -121,6 +131,7 @@ class RpcServer:
                     "code": protocol.NOT_IDENTIFIED,
                     "message": "Verbindung keinem vom Controller gestarteten Skript zuordenbar"}})
                 writer.close()
+                self._writers.discard(writer)
                 return
             script = script or "extern"
         conn = Connection(reader, writer, script)
@@ -141,7 +152,10 @@ class RpcServer:
                 task.add_done_callback(self._tasks.discard)
         finally:
             conn.closed = True
+            if self.on_disconnect:
+                self.on_disconnect(conn)
             writer.close()
+            self._writers.discard(writer)
 
     async def _dispatch(self, conn: Connection, msg: Any):
         if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or "method" not in msg:

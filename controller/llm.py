@@ -48,10 +48,15 @@ RETRY_BASE_DELAY = 1.0
 
 
 class LLMError(Exception):
-    def __init__(self, message: str, status: int | None = None, retryable: bool = False):
+    """``retryable``: gleicher Server, später nochmal versuchen. ``unreachable``: Server nicht
+    erreichbar bzw. gestört – dann springt das Fallback-LLM ein."""
+
+    def __init__(self, message: str, status: int | None = None, retryable: bool = False,
+                 unreachable: bool | None = None):
         super().__init__(message)
         self.status = status
         self.retryable = retryable
+        self.unreachable = retryable if unreachable is None else unreachable
 
 
 class RateLimitExceeded(LLMError):
@@ -300,45 +305,141 @@ def parse_prompt_tool_calls(text: str) -> tuple[str, list[dict]]:
     return re.sub(r"\n{3,}", "\n\n", rest).strip(), calls
 
 
-# --------------------------------------------------------------------------- Service
-class LLMService:
-    def __init__(self, cfg: LLMConfig):
+# --------------------------------------------------------------------------- Backend
+MODELS_CACHE_SECONDS = 300
+
+
+class LLMBackend:
+    """Eine LLM-Konfiguration (Default oder Fallback) samt Modellerkennung."""
+
+    def __init__(self, cfg: LLMConfig, rolle: str = "default"):
         self.cfg = cfg
-        self.limiter = RateLimiter(cfg.limits)
+        self.rolle = rolle
         self._anthropic = None
         self._http: httpx.AsyncClient | None = None
+        self.model = cfg.model
+        self._models: list[str] | None = None
+        self._models_at = 0.0
+        self.models_error = ""
+        self.last_error = ""
 
     def status(self) -> dict:
         c = self.cfg
-        return {"provider": c.provider, "model": c.model, "api_url": c.api_url,
+        return {"rolle": self.rolle, "provider": c.provider, "model": self.model,
+                "model_konfiguriert": c.model, "modelle": self._models or [],
+                "modelle_fehler": self.models_error, "api_url": c.api_url,
                 "api_key_set": bool(c.api_key), "reasoning_effort": c.reasoning_effort,
                 "temperature": c.temperature, "prompt_tool_calling": c.prompt_tool_calling,
                 "max_tokens": c.max_tokens, "timeout": c.timeout, "cert_pinned": bool(c.cert_file),
-                "usage": self.limiter.usage()}
+                "letzter_fehler": self.last_error}
+
+    # -- Modelle --------------------------------------------------------------
+    def _base_url(self) -> str:
+        url = self.cfg.api_url.rstrip("/")
+        return url[: -len("/chat/completions")] if url.endswith("/chat/completions") else url
+
+    def _headers(self) -> dict:
+        headers = {"Content-Type": "application/json"}
+        if self.cfg.api_key:
+            headers["Authorization"] = f"Bearer {self.cfg.api_key}"
+        if self.cfg.provider == "openrouter":
+            headers["X-Title"] = "ai-life-space"
+        return headers
+
+    def _client(self) -> httpx.AsyncClient:
+        if self._http is None:
+            self._http = httpx.AsyncClient(timeout=self.cfg.timeout, verify=self._verify())
+        return self._http
+
+    def _anthropic_client(self):
+        import anthropic
+
+        if self._anthropic is None:
+            kwargs = {"timeout": self.cfg.timeout, "max_retries": 0}
+            if self.cfg.api_key:
+                kwargs["api_key"] = self.cfg.api_key
+            if self.cfg.api_url:
+                kwargs["base_url"] = self.cfg.api_url
+            if self.cfg.cert_file:
+                kwargs["http_client"] = anthropic.DefaultAsyncHttpxClient(verify=self._verify())
+            self._anthropic = anthropic.AsyncAnthropic(**kwargs)
+        return self._anthropic
+
+    async def models(self, force: bool = False) -> list[str]:
+        """Verfügbare Modelle des Anbieters (zwischengespeichert)."""
+        if not force and self._models is not None and time.time() - self._models_at < MODELS_CACHE_SECONDS:
+            return self._models
+        try:
+            if self.cfg.provider == "fake":
+                found = ["fake"]
+            elif self.cfg.provider == "anthropic":
+                page = await self._anthropic_client().models.list()
+                found = [m.id for m in page.data]
+            else:
+                resp = await self._client().get(self._base_url() + "/models", headers=self._headers(),
+                                                timeout=min(self.cfg.timeout, 20))
+                resp.raise_for_status()
+                data = resp.json()
+                items = data.get("data", data.get("models", [])) if isinstance(data, dict) else data
+                found = []
+                for m in items or []:
+                    mid = m.get("id") or m.get("name") if isinstance(m, dict) else m
+                    if isinstance(mid, str) and mid:
+                        found.append(mid.removeprefix("models/"))
+            self.models_error = ""
+        except Exception as exc:  # noqa: BLE001 – ohne Modellliste gilt der konfigurierte Name
+            self.models_error = f"{type(exc).__name__}: {exc}"[:300]
+            found = []
+        self._models, self._models_at = found, time.time()
+        return found
+
+    async def resolve_model(self) -> str:
+        """Bietet der Anbieter genau ein Modell an, wird es genommen – auch wenn der Name abweicht."""
+        found = await self.models()
+        conf = self.cfg.model
+        if len(found) == 1:
+            model = found[0]
+        elif conf:
+            model = conf
+            if found and conf not in found:
+                log.warning("LLM %s: Modell %r nicht in der Liste des Anbieters (%s)", self.rolle, conf,
+                            ", ".join(found[:10]))
+        elif found:
+            model = found[0]
+        else:
+            raise LLMError(f"LLM {self.rolle}: kein Modell konfiguriert und keine Modellliste verfügbar")
+        if model != self.model:
+            log.info("LLM %s: verwende Modell %r%s", self.rolle, model,
+                     f" (konfiguriert: {conf!r})" if conf and conf != model else "")
+        self.model = model
+        return model
 
     def _verify(self):
         if self.cfg.cert_file:
             return tls_context(self.cfg.cert_file, self.cfg.cert_check_hostname)
         return True
 
-    async def chat(self, messages, tools=None, max_tokens=None, on_delta: OnDelta = None) -> dict:
-        messages = validate_messages(messages)
-        tools = validate_tools(tools)
+    async def chat(self, messages, tools, max_tokens, on_delta: OnDelta, state: dict) -> dict:
         max_tokens = int(max_tokens or self.cfg.max_tokens)
-        self.limiter.check()
         provider = self.cfg.provider
-        if provider == "fake":
-            result = await self._chat_fake(messages, on_delta)
-        else:
-            call = self._chat_anthropic if provider == "anthropic" else self._chat_openai
-            result = await self._with_retry(lambda st: call(messages, tools, max_tokens, on_delta, st))
-        u = result["usage"]
-        self.limiter.record(u["input_tokens"] + u["output_tokens"])
+        try:
+            if provider == "fake":
+                self.model = "fake"
+                result = await self._chat_fake(messages, on_delta)
+            else:
+                await self.resolve_model()
+                call = self._chat_anthropic if provider == "anthropic" else self._chat_openai
+                result = await self._with_retry(lambda st: call(messages, tools, max_tokens, on_delta, st), state)
+        except LLMError as exc:
+            self.last_error = str(exc)[:300]
+            raise
+        self.last_error = ""
+        result["llm"] = self.rolle
+        result["model"] = self.model
         return result
 
-    async def _with_retry(self, fn):
+    async def _with_retry(self, fn, state: dict):
         """Backoff bei 429/502/503/Verbindungsfehlern – aber nie, wenn schon Text gestreamt wurde."""
-        state = {"streamed": False}
         for attempt in range(MAX_RETRIES + 1):
             try:
                 return await fn(state)
@@ -360,17 +461,9 @@ class LLMService:
     async def _chat_anthropic(self, messages, tools, max_tokens, on_delta, state):
         import anthropic
 
-        if self._anthropic is None:
-            kwargs = {"timeout": self.cfg.timeout, "max_retries": 0}
-            if self.cfg.api_key:
-                kwargs["api_key"] = self.cfg.api_key
-            if self.cfg.api_url:
-                kwargs["base_url"] = self.cfg.api_url
-            if self.cfg.cert_file:
-                kwargs["http_client"] = anthropic.DefaultAsyncHttpxClient(verify=self._verify())
-            self._anthropic = anthropic.AsyncAnthropic(**kwargs)
+        self._anthropic_client()
         system, amsgs, atools = to_anthropic(messages, tools, self.cfg.system_prompt)
-        req = {"model": self.cfg.model, "max_tokens": max_tokens, "messages": amsgs}
+        req = {"model": self.model, "max_tokens": max_tokens, "messages": amsgs}
         if system:
             req["system"] = system
         if atools:
@@ -407,7 +500,8 @@ class LLMService:
                     raise
         except anthropic.APIStatusError as exc:
             raise LLMError(f"Anthropic-Fehler {exc.status_code}: {exc.message}", exc.status_code,
-                           exc.status_code in _RETRY_STATUS) from exc
+                           exc.status_code in _RETRY_STATUS,
+                           unreachable=exc.status_code in _RETRY_STATUS or exc.status_code >= 500) from exc
         except anthropic.APIConnectionError as exc:
             raise LLMError(f"Anthropic nicht erreichbar: {exc}", retryable=True) from exc
         return from_anthropic(final)
@@ -423,25 +517,20 @@ class LLMService:
             body["reasoning_effort"] = _OPENAI_EFFORT[effort]
 
     async def _chat_openai(self, messages, tools, max_tokens, on_delta, state):
-        if self._http is None:
-            self._http = httpx.AsyncClient(timeout=self.cfg.timeout, verify=self._verify())
+        self._client()
         prompt_mode = self.cfg.prompt_tool_calling
         if prompt_mode:
             omsgs, otools = to_prompt_mode(messages, tools, self.cfg.system_prompt), []
         else:
             omsgs, otools = to_openai(messages, tools, self.cfg.system_prompt)
-        body = {"model": self.cfg.model, "messages": omsgs, "max_tokens": max_tokens,
+        body = {"model": self.model, "messages": omsgs, "max_tokens": max_tokens,
                 "stream": True, "stream_options": {"include_usage": True}}
         if self.cfg.temperature != TEMPERATURE_AUTO:
             body["temperature"] = self.cfg.temperature
         self._apply_reasoning(body)
         if otools:
             body["tools"] = otools
-        headers = {"Content-Type": "application/json"}
-        if self.cfg.api_key:
-            headers["Authorization"] = f"Bearer {self.cfg.api_key}"
-        if self.cfg.provider == "openrouter":
-            headers["X-Title"] = "ai-life-space"
+        headers = self._headers()
         url = chat_completions_url(self.cfg.api_url)
         # Im Prompt-Modus erst am Ende ausliefern: der Rohtext enthält ggf. Tool-Markup.
         forward = None if prompt_mode else on_delta
@@ -474,7 +563,8 @@ class LLMService:
                 if resp.status_code >= 400:
                     raw = (await resp.aread()).decode(errors="replace")
                     raise LLMError(f"LLM-Fehler {resp.status_code}: {raw[:2000]}", resp.status_code,
-                                   resp.status_code in _RETRY_STATUS)
+                                   resp.status_code in _RETRY_STATUS,
+                                   unreachable=resp.status_code in _RETRY_STATUS or resp.status_code >= 500)
                 async for line in resp.aiter_lines():
                     if not line.startswith("data:"):
                         continue
@@ -501,7 +591,7 @@ class LLMService:
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError) as exc:
             raise LLMError(f"LLM nicht erreichbar: {exc}", retryable=True) from exc
         except httpx.HTTPError as exc:
-            raise LLMError(f"LLM-Verbindungsfehler: {type(exc).__name__}: {exc}") from exc
+            raise LLMError(f"LLM-Verbindungsfehler: {type(exc).__name__}: {exc}", unreachable=True) from exc
         return {
             "content": "".join(content),
             "tool_calls": [{"id": c["id"] or f"call_{i + 1}", "name": c["name"],
@@ -522,3 +612,78 @@ class LLMService:
         return {"content": reply, "tool_calls": [], "stop_reason": "end_turn",
                 "usage": {"input_tokens": sum(len(_text(m.get("content")).split()) for m in messages),
                           "output_tokens": len(reply.split())}}
+
+
+# --------------------------------------------------------------------------- Service
+FALLBACK_COOLDOWN = 60.0      # so lange nach einem Ausfall direkt das Fallback nehmen
+
+
+class LLMService:
+    """Das LLM des Systems: Default-Konfiguration, bei Nichterreichbarkeit das Fallback.
+
+    Skripte wählen kein Modell. Limits gelten gemeinsam für beide Konfigurationen."""
+
+    def __init__(self, cfg: LLMConfig, fallback: LLMConfig | None = None):
+        self.cfg = cfg
+        self.limiter = RateLimiter(cfg.limits)
+        self.default = LLMBackend(cfg, "default")
+        self.fallback = LLMBackend(fallback, "fallback") if fallback and fallback.aktiv else None
+        self.default_down_until = 0.0
+        self.last_used = "default"
+
+    def status(self) -> dict:
+        d = self.default.status()
+        return {**d,  # Felder des Default oben für einfache Anzeigen
+                "aktiv": self.last_used,
+                "default_gestoert_bis": self.default_down_until if self.default_down_until > time.time() else None,
+                "default": d,
+                "fallback": self.fallback.status() if self.fallback else None,
+                "usage": self.limiter.usage()}
+
+    def _order(self) -> list[LLMBackend]:
+        if not self.fallback:
+            return [self.default]
+        if time.time() < self.default_down_until:
+            return [self.fallback, self.default]
+        return [self.default, self.fallback]
+
+    async def chat(self, messages, tools=None, max_tokens=None, on_delta: OnDelta = None) -> dict:
+        messages = validate_messages(messages)
+        tools = validate_tools(tools)
+        self.limiter.check()
+        state = {"streamed": False}
+        order = self._order()
+        last_exc: LLMError | None = None
+        for i, backend in enumerate(order):
+            try:
+                result = await backend.chat(messages, tools, max_tokens, on_delta, state)
+            except LLMError as exc:
+                last_exc = exc
+                if backend is self.default and exc.unreachable:
+                    self.default_down_until = time.time() + FALLBACK_COOLDOWN
+                if exc.unreachable and not state["streamed"] and i + 1 < len(order):
+                    log.warning("LLM %s nicht erreichbar (%s) – weiter mit %s", backend.rolle, exc,
+                                order[i + 1].rolle)
+                    continue
+                raise
+            if backend is self.default:
+                self.default_down_until = 0.0
+            self.last_used = backend.rolle
+            u = result["usage"]
+            self.limiter.record(u["input_tokens"] + u["output_tokens"])
+            return result
+        raise last_exc or LLMError("Kein LLM verfügbar")
+
+    async def models(self, rolle: str = "default") -> dict:
+        backend = self.fallback if rolle == "fallback" else self.default
+        if backend is None:
+            raise LLMError("Kein Fallback-LLM konfiguriert")
+        found = await backend.models(force=True)
+        return {"rolle": rolle, "modelle": found, "fehler": backend.models_error,
+                "konfiguriert": backend.cfg.model,
+                "verwendet": found[0] if len(found) == 1 else (backend.cfg.model or (found[0] if found else ""))}
+
+    async def close(self):
+        await self.default.close()
+        if self.fallback:
+            await self.fallback.close()

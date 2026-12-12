@@ -57,7 +57,8 @@ Der Controller läuft auf dem Host-System (außerhalb der Sandbox) als eigener B
 
 ### 3.2 Schnittstellen
 1. **LLM:**
-   * Es gibt **genau ein LLM**, konfiguriert im Controller. Skripte haben keine Modellauswahl und kennen keine API-Keys.
+   * Es gibt **genau ein aktives LLM**: eine **Default**-Konfiguration und optional eine **Fallback**-Konfiguration, die einspringt, wenn das Default nicht erreichbar ist (Verbindungsfehler, Zeitüberschreitung, 5xx, 429). Beide sind im Controller konfigurierbar. Skripte haben keine Modellauswahl und kennen keine API-Keys.
+   * **Dynamische Modellnamen:** Der Controller fragt die angebotenen Modelle ab; bietet ein Anbieter nur ein Modell an, wird es verwendet, auch wenn der hinterlegte Name abweicht.
    * Konfigurierbar: API-Endpunkt (z. B. OpenAI-kompatibel, Anthropic, lokales Ollama/vLLM), API-Key, Modellname, System-Prompt, Temperatur sowie Token-/Rate-Limits pro Zeitraum.
    * Unterstützt Streaming und Tool-Calling.
    * **Vision:** `sdk.llm.see(frame, prompt)` schickt ein Kamerabild an dasselbe LLM (es muss multimodal sein).
@@ -103,6 +104,7 @@ Jedes Skript hat ein Manifest (`skript.yaml`) mit: Einstiegspunkt, Ziel, Messwer
   1. Der Controller sichert den aktuellen Stand der betroffenen Dateien unter `data/` (außerhalb der Sandbox, unabhängig von Git).
   2. Er startet die neue Version in einer Test-Sandbox und führt die Tests bzw. die Bewertung aus dem Manifest aus.
   3. Ist die neue Version besser, wird sie übernommen; sonst bleibt der alte Stand, und der Fehlschlag wird protokolliert.
+  4. Wirksam wird die Änderung beim nächsten Start; das Skript kann sich mit `sdk.self.restart()` sofort neu starten lassen.
 * **Automatische Rücknahme:** Stürzt ein Skript nach einer Änderung mehrfach ab, stellt der Controller den zuletzt gesicherten funktionierenden Stand wieder her.
 * Die Historie jeder Änderung (was geändert wurde, Messwert vorher/nachher) wird gespeichert.
 

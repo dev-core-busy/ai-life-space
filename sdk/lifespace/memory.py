@@ -1,0 +1,32 @@
+"""Gedächtnis: Schlüssel-Wert-Speicher im Controller, übersteht Neustarts und Selbständerungen.
+
+Jedes Skript hat seinen eigenen Bereich; mit ``geteilt=True`` nutzen alle Skripte einen
+gemeinsamen Bereich. Werte: alles, was sich als JSON speichern lässt (max. 1 MiB).
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .client import default_client
+
+
+def get(key: str, default: Any = None, *, geteilt: bool = False) -> Any:
+    return default_client().call("memory.get", {"key": key, "default": default, "geteilt": geteilt})
+
+
+def set(key: str, value: Any, *, geteilt: bool = False) -> None:  # noqa: A001 – bewusst wie dict.set
+    default_client().call("memory.set", {"key": key, "value": value, "geteilt": geteilt})
+
+
+def delete(key: str, *, geteilt: bool = False) -> bool:
+    return default_client().call("memory.delete", {"key": key, "geteilt": geteilt})["geloescht"]
+
+
+def keys(prefix: str = "", *, geteilt: bool = False) -> list[str]:
+    return default_client().call("memory.keys", {"prefix": prefix, "geteilt": geteilt})
+
+
+def search(query: str, limit: int = 10, *, geteilt: bool = False) -> list[dict]:
+    """Stichwortsuche über Schlüssel und Werte: ``[{"key", "value", "treffer"}, …]``."""
+    return default_client().call("memory.search", {"query": query, "limit": limit, "geteilt": geteilt})

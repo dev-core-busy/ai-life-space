@@ -66,13 +66,32 @@ def _write(path: Path, data: dict, header: str, mode: int):
     os.replace(tmp, path)
 
 
+LLM_SECTIONS = ("llm", "llm_fallback")
+
+
+def _rel(path: str) -> str:
+    """Pfade im Projekt relativ anzeigen – sonst landete der Container-Pfad /app/… in der Datei."""
+    from .config import ROOT
+    try:
+        return str(Path(path).relative_to(ROOT)) if path else path
+    except ValueError:
+        return path
+
+
+def _llm_view(c: LLMConfig | None) -> dict | None:
+    if c is None:
+        return None
+    return {**{k: getattr(c, k) for k in LLM_FIELDS}, "cert_file": _rel(c.cert_file), "aktiv": c.aktiv,
+            "limits": {k: getattr(c.limits, k) for k in LIMIT_FIELDS},
+            "api_key_gesetzt": bool(c.api_key)}
+
+
 def current(cfg) -> dict:
     """Sichtbare Einstellungen (ohne Geheimnisse) für die Weboberfläche."""
-    llm, nl = cfg.llm, cfg.netzlaufwerk
+    nl = cfg.netzlaufwerk
     return {
-        "llm": {**{k: getattr(llm, k) for k in LLM_FIELDS},
-                "limits": {k: getattr(llm.limits, k) for k in LIMIT_FIELDS},
-                "api_key_gesetzt": bool(llm.api_key)},
+        "llm": _llm_view(cfg.llm),
+        "llm_fallback": _llm_view(cfg.llm_fallback),
         "netzlaufwerk": {**{k: getattr(nl, k) for k in MOUNT_FIELDS},
                          "benutzer": nl.benutzer, "domain": nl.domain,
                          "passwort_gesetzt": bool(nl.passwort)},
@@ -82,32 +101,46 @@ def current(cfg) -> dict:
     }
 
 
-def save(cfg, update: dict) -> tuple[LLMConfig, MountConfig]:
+def _merge_llm(section: dict, sec: dict, update: dict, with_limits: bool) -> tuple[dict, dict]:
+    section = dict(section or {})
+    section.pop("base_url", None)
+    limits_raw = dict(section.pop("limits", {}))
+    sec = dict(sec or {})
+    for k in LLM_FIELDS + ("aktiv",):
+        if k in update:
+            section[k] = update[k]
+    if with_limits:
+        for k in LIMIT_FIELDS:
+            if k in (update.get("limits") or {}):
+                limits_raw[k] = int(update["limits"][k] or 0)
+    if str(update.get("api_key") or "").strip():
+        sec["api_key"] = str(update["api_key"]).strip()
+    if update.get("api_key_entfernen") is True:
+        sec["api_key"] = ""
+    section["reasoning_effort"] = valid_effort(section.get("reasoning_effort"))
+    section["temperature"] = valid_temperature(section.get("temperature"))
+    if limits_raw:
+        section["limits"] = limits_raw
+    return section, sec
+
+
+def save(cfg, update: dict) -> tuple[LLMConfig, LLMConfig | None, MountConfig]:
     """Übernimmt Änderungen, schreibt beide Dateien und liefert die neuen Objekte.
 
     Wirft ValueError bei ungültigen Werten – dann wird nichts geschrieben.
     """
+    from .config import llm_from_raw
+
     raw = _read(cfg.config_path) if cfg.config_path.exists() else _read(
         cfg.config_path.with_name("controller.example.toml"))
     secrets = _read(cfg.secrets_path)
 
-    llm_raw = dict(raw.get("llm", {}))
-    llm_raw.pop("base_url", None)
-    limits_raw = dict(llm_raw.pop("limits", {}))
-    sec_llm = dict(secrets.get("llm", {}))
-    u_llm = update.get("llm") or {}
-    for k in LLM_FIELDS:
-        if k in u_llm:
-            llm_raw[k] = u_llm[k]
-    for k in LIMIT_FIELDS:
-        if k in (u_llm.get("limits") or {}):
-            limits_raw[k] = int(u_llm["limits"][k] or 0)
-    if str(u_llm.get("api_key") or "").strip():
-        sec_llm["api_key"] = str(u_llm["api_key"]).strip()
-    if u_llm.get("api_key_entfernen") is True:
-        sec_llm["api_key"] = ""
-    llm_raw["reasoning_effort"] = valid_effort(llm_raw.get("reasoning_effort"))
-    llm_raw["temperature"] = valid_temperature(llm_raw.get("temperature"))
+    for name in LLM_SECTIONS:
+        if name in update or name in raw:
+            if name == "llm_fallback" and name not in raw and not update.get(name):
+                continue
+            raw[name], secrets[name] = _merge_llm(raw.get(name, {}), secrets.get(name, {}),
+                                                  update.get(name) or {}, with_limits=name == "llm")
 
     nl_raw = dict(raw.get("netzlaufwerk", {}))
     sec_nl = dict(secrets.get("netzlaufwerk", {}))
@@ -122,18 +155,12 @@ def save(cfg, update: dict) -> tuple[LLMConfig, MountConfig]:
         sec_nl["passwort"] = str(u_nl["passwort"])
 
     # Erst prüfen (wirft ValueError), dann schreiben.
-    from .config import LLMLimits, _path, ROOT
-    llm_args = dict(llm_raw)
-    if llm_args.get("cert_file"):
-        llm_args["cert_file"] = str(_path(llm_args["cert_file"], ROOT))
-    new_llm = LLMConfig(**llm_args, api_key=sec_llm.get("api_key", ""), limits=LLMLimits(**limits_raw))
+    new_llm = llm_from_raw(raw.get("llm", {}), secrets.get("llm", {}))
+    new_fb = llm_from_raw(raw["llm_fallback"], secrets.get("llm_fallback", {})) if raw.get("llm_fallback") else None
     new_nl = MountConfig(**nl_raw, **{k: v for k, v in sec_nl.items() if k in MOUNT_SECRETS})
 
-    llm_raw["limits"] = limits_raw
-    raw["llm"] = llm_raw
     raw["netzlaufwerk"] = nl_raw
-    secrets["llm"] = sec_llm
     secrets["netzlaufwerk"] = sec_nl
     _write(cfg.config_path, raw, "# Lokal, gitignored – NIE committen. Geschrieben vom Controller.", 0o600)
     _write(cfg.secrets_path, secrets, "# Lokal, gitignored – NIE committen.", 0o600)
-    return new_llm, new_nl
+    return new_llm, new_fb, new_nl

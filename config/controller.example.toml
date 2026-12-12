@@ -44,6 +44,18 @@ tokens_per_minute = 0
 tokens_per_hour = 0
 tokens_per_day = 0
 
+# Fallback-LLM: springt ein, wenn das Default nicht erreichbar ist (Verbindungsfehler,
+# Zeitüberschreitung, 5xx, 429). Gleiche Felder wie [llm]; Key in secrets.toml unter [llm_fallback].
+# Modellname: Bietet der Anbieter nur ein Modell an, wird es automatisch verwendet.
+# [llm_fallback]
+# aktiv = true
+# provider = "openai_compatible"
+# model = ""
+# api_url = "http://localhost:11434/v1"
+# temperature = "auto"
+# max_tokens = 16000
+# timeout = 180
+
 [netzlaufwerk]
 # life-space/ optional auf ein Netzlaufwerk legen. Eingehängt wird vom Controller über das
 # Hilfsskript /usr/local/sbin/ai-life-space-mount (im Docker-Image enthalten).

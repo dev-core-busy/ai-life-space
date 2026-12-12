@@ -1,5 +1,6 @@
 import asyncio
 import shutil
+import time
 import subprocess
 import sys
 import tempfile
@@ -76,9 +77,13 @@ class RunningController:
         return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout)
 
     def close(self):
+        if not self.loop.is_running():
+            return
         self.run(self.controller.stop())
         self.loop.call_soon_threadsafe(self.loop.stop)
         self.thread.join(5)
+        while self.loop.is_running():
+            time.sleep(0.01)
 
 
 @pytest.fixture

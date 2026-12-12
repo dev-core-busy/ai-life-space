@@ -16,6 +16,10 @@
   diff [COMMIT]         Offene Änderungen bzw. Änderungen eines Commits
   rollback COMMIT [--verwerfen]   life-space/ auf einen Commit zurücksetzen
   mount-status | mount | umount   Netzlaufwerk
+  optimierungen [NAME]  Historie der Selbstoptimierung
+  zuruecknehmen ID      Angenommene Selbständerung zurücknehmen
+  ereignis THEMA [JSON] Ereignis auslösen
+  ereignisse [-n N]     Letzte Ereignisse
   audit [-t TABELLE]    Letzte Einträge im Audit-Log (ipc_log, llm_usage, package_log)
 """
 
@@ -67,6 +71,13 @@ def main(argv=None):
     rb.add_argument("--verwerfen", action="store_true")
     for name in ("mount-status", "mount", "umount"):
         sub.add_parser(name)
+    sub.add_parser("optimierungen").add_argument("name", nargs="?", default="")
+    sub.add_parser("zuruecknehmen").add_argument("id", type=int)
+    ev = sub.add_parser("ereignis")
+    ev.add_argument("thema")
+    ev.add_argument("daten", nargs="?", default="null")
+    evs = sub.add_parser("ereignisse")
+    evs.add_argument("-n", type=int, default=20)
     lg = sub.add_parser("logs")
     lg.add_argument("name")
     lg.add_argument("-n", type=int, default=100)
@@ -106,6 +117,11 @@ def main(argv=None):
         "git-log": ("git.log", {"limit": getattr(args, "n", 20)}),
         "rollback": ("git.rollback", {"commit": getattr(args, "commit", ""),
                                       "verwerfen": getattr(args, "verwerfen", False)}),
+        "optimierungen": ("optimierung.list", {"skript": getattr(args, "name", "")}),
+        "zuruecknehmen": ("optimierung.zuruecknehmen", {"id": getattr(args, "id", 0)}),
+        "ereignis": ("events.publish", {"topic": getattr(args, "thema", ""),
+                                        "data": json.loads(getattr(args, "daten", "null") or "null")}),
+        "ereignisse": ("events.recent", {"limit": getattr(args, "n", 20)}),
         "mount-status": ("mount.status", {}),
         "mount": ("mount.mount", {}),
         "umount": ("mount.umount", {}),

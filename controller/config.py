@@ -57,11 +57,12 @@ def valid_temperature(value):
 
 @dataclass
 class LLMConfig:
-    """Das eine LLM des Systems (Funktionsumfang wie ein jarvis-LLM-Profil)."""
+    """Eine LLM-Konfiguration (Default oder Fallback; Funktionsumfang wie ein jarvis-LLM-Profil)."""
 
     provider: str = "fake"
+    aktiv: bool = True           # nur für das Fallback von Bedeutung
+    model: str = ""              # leer oder abweichend: bietet der Anbieter nur ein Modell, wird es genommen
     api_url: str = ""            # leer = Standard-URL des Anbieters
-    model: str = ""
     api_key: str = ""            # aus config/secrets.toml
     system_prompt: str = ""
     reasoning_effort: str = ""   # "" | off | low | medium | high | max
@@ -105,6 +106,7 @@ class Config:
     sdk_dir: Path = ROOT / "sdk"
     allow_unidentified: bool = False  # nur für Tests: IPC ohne Skript-Zuordnung erlauben
     llm: LLMConfig = field(default_factory=LLMConfig)
+    llm_fallback: LLMConfig | None = None
     netzlaufwerk: MountConfig = field(default_factory=MountConfig)
     web: WebConfig = field(default_factory=WebConfig)
     config_path: Path = ROOT / "config" / "controller.toml"
@@ -161,6 +163,17 @@ def _path(value: str | None, default: Path) -> Path:
     return p if p.is_absolute() else ROOT / p
 
 
+def llm_from_raw(section: dict, secrets: dict) -> LLMConfig:
+    raw = dict(section or {})
+    if "base_url" in raw:  # alter Name
+        raw.setdefault("api_url", raw.pop("base_url"))
+    limits = LLMLimits(**raw.pop("limits", {}))
+    raw["api_key"] = (secrets or {}).get("api_key", "") or raw.get("api_key", "")
+    if raw.get("cert_file"):
+        raw["cert_file"] = str(_path(raw["cert_file"], ROOT))
+    return LLMConfig(**raw, limits=limits)
+
+
 def load(config_path: Path | None = None, secrets_path: Path | None = None) -> Config:
     config_path = config_path or ROOT / "config" / "controller.toml"
     target_config = config_path
@@ -171,14 +184,9 @@ def load(config_path: Path | None = None, secrets_path: Path | None = None) -> C
     secrets = tomllib.loads(secrets_path.read_text()) if secrets_path.exists() else {}
 
     paths = raw.get("paths", {})
-    llm_raw = dict(raw.get("llm", {}))
-    if "base_url" in llm_raw:  # alter Name
-        llm_raw.setdefault("api_url", llm_raw.pop("base_url"))
-    limits = LLMLimits(**llm_raw.pop("limits", {}))
-    llm_raw["api_key"] = secrets.get("llm", {}).get("api_key", "") or llm_raw.get("api_key", "")
-    if llm_raw.get("cert_file"):
-        llm_raw["cert_file"] = str(_path(llm_raw["cert_file"], ROOT))
-    llm = LLMConfig(**llm_raw, limits=limits)
+    llm = llm_from_raw(raw.get("llm", {}), secrets.get("llm", {}))
+    fb_raw = raw.get("llm_fallback")
+    llm_fallback = llm_from_raw(fb_raw, secrets.get("llm_fallback", {})) if fb_raw else None
 
     nl = dict(raw.get("netzlaufwerk", {}))
     nl.update({k: v for k, v in secrets.get("netzlaufwerk", {}).items()
@@ -190,6 +198,7 @@ def load(config_path: Path | None = None, secrets_path: Path | None = None) -> C
         data_dir=_path(paths.get("data"), ROOT / "data"),
         runtime_dir=_path(paths.get("runtime"), default_runtime_dir()),
         llm=llm,
+        llm_fallback=llm_fallback,
         netzlaufwerk=MountConfig(**nl),
         web=WebConfig(host=os.environ.get("LIFESPACE_WEB_HOST", web.get("host", "127.0.0.1")),
                       port=int(os.environ.get("LIFESPACE_WEB_PORT", web.get("port", 8080)))),

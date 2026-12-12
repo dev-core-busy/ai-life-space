@@ -24,20 +24,39 @@ def text_chunk(t, finish=None):
 
 
 class FakeServer:
-    def __init__(self, *responses):
+    """Simulierter OpenAI-kompatibler Server. ``models``: Antwort auf GET /models (None = 404)."""
+
+    def __init__(self, *responses, models=None, down=False):
         self.responses = list(responses)
         self.requests = []
+        self.models = models
+        self.down = down
 
     def __call__(self, request: httpx.Request):
+        if self.down:
+            raise httpx.ConnectError("nicht erreichbar", request=request)
+        if request.url.path.endswith("/models"):
+            if self.models is None:
+                return httpx.Response(404, text="nicht da")
+            return httpx.Response(200, json={"data": [{"id": m} for m in self.models]})
         self.requests.append(json.loads(request.content))
         status, body = self.responses.pop(0)
         return httpx.Response(status, text=body, headers={"content-type": "text/event-stream"})
 
 
-def service(server, **cfg):
+def mock(backend, server):
+    backend._http = httpx.AsyncClient(transport=httpx.MockTransport(server))
+
+
+def service(server, fallback_server=None, **cfg):
+    model = cfg.pop("model", "m")
+    fb = LLMConfig(provider="openai_compatible", api_url="http://fallback.test/v1", model="fb") \
+        if fallback_server else None
     svc = LLMService(LLMConfig(provider=cfg.pop("provider", "openai_compatible"),
-                               api_url="http://llm.test/v1", model="m", **cfg))
-    svc._http = httpx.AsyncClient(transport=httpx.MockTransport(server))
+                               api_url="http://llm.test/v1", model=model, **cfg), fb)
+    mock(svc.default, server)
+    if fallback_server:
+        mock(svc.fallback, fallback_server)
     return svc
 
 
@@ -154,3 +173,72 @@ def test_tls_context_requires_anchor(tmp_path):
     pem.write_text("kein Zertifikat")
     with pytest.raises(Exception):
         tls_context(str(pem))
+
+
+# --------------------------------------------------------------------------- Default / Fallback
+def test_fallback_when_default_unreachable(monkeypatch):
+    monkeypatch.setattr(llm_mod, "RETRY_BASE_DELAY", 0.0)
+    default = FakeServer(down=True)
+    fallback = FakeServer((200, sse(text_chunk("vom Fallback", "stop"))),
+                          (200, sse(text_chunk("wieder Fallback", "stop"))))
+    svc = service(default, fallback)
+    r = run(svc.chat([{"role": "user", "content": "x"}]))
+    assert (r["content"], r["llm"], r["model"]) == ("vom Fallback", "fallback", "fb")
+    assert svc.status()["aktiv"] == "fallback" and svc.status()["default_gestoert_bis"]
+    # in der Wartezeit direkt zum Fallback, ohne erneuten Versuch beim Default
+    default.down = False
+    default.responses.append((200, sse(text_chunk("Default", "stop"))))
+    assert run(svc.chat([{"role": "user", "content": "x"}]))["content"] == "wieder Fallback"
+    # nach Ablauf der Wartezeit wieder das Default
+    svc.default_down_until = 0
+    r = run(svc.chat([{"role": "user", "content": "x"}]))
+    assert (r["content"], r["llm"]) == ("Default", "default")
+
+
+def test_fallback_on_server_error_but_not_on_auth_error(monkeypatch):
+    monkeypatch.setattr(llm_mod, "RETRY_BASE_DELAY", 0.0)
+    svc = service(FakeServer((500, "kaputt")), FakeServer((200, sse(text_chunk("ok", "stop")))))
+    assert run(svc.chat([{"role": "user", "content": "x"}]))["llm"] == "fallback"
+    svc = service(FakeServer((401, "falscher Key")), FakeServer((200, sse(text_chunk("ok", "stop")))))
+    with pytest.raises(LLMError) as e:
+        run(svc.chat([{"role": "user", "content": "x"}]))
+    assert e.value.status == 401                       # erreichbar, aber falsch konfiguriert: kein Fallback
+
+
+def test_inactive_fallback_is_ignored():
+    svc = LLMService(LLMConfig(provider="fake"),
+                     LLMConfig(provider="fake", aktiv=False))
+    assert svc.fallback is None and svc.status()["fallback"] is None
+
+
+# --------------------------------------------------------------------------- Modellnamen
+def test_single_model_is_used_even_if_name_differs():
+    server = FakeServer((200, sse(text_chunk("ok", "stop"))), models=["Qwen3.7-neu"])
+    svc = service(server, model="Qwen3.6-alt")
+    r = run(svc.chat([{"role": "user", "content": "x"}]))
+    assert server.requests[0]["model"] == "Qwen3.7-neu" and r["model"] == "Qwen3.7-neu"
+    assert svc.status()["model_konfiguriert"] == "Qwen3.6-alt"
+
+
+def test_configured_model_kept_when_several_or_list_unavailable():
+    server = FakeServer((200, sse(text_chunk("ok", "stop"))), models=["a", "m", "b"])
+    run(service(server).chat([{"role": "user", "content": "x"}]))
+    assert server.requests[0]["model"] == "m"
+    server = FakeServer((200, sse(text_chunk("ok", "stop"))), models=None)       # /models gibt 404
+    svc = service(server)
+    run(svc.chat([{"role": "user", "content": "x"}]))
+    assert server.requests[0]["model"] == "m" and svc.default.models_error
+
+
+def test_empty_model_name_takes_first_offered():
+    server = FakeServer((200, sse(text_chunk("ok", "stop"))), models=["x1", "x2"])
+    run(service(server, model="").chat([{"role": "user", "content": "x"}]))
+    assert server.requests[0]["model"] == "x1"
+
+
+def test_models_listing():
+    svc = service(FakeServer(models=["eins"]))
+    r = run(svc.models("default"))
+    assert r["modelle"] == ["eins"] and r["verwendet"] == "eins"
+    with pytest.raises(LLMError):
+        run(svc.models("fallback"))

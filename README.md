@@ -7,11 +7,17 @@ Der Controller ist eine Weboberfläche; das ganze System läuft in einem Docker-
 
 Spezifikation: [`projekt-anweisung.md`](projekt-anweisung.md) · Version: [`VERSION`](VERSION)
 
-## Stand 0.2
+## Stand 0.3
 
 - **Weboberfläche** (http://127.0.0.1:8080/): Skripte starten/beenden mit Live-Status und
-  Ausgabe, Versionierung (Commit, Historie, Diff, Rollback), Konfiguration von LLM und
-  Netzlaufwerk, Pakete, Audit-Log.
+  Ausgabe, Selbstoptimierung (Historie, Messwerte, Rücknahme), Ereignisse und Gedächtnis,
+  Versionierung (Commit, Historie, Diff, Rollback), Konfiguration von LLM und Netzlaufwerk,
+  Pakete, Audit-Log.
+- **Selbstoptimierung:** `lifespace.self.propose_change(...)` – der Controller sichert den alten
+  Stand, prüft alt gegen neu in einer Test-Sandbox (Manifest `test`, Messwert) und übernimmt nur
+  bessere Versionen; nach mehreren Abstürzen nimmt er die Änderung automatisch zurück.
+- **Gedächtnis** (`lifespace.memory`), **Ereignisse** (`lifespace.events`, Auslöser im Manifest),
+  **Zeitpläne** (Cron im Manifest) und **neue Skripte** (`lifespace.process.spawn`).
 - **Sandbox** mit bubblewrap: eigener Netzwerk-, PID-, User- und IPC-Namespace, kein
   Host-Dateisystem, kein `/dev` außer `null`, `zero`, `random` usw.
 - **Manifest** `skript.yaml` je Skript: Einstiegspunkt, Ziel, Messwert, Autostart, Neustartregel
@@ -19,7 +25,9 @@ Spezifikation: [`projekt-anweisung.md`](projekt-anweisung.md) · Version: [`VERS
 - **Versionierung** von `life-space/` nur durch den Controller und nur manuell; das Git-Verzeichnis
   liegt in `data/`. Rollback setzt den Stand zurück, ohne die Historie umzuschreiben.
 - **Netzlaufwerk** (NFS/CIFS) optional für `life-space/`; fehlt es, starten keine Skripte.
-- **Genau ein LLM** mit dem Funktionsumfang eines jarvis-LLM-Profils (`openai_compatible`,
+- **Default- und Fallback-LLM**: Ist das Default nicht erreichbar, springt das Fallback ein.
+  Modellnamen dynamisch – bietet ein Anbieter nur ein Modell an, wird es verwendet. Funktionsumfang
+  je Konfiguration wie ein jarvis-LLM-Profil (`openai_compatible`,
   `openrouter`, `google`, `anthropic`, `fake`; Denktiefe, temperature „auto“, Tool-Calling nativ
   oder per Prompt, Zertifikatsanker, Wiederholung bei 429/502/503, Streaming, Limits).
 - **Pakete** installiert der Controller in `data/venv`, die read-only in der Sandbox liegt.
@@ -84,6 +92,10 @@ messwert: Woran Erfolg gemessen wird
 autostart: true
 neustart: bei_fehler     # nie | bei_fehler | immer
 max_neustarts: 5         # innerhalb von 10 Minuten
+zeitplan: "*/15 * * * *" # Cron: zu diesen Zeiten starten
+ausloeser: [tuer.*]      # Ereignisse, die das Skript starten
+test: test.py            # bewertet Selbständerungen; letzte Zeile {"messwert": <Zahl>}
+messwert_richtung: hoch  # hoch | niedrig
 ```
 
 ```python
@@ -94,6 +106,14 @@ antwort = lifespace.llm.ask("Hallo?")
 for text in lifespace.llm.stream([{"role": "user", "content": "Erzähl was"}]):
     print(text, end="")
 lifespace.packages.install("numpy")
+
+lifespace.memory.set("zaehler", 1)                      # übersteht Neustarts
+lifespace.events.publish("sensor.temp", {"wert": 21})   # Ereignis an alle Abonnenten
+lifespace.events.subscribe("befehl.*", handler)
+erg = lifespace.self.propose_change({"main.py": neuer_code}, beschreibung="schneller")
+if erg["status"].startswith("angenommen"):
+    lifespace.self.restart()                            # neue Version sofort aktivieren
+lifespace.process.spawn("helfer", {"main.py": "print('hallo')"}, manifest={"ziel": "…"})
 ```
 
 Arbeitsverzeichnis in der Sandbox ist `/life-space/<name>`; das ganze `life-space/` ist schreibbar.
@@ -103,8 +123,8 @@ Nachrichten- und Tool-Format: siehe `sdk/lifespace/llm.py`.
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q tests                        # alle Tests
-.venv/bin/python -m pytest -q tests/test_ipc.py -k stream  # ein Test
+.venv/bin/python -m pytest                                        # alle Tests, parallel (~10 s)
+.venv/bin/python -m pytest -p no:xdist tests/test_ipc.py -k stream  # ein einzelner Test
 # im Container (prüft auch bubblewrap unter Docker):
 docker run --rm --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
   --security-opt systempaths=unconfined ai-life-space:latest /app/.venv/bin/python -m pytest -q tests

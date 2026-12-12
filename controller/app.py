@@ -3,21 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import shutil
 import signal
+from datetime import datetime
 
 from lifespace import protocol
 
 from . import __version__, settings
 from .audit import Audit
 from .config import Config
+from .cron import parse as parse_cron
+from .events import EventBus, EventError, matches as topic_matches
 from .gitstore import GitError, LifeSpaceGit
 from .ipc import CallContext, RpcError, RpcServer
 from .llm import LLMError, LLMService, RateLimitExceeded
 from .mount import MountError, NetworkMount
+from .optimizer import Optimizer, OptimizerError
 from .packages import PackageError, Packages
 from .sandbox import SandboxError, SandboxManager
+from .store import SHARED, Store, StoreError
 
 log = logging.getLogger("controller")
 MOUNT_CHECK_INTERVAL = 5.0
@@ -31,15 +37,21 @@ class Controller:
     def __init__(self, cfg: Config, *, web: bool = False):
         self.cfg = cfg
         self.audit = Audit(cfg.db_path)
-        self.llm = LLMService(cfg.llm)
+        self.llm = LLMService(cfg.llm, cfg.llm_fallback)
         self.packages = Packages(cfg.venv_dir)
         self.mount = NetworkMount(cfg.netzlaufwerk, cfg.life_space_dir, cfg.data_dir)
         self.sandbox = SandboxManager(cfg, start_guard=self.mount.start_block_reason)
         self.git = LifeSpaceGit(cfg.git_dir, cfg.life_space_dir)
+        self.store = Store(cfg.data_dir / "lifespace.sqlite")
+        self.events = EventBus(on_publish=self._on_event)
+        self.optimizer = Optimizer(self.sandbox, self.store, cfg.data_dir,
+                                   publish=lambda t, d: self.events.publish(t, d, von="controller"))
+        self.sandbox.on_start = self._on_script_start
+        self.sandbox.on_exit = self._on_script_exit
         self.ipc = RpcServer(
             cfg.ipc_socket, self._script_methods(), mode=0o660,
             identify=self.sandbox.identify, allow_unidentified=cfg.allow_unidentified,
-            audit=self.audit.ipc,
+            audit=self.audit.ipc, on_disconnect=self.events.unsubscribe,
         )
         self.admin_methods = self._admin_methods()
         self.admin = RpcServer(cfg.admin_socket, self.admin_methods, mode=0o600,
@@ -68,6 +80,7 @@ class Controller:
         await self.admin.start()
         if self.mount.enabled:
             self._tasks.append(asyncio.create_task(self._watch_mount(), name="mount-watch"))
+        self._tasks.append(asyncio.create_task(self._scheduler(), name="zeitplan"))
         if self.web_enabled:
             await self._start_web()
         started = await self.sandbox.autostart()
@@ -84,6 +97,7 @@ class Controller:
         await self.admin.close()
         await self.llm.close()
         self.audit.close()
+        self.store.close()
 
     async def run_forever(self):
         await self.start()
@@ -116,6 +130,67 @@ class Controller:
                 log.error("Netzlaufwerk fehlt – alle Skripte werden gestoppt")
                 await self.sandbox.stop_all()
 
+    # -- Ereignisse, Auslöser, Zeitplan -------------------------------------
+    async def _on_script_start(self, name: str):
+        await self.events.publish("skript.gestartet", {"name": name}, von="controller")
+
+    async def _on_script_exit(self, name: str, returncode: int, manuell: bool):
+        await self.optimizer.on_exit(name, returncode, manuell)
+        await self.events.publish("skript.beendet", {"name": name, "returncode": returncode,
+                                                     "manuell": manuell}, von="controller")
+
+    async def _on_event(self, event: dict):
+        """Startet Skripte, deren Manifest-``ausloeser`` auf das Ereignis passt."""
+        if self.mount.start_block_reason():
+            return
+        quelle = (event.get("von") or "").split("@")[0]
+        for name in self.sandbox.discover():
+            if name == quelle:
+                continue            # ein Skript startet sich nicht selbst über eigene Ereignisse
+            run = self.sandbox.runs.get(name)
+            if run and run.running:
+                continue
+            try:
+                mf = self.sandbox.manifest(name)
+            except SandboxError:
+                continue
+            if any(topic_matches(p, event["topic"]) for p in mf.ausloeser):
+                try:
+                    await self.sandbox.start(name, env={
+                        "LIFESPACE_ANLASS": "ereignis",
+                        "LIFESPACE_EVENT": json.dumps(event, ensure_ascii=False, default=str)})
+                    log.info("Skript %s durch Ereignis %s gestartet", name, event["topic"])
+                except SandboxError as exc:
+                    log.warning("Auslöser %s für %s: %s", event["topic"], name, exc)
+
+    async def _scheduler(self):
+        """Startet Skripte zu den Zeiten aus ``zeitplan`` (Prüfung zu jeder vollen Minute)."""
+        while True:
+            now = datetime.now()
+            await asyncio.sleep(60 - now.second - now.microsecond / 1e6 + 0.05)
+            await self.run_schedule(datetime.now().replace(second=0, microsecond=0))
+
+    async def run_schedule(self, when: datetime) -> list[str]:
+        started = []
+        if self.mount.start_block_reason():
+            return started
+        for name in self.sandbox.discover():
+            try:
+                mf = self.sandbox.manifest(name)
+            except SandboxError:
+                continue
+            if not mf.zeitplan or not parse_cron(mf.zeitplan).matches(when):
+                continue
+            run = self.sandbox.runs.get(name)
+            if run and run.running:
+                continue
+            try:
+                await self.sandbox.start(name, env={"LIFESPACE_ANLASS": "zeitplan"})
+                started.append(name)
+            except SandboxError as exc:
+                log.warning("Zeitplan-Start von %s: %s", name, exc)
+        return started
+
     # -- Methoden für Skripte ----------------------------------------------
     def _script_methods(self):
         return {
@@ -124,7 +199,138 @@ class Controller:
             "llm.chat": self._llm_chat,
             "packages.install": self._packages_install,
             "packages.list": self._packages_list,
+            "memory.get": self._mem_get,
+            "memory.set": self._mem_set,
+            "memory.delete": self._mem_delete,
+            "memory.keys": self._mem_keys,
+            "memory.search": self._mem_search,
+            "events.publish": self._ev_publish,
+            "events.subscribe": self._ev_subscribe,
+            "events.unsubscribe": self._ev_unsubscribe,
+            "process.spawn": self._proc_spawn,
+            "process.start": self._proc_start,
+            "process.list": self._proc_list,
+            "self.propose_change": self._self_propose,
+            "self.restart": self._self_restart,
         }
+
+    # Gedächtnis
+    @staticmethod
+    def _ns(ctx, params) -> str:
+        return SHARED if params.get("geteilt") else (ctx.script or "extern")
+
+    async def _mem_call(self, fn, *args):
+        try:
+            return fn(*args)
+        except StoreError as exc:
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
+
+    async def _mem_get(self, ctx, params):
+        return await self._mem_call(self.store.mem_get, self._ns(ctx, params), params.get("key"),
+                                    params.get("default"))
+
+    async def _mem_set(self, ctx, params):
+        await self._mem_call(self.store.mem_set, self._ns(ctx, params), params.get("key"), params.get("value"))
+        return {"ok": True}
+
+    async def _mem_delete(self, ctx, params):
+        return {"geloescht": await self._mem_call(self.store.mem_delete, self._ns(ctx, params), params.get("key"))}
+
+    async def _mem_keys(self, ctx, params):
+        return self.store.mem_keys(self._ns(ctx, params), str(params.get("prefix") or ""))
+
+    async def _mem_search(self, ctx, params):
+        return self.store.mem_search(self._ns(ctx, params), str(params.get("query") or ""),
+                                     int(params.get("limit") or 10))
+
+    # Ereignisse
+    async def _ev_publish(self, ctx, params):
+        try:
+            ev = await self.events.publish(params.get("topic"), params.get("data"), von=ctx.script,
+                                           sender=ctx.conn)
+        except EventError as exc:
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
+        return {"zugestellt": ev["zugestellt"]}
+
+    async def _ev_subscribe(self, ctx, params):
+        try:
+            self.events.subscribe(ctx.conn, params.get("pattern"))
+        except EventError as exc:
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
+        return {"ok": True}
+
+    async def _ev_unsubscribe(self, ctx, params):
+        self.events.unsubscribe(ctx.conn, params.get("pattern"))
+        return {"ok": True}
+
+    # Prozesse
+    async def _proc_spawn(self, ctx, params):
+        import shutil as _sh
+
+        import yaml
+
+        from .manifest import NAME_RE
+        from .optimizer import _safe_rel
+
+        name = str(params.get("name") or "")
+        if not NAME_RE.match(name):
+            raise RpcError(protocol.INVALID_PARAMS, f"Ungültiger Skriptname: {name!r}")
+        folder = self.cfg.life_space_dir / name
+        if folder.exists():
+            raise RpcError(protocol.CONTROLLER_ERROR, f"Skript {name!r} gibt es schon")
+        dateien = params.get("dateien") or {}
+        if not isinstance(dateien, dict) or not dateien:
+            raise RpcError(protocol.INVALID_PARAMS, "dateien {pfad: inhalt} fehlt")
+        try:
+            rels = {_safe_rel(k): v for k, v in dateien.items()}
+        except OptimizerError as exc:
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
+        folder.mkdir(parents=True)
+        try:
+            for rel, content in rels.items():
+                if not isinstance(content, str):
+                    raise RpcError(protocol.INVALID_PARAMS, f"Inhalt von {rel} muss Text sein")
+                (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+                (folder / rel).write_text(content)
+            if params.get("manifest"):
+                (folder / "skript.yaml").write_text(
+                    yaml.safe_dump(params["manifest"], allow_unicode=True, sort_keys=False))
+            mf = self.sandbox.manifest(name)
+        except (RpcError, SandboxError) as exc:
+            _sh.rmtree(folder, ignore_errors=True)
+            raise exc if isinstance(exc, RpcError) else _err(exc, protocol.INVALID_PARAMS)
+        log.info("Skript %s von %s angelegt", name, ctx.script)
+        result = {"name": name, "manifest": mf.as_dict(), "gestartet": False}
+        if params.get("starten", True):
+            await self.sandbox.start(name, env={"LIFESPACE_ANLASS": f"spawn:{ctx.script}"})
+            result["gestartet"] = True
+        return result
+
+    async def _proc_start(self, ctx, params):
+        try:
+            run = await self.sandbox.start(str(params.get("name") or ""),
+                                           env={"LIFESPACE_ANLASS": f"start:{ctx.script}"})
+        except SandboxError as exc:
+            raise _err(exc) from exc
+        return {"name": run.name}
+
+    async def _proc_list(self, ctx, params):
+        return [{"name": s["name"], "running": s["running"], "returncode": s["returncode"],
+                 "ziel": (s.get("manifest") or {}).get("ziel", "")} for s in self.sandbox.status()]
+
+    # Selbstoptimierung
+    async def _self_restart(self, ctx, params):
+        if not ctx.script or "@" in ctx.script or ctx.script not in self.sandbox.runs:
+            raise RpcError(protocol.CONTROLLER_ERROR, "Nur ein vom Controller gestartetes Skript kann sich neu starten")
+        await self.optimizer.restart_later(ctx.script)
+        return {"neustart": True}
+
+    async def _self_propose(self, ctx, params):
+        try:
+            return await self.optimizer.propose(ctx.script or "", params.get("dateien"),
+                                                params.get("loeschen"), params.get("beschreibung", ""))
+        except OptimizerError as exc:
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
 
     async def _ping(self, ctx: CallContext, params):
         return {"pong": True, "version": __version__}
@@ -175,6 +381,7 @@ class Controller:
             "script.logs": self._a_logs,
             "llm.status": self._a_llm,
             "llm.test": self._a_llm_test,
+            "llm.models": self._a_llm_models,
             "packages.install": self._packages_install,
             "packages.list": self._packages_list,
             "audit.tail": self._a_audit,
@@ -188,6 +395,12 @@ class Controller:
             "mount.umount": self._a_umount,
             "config.get": self._a_config_get,
             "config.set": self._a_config_set,
+            "optimierung.list": self._a_opt_list,
+            "optimierung.zuruecknehmen": self._a_opt_restore,
+            "events.recent": self._a_events_recent,
+            "events.publish": self._a_events_publish,
+            "memory.overview": self._a_mem_overview,
+            "zeitplan.ausfuehren": self._a_run_schedule,
         }
 
     async def call_admin(self, method: str, params: dict | None = None):
@@ -260,7 +473,14 @@ class Controller:
             r = await self.llm.chat([{"role": "user", "content": prompt}], max_tokens=params.get("max_tokens"))
         except (LLMError, ValueError) as exc:
             raise _err(exc, protocol.UPSTREAM_ERROR) from exc
-        return {"antwort": r["content"].strip(), "usage": r["usage"], "stop_reason": r["stop_reason"]}
+        return {"antwort": r["content"].strip(), "usage": r["usage"], "stop_reason": r["stop_reason"],
+                "llm": r.get("llm"), "model": r.get("model")}
+
+    async def _a_llm_models(self, ctx, params):
+        try:
+            return await self.llm.models(str(params.get("rolle") or "default"))
+        except LLMError as exc:
+            raise _err(exc) from exc
 
     async def _a_audit(self, ctx, params):
         try:
@@ -326,18 +546,46 @@ class Controller:
         except MountError as exc:
             raise _err(exc) from exc
 
+    # Selbstoptimierung, Ereignisse, Gedächtnis
+    async def _a_opt_list(self, ctx, params):
+        return self.store.opt_list(params.get("skript") or None, int(params.get("limit", 100)))
+
+    async def _a_opt_restore(self, ctx, params):
+        try:
+            return await self.optimizer.restore(int(params.get("id") or 0), "Manuell zurückgenommen")
+        except (OptimizerError, ValueError) as exc:
+            raise _err(exc) from exc
+
+    async def _a_events_recent(self, ctx, params):
+        return list(self.events.recent)[-int(params.get("limit", 100)):][::-1]
+
+    async def _a_events_publish(self, ctx, params):
+        try:
+            ev = await self.events.publish(params.get("topic"), params.get("data"), von="admin")
+        except EventError as exc:
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
+        return {"zugestellt": ev["zugestellt"]}
+
+    async def _a_mem_overview(self, ctx, params):
+        return self.store.mem_overview()
+
+    async def _a_run_schedule(self, ctx, params):
+        when = datetime.fromisoformat(params["zeit"]) if params.get("zeit") else datetime.now()
+        return {"gestartet": await self.run_schedule(when.replace(second=0, microsecond=0))}
+
     # Konfiguration
     async def _a_config_get(self, ctx, params):
         return settings.current(self.cfg)
 
     async def _a_config_set(self, ctx, params):
         try:
-            new_llm, new_nl = settings.save(self.cfg, params)
+            new_llm, new_fb, new_nl = settings.save(self.cfg, params)
         except (ValueError, TypeError) as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
         old_llm = self.llm
         self.cfg.llm = new_llm
-        self.llm = LLMService(new_llm)
+        self.cfg.llm_fallback = new_fb
+        self.llm = LLMService(new_llm, new_fb)
         self.llm.limiter._events = old_llm.limiter._events  # Verbrauch bleibt erhalten
         await old_llm.close()
         self.cfg.netzlaufwerk = new_nl

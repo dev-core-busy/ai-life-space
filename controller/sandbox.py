@@ -18,7 +18,7 @@ import signal
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Awaitable, Callable
 
 from . import manifest as manifest_mod
 from .config import Config
@@ -66,7 +66,11 @@ class SandboxManager:
         self.cfg = cfg
         self.runs: dict[str, ScriptRun] = {}
         self.states: dict[str, ScriptState] = {}
+        self.probes: dict[int, str] = {}          # bwrap-PID -> Kennung "<name>@probe"
         self.start_guard = start_guard
+        # Rückmeldungen an den Controller: (name) bzw. (name, returncode, manuell_gestoppt)
+        self.on_start: Callable[[str], Awaitable[None]] | None = None
+        self.on_exit: Callable[[str, int, bool], Awaitable[None]] | None = None
         self.restart_delay_base = 1.0
         self._tasks: set[asyncio.Task] = set()
 
@@ -111,8 +115,10 @@ class SandboxManager:
         return sorted(out)
 
     # -- bwrap --------------------------------------------------------------
-    def build_command(self, name: str, mf: Manifest | None = None) -> list[str]:
+    def build_command(self, name: str, mf: Manifest | None = None, *, life_space: Path | None = None,
+                      entry: str | None = None, extra_env: dict[str, str] | None = None) -> list[str]:
         mf = mf or self.manifest(name)
+        entry = entry or mf.einstiegspunkt
         cmd = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session",
                "--hostname", "life-space", "--cap-drop", "ALL"]
         # Runtimes read-only; Debian nutzt merged-/usr (bin, lib … sind Symlinks).
@@ -126,7 +132,7 @@ class SandboxManager:
         for f in _ETC_FILES:
             cmd += ["--ro-bind-try", f"/etc/{f}", f"/etc/{f}"]
         cmd += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
-        cmd += ["--bind", str(self.cfg.life_space_dir), SANDBOX_LIFE_SPACE]
+        cmd += ["--bind", str(life_space or self.cfg.life_space_dir), SANDBOX_LIFE_SPACE]
         cmd += ["--ro-bind", str(self.cfg.sdk_dir), SANDBOX_SDK]
         cmd += ["--ro-bind", str(self.cfg.venv_dir), SANDBOX_VENV]
         cmd += ["--bind", str(self.cfg.ipc_dir), SANDBOX_RUN]
@@ -141,13 +147,14 @@ class SandboxManager:
             "LIFESPACE_SOCKET": f"{SANDBOX_RUN}/{self.cfg.ipc_socket.name}",
             "LIFESPACE_SCRIPT": name,
             "LIFESPACE_DIR": workdir,
+            **(extra_env or {}),
         }
         for k, v in env.items():
             cmd += ["--setenv", k, v]
-        if mf.einstiegspunkt.endswith(".py"):
-            cmd += ["--", f"{SANDBOX_VENV}/bin/python", mf.einstiegspunkt]
+        if entry.endswith(".py"):
+            cmd += ["--", f"{SANDBOX_VENV}/bin/python", entry]
         else:
-            cmd += ["--", "/bin/bash", mf.einstiegspunkt]
+            cmd += ["--", "/bin/bash", entry]
         return cmd
 
     # -- Prozesse -----------------------------------------------------------
@@ -162,7 +169,7 @@ class SandboxManager:
     def state(self, name: str) -> ScriptState:
         return self.states.setdefault(name, ScriptState())
 
-    async def start(self, name: str, *, _restart: bool = False) -> ScriptRun:
+    async def start(self, name: str, *, _restart: bool = False, env: dict[str, str] | None = None) -> ScriptRun:
         if name in self.runs and self.runs[name].running:
             raise SandboxError(f"Skript {name!r} läuft bereits")
         if self.start_guard and (grund := self.start_guard()):
@@ -170,7 +177,7 @@ class SandboxManager:
         if shutil.which("bwrap") is None:
             raise SandboxError("bubblewrap (bwrap) ist nicht installiert")
         mf = self.manifest(name)
-        cmd = self.build_command(name, mf)
+        cmd = self.build_command(name, mf, extra_env=env)
         st = self.state(name)
         if not _restart:          # manueller Start setzt die Neustart-Zählung zurück
             st.restarts.clear()
@@ -190,12 +197,19 @@ class SandboxManager:
         run = ScriptRun(name=name, proc=proc)
         self.runs[name] = run
         self._spawn(self._wait(run, mf))
+        if self.on_start:
+            self._spawn(self.on_start(name))
         return run
 
     async def _wait(self, run: ScriptRun, mf: Manifest):
         run.returncode = await run.proc.wait()
         run.ended = time.time()
         self._log(run.name, f"Ende, Exit-Code {run.returncode}")
+        if self.on_exit:
+            try:
+                await self.on_exit(run.name, run.returncode, run.stopped_manually)
+            except Exception:  # noqa: BLE001 – Rückmeldung darf die Neustartlogik nicht stören
+                log.exception("on_exit für %s", run.name)
         if run.stopped_manually:
             return
         if mf.neustart == "immer" or (mf.neustart == "bei_fehler" and run.returncode != 0):
@@ -268,9 +282,47 @@ class SandboxManager:
                     log.warning("Autostart von %s fehlgeschlagen: %s", name, exc)
         return started
 
+    async def run_probe(self, name: str, life_space: Path, entry: str, timeout: float,
+                        mf: Manifest) -> tuple[int | None, str]:
+        """Führt ``entry`` in einer Test-Sandbox aus, deren life-space nur ``life_space`` ist.
+
+        Rückgabe: (Exit-Code oder None bei Zeitüberschreitung, Ausgabe)."""
+        if shutil.which("bwrap") is None:
+            raise SandboxError("bubblewrap (bwrap) ist nicht installiert")
+        cmd = self.build_command(name, mf, life_space=life_space, entry=entry,
+                                 extra_env={"LIFESPACE_PROBE": "1"})
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT, start_new_session=True)
+        self.probes[proc.pid] = f"{name}@probe"
+        chunks: list[bytes] = []
+        size = 0
+
+        async def read():
+            nonlocal size
+            while chunk := await proc.stdout.read(65536):
+                if size < 256 * 1024:
+                    chunks.append(chunk)
+                    size += len(chunk)
+
+        try:
+            await asyncio.wait_for(asyncio.gather(read(), proc.wait()), timeout)
+            rc: int | None = proc.returncode
+        except asyncio.TimeoutError:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            await proc.wait()
+            rc = None
+        finally:
+            self.probes.pop(proc.pid, None)
+        return rc, b"".join(chunks).decode(errors="replace")
+
     def identify(self, pid: int) -> str | None:
         """Ordnet eine Prozess-ID (aus SO_PEERCRED) dem gestarteten Skript zu."""
         roots = {run.proc.pid: name for name, run in self.runs.items() if run.running}
+        roots.update(self.probes)
         seen = 0
         while pid > 1 and seen < 64:
             if pid in roots:
