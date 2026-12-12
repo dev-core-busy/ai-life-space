@@ -77,7 +77,7 @@ Der Controller läuft auf dem Host-System (außerhalb der Sandbox) als eigener B
    * **TTS** (lokal mit Piper) folgt in einer späteren Version.
 6. **Internet-Proxy (Blocklists + KI-Bewertung):**
    * Keine statische Domain-Whitelist.
-   * **Stufe 1 (Threat Intelligence Blocklists):** Der Controller lädt und aktualisiert bekannte Open-Source-Schadseiten-Listen (z. B. HaGeZi Threat Intelligence, abuse.ch URLhaus) und blockiert Treffer sofort.
+   * **Stufe 1 (Threat Intelligence Blocklists):** Der Controller lädt und aktualisiert bekannte Open-Source-Schadseiten-Listen (HaGeZi Threat Intelligence Feeds, abuse.ch URLhaus über den Spiegel von malware-filter) und blockiert Treffer sofort.
    * **Stufe 2 (KI-Bewertung):** Unbekannte Domains werden vor der Weiterleitung vom LLM hinsichtlich Vertrauenswürdigkeit bewertet. Das Ergebnis wird pro Domain mit Ablaufzeit zwischengespeichert. Stufe 2 ist in der GUI abschaltbar.
    * **Abruf:** `sdk.web.fetch(url, mode="raw"|"text")` – im Modus `text` liefert der Controller den extrahierten Seitentext.
    * **Suche:** `sdk.web.search(query)` über eine im Controller konfigurierte Such-API.

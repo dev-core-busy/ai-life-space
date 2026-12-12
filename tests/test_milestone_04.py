@@ -1,0 +1,205 @@
+"""Meilenstein 0.4: Internet-Proxy (Blocklisten, KI-Bewertung, Abruf, Suche, Verlauf)."""
+
+import asyncio
+import json
+import textwrap
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from conftest import needs_bwrap
+from controller.internet import (Blocked, InternetConfig, InternetError, InternetProxy, html_to_text,
+                                 parse_blocklist, parse_duckduckgo)
+from lifespace.client import Client, LifespaceError
+
+HTML = ("<html><head><title>Testseite</title><style>p{}</style></head><body><h1>Überschrift</h1>"
+        "<p>Erster   Absatz</p><script>alert(1)</script><p>Zweiter&nbsp;Absatz</p></body></html>")
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body: bytes, ctype="text/html; charset=utf-8", extra=None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        p = self.path
+        if p == "/seite":
+            self._send(200, HTML.encode())
+        elif p == "/daten.json":
+            self._send(200, b'{"a": 1}', "application/json")
+        elif p == "/bild":
+            self._send(200, bytes(range(256)), "image/png")
+        elif p == "/gross":
+            self._send(200, b"x" * 5000, "text/plain")
+        elif p == "/weiter":
+            self._send(302, b"", extra={"Location": "/seite"})
+        elif p == "/zu-boese":
+            self._send(302, b"", extra={"Location": "http://boese.example/falle"})
+        elif p.startswith("/search"):
+            self._send(200, json.dumps({"results": [{"title": "Treffer 1", "url": "https://a.example/1",
+                                                     "content": "Auszug"}]}).encode(), "application/json")
+        else:
+            self._send(404, b"nicht da")
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        self._send(200, self.rfile.read(n), "application/json")
+
+
+@pytest.fixture(scope="module")
+def server():
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_port}"
+    srv.shutdown()
+
+
+def proxy(tmp_path, **cfg) -> InternetProxy:
+    opts = dict(blocklisten=[], ki_bewertung=False, max_bytes=1000)
+    opts.update(cfg)
+    return InternetProxy(InternetConfig(**opts), tmp_path)
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+# --------------------------------------------------------------------------- Hilfsfunktionen
+def test_parse_blocklist_formats():
+    text = textwrap.dedent("""
+        # Kommentar
+        boese.example
+        0.0.0.0 tracker.example   # Hosts-Format
+        127.0.0.1 localhost
+        ||werbung.example^
+        ! Adblock-Kommentar
+        kein_domain
+    """)
+    assert parse_blocklist(text) == {"boese.example", "tracker.example", "werbung.example"}
+
+
+def test_html_to_text():
+    title, text = html_to_text(HTML)
+    assert title == "Testseite" and "alert" not in text and "p{}" not in text
+    assert text.splitlines()[0] == "Überschrift" and "Erster Absatz" in text and "Zweiter Absatz" in text
+
+
+def test_parse_duckduckgo():
+    html = ('<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.debian.org%2F&amp;rut=x">'
+            '<b>Debian</b> – Das universelle Betriebssystem</a> ... '
+            '<a class="result__snippet" href="x">Debian ist ein <b>freies</b> Betriebssystem</a>')
+    assert parse_duckduckgo(html) == [{"titel": "Debian – Das universelle Betriebssystem",
+                                       "url": "https://www.debian.org/", "auszug": "Debian ist ein freies Betriebssystem"}]
+
+
+# --------------------------------------------------------------------------- Prüfung
+def test_check_order(tmp_path):
+    px = proxy(tmp_path, ki_bewertung=True)
+    px.blocked = {"boese.example"}
+    calls = []
+
+    async def judge(domain):
+        calls.append(domain)
+        return ("blockiert", "zwielichtig") if "dubios" in domain else ("erlaubt", "seriös")
+    px.judge = judge
+
+    async def go():
+        assert (await px.check("sub.boese.example"))["quelle"] == "blockliste"   # Elterndomain gelistet
+        r = await px.check("docs.python.org")
+        assert (r["urteil"], r["quelle"]) == ("erlaubt", "ki")
+        assert (await px.check("docs.python.org"))["quelle"] == "ki-cache"
+        assert (await px.check("dubios-gewinn.example"))["urteil"] == "blockiert"
+        px.verdict_set("boese.example", "erlaubt", "manuell", "Ausnahme")       # manuell schlägt Blockliste
+        assert (await px.check("boese.example"))["urteil"] == "erlaubt"
+        px.verdict_set("firma.example", "blockiert", "manuell", "nein")         # gilt auch für Subdomains
+        assert (await px.check("www.firma.example"))["quelle"] == "manuell"
+        # gleichzeitige Anfragen: nur eine Bewertung
+        await asyncio.gather(*[px.check("neu.example") for _ in range(5)])
+    run(go())
+    assert calls.count("docs.python.org") == 1 and calls.count("neu.example") == 1
+
+
+def test_judge_failure_policy(tmp_path):
+    async def kaputt(domain):
+        raise InternetError("LLM weg")
+    for policy, expected in (("blockieren", "blockiert"), ("erlauben", "erlaubt")):
+        px = proxy(tmp_path / policy, ki_bewertung=True, bei_bewertungsfehler=policy)
+        px.judge = kaputt
+        r = run(px.check("x.example"))
+        assert (r["urteil"], r["quelle"]) == (expected, "ki-fehler")
+        assert px.verdict_get("x.example") is None          # Fehler werden nicht zwischengespeichert
+
+
+# --------------------------------------------------------------------------- Abruf
+def test_fetch_modes_redirects_limits(tmp_path, server):
+    px = proxy(tmp_path)
+    px.blocked = {"boese.example"}
+
+    async def go():
+        r = await px.fetch("s1", server + "/seite")
+        assert r["status"] == 200 and r["titel"] == "Testseite" and "Erster Absatz" in r["text"]
+        assert "<p>" in (await px.fetch("s1", server + "/seite", mode="raw"))["text"]
+        assert (await px.fetch("s1", server + "/weiter"))["final_url"].endswith("/seite")
+        assert (await px.fetch("s1", server + "/bild"))["data_base64"]
+        assert json.loads((await px.fetch("s1", server + "/x", method="POST", json_body={"b": 2}))["text"]) == {"b": 2}
+        with pytest.raises(Blocked):                               # Weiterleitung wird erneut geprüft
+            await px.fetch("s1", server + "/zu-boese")
+        with pytest.raises(InternetError, match="größer"):
+            await px.fetch("s1", server + "/gross")
+        with pytest.raises(InternetError, match="http"):
+            await px.fetch("s1", "file:///etc/passwd")
+        await px.aclose()
+    run(go())
+    hist = px.history()
+    assert {h["status"] for h in hist} >= {"ERLAUBT", "BLOCKIERT", "FEHLER"}
+    assert px.history(status="BLOCKIERT")[0]["domain"] == "boese.example"
+
+
+def test_search_searxng(tmp_path, server):
+    px = proxy(tmp_path, suche_anbieter="searxng", suche_url=server)
+    r = run(px.search("s1", "test"))
+    assert r == [{"titel": "Treffer 1", "url": "https://a.example/1", "auszug": "Auszug"}]
+
+
+# --------------------------------------------------------------------------- aus der Sandbox
+@needs_bwrap
+def test_web_from_sandbox(make_config, controller_factory, server):
+    cfg = make_config()
+    d = cfg.life_space_dir / "surfer"
+    d.mkdir()
+    (d / "main.py").write_text(textwrap.dedent(f"""
+        import json, lifespace
+        erg = {{"titel": lifespace.web.fetch("{server}/seite")["titel"]}}
+        try:
+            lifespace.web.fetch("http://boese.example/")
+        except lifespace.web.BlockedError as exc:
+            erg["blockiert"] = exc.data["quelle"]
+        open("ergebnis.json", "w").write(json.dumps(erg))
+    """))
+    rc = controller_factory(cfg)
+    rc.controller.internet.blocked = {"boese.example"}
+    admin = Client(str(cfg.admin_socket))
+    try:
+        admin.call("script.start", {"name": "surfer"})
+        end = time.time() + 30
+        while not (d / "ergebnis.json").exists() and time.time() < end:
+            time.sleep(0.1)
+        assert json.loads((d / "ergebnis.json").read_text()) == {"titel": "Testseite", "blockiert": "blockliste"}
+        hist = admin.call("internet.verlauf", {"skript": "surfer"})
+        assert [h["status"] for h in hist][::-1] == ["ERLAUBT", "BLOCKIERT"]
+        admin.call("internet.urteil_setzen", {"domain": "boese.example", "urteil": "erlaubt"})
+        assert admin.call("internet.pruefen", {"url": "http://boese.example/"})["urteil"] == "erlaubt"
+        with pytest.raises(LifespaceError):
+            admin.call("internet.urteil_setzen", {"domain": "x.example", "urteil": "vielleicht"})
+    finally:
+        admin.close()

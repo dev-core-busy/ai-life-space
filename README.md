@@ -7,15 +7,19 @@ Der Controller ist eine Weboberfläche; das ganze System läuft in einem Docker-
 
 Spezifikation: [`projekt-anweisung.md`](projekt-anweisung.md) · Version: [`VERSION`](VERSION)
 
-## Stand 0.3
+## Stand 0.4
 
-- **Weboberfläche** (http://127.0.0.1:8080/): Skripte starten/beenden mit Live-Status und
+- **Weboberfläche** (http://127.0.0.1:8080/, Bereiche als Klapp-Container, Hell/Dunkel): Skripte starten/beenden mit Live-Status und
   Ausgabe, Selbstoptimierung (Historie, Messwerte, Rücknahme), Ereignisse und Gedächtnis,
   Versionierung (Commit, Historie, Diff, Rollback), Konfiguration von LLM und Netzlaufwerk,
   Pakete, Audit-Log.
 - **Selbstoptimierung:** `lifespace.self.propose_change(...)` – der Controller sichert den alten
   Stand, prüft alt gegen neu in einer Test-Sandbox (Manifest `test`, Messwert) und übernimmt nur
   bessere Versionen; nach mehreren Abstürzen nimmt er die Änderung automatisch zurück.
+- **Internet-Proxy:** `lifespace.web.fetch(url)` (Text oder Rohinhalt) und `lifespace.web.search(...)`.
+  Jede Domain – auch bei Weiterleitungen – wird geprüft: manuelle Festlegung, Blocklisten (HaGeZi TIF,
+  URLhaus), KI-Bewertung durch das LLM (je Domain zwischengespeichert). Verlauf und Urteile in der
+  Oberfläche. Suche: DuckDuckGo (ohne Key, lehnt automatisierte Anfragen aber oft ab), SearXNG oder Brave.
 - **Gedächtnis** (`lifespace.memory`), **Ereignisse** (`lifespace.events`, Auslöser im Manifest),
   **Zeitpläne** (Cron im Manifest) und **neue Skripte** (`lifespace.process.spawn`).
 - **Sandbox** mit bubblewrap: eigener Netzwerk-, PID-, User- und IPC-Namespace, kein
@@ -114,6 +118,8 @@ erg = lifespace.self.propose_change({"main.py": neuer_code}, beschreibung="schne
 if erg["status"].startswith("angenommen"):
     lifespace.self.restart()                            # neue Version sofort aktivieren
 lifespace.process.spawn("helfer", {"main.py": "print('hallo')"}, manifest={"ziel": "…"})
+seite = lifespace.web.fetch("https://www.debian.org/")  # {"titel", "text", "status", …}
+treffer = lifespace.web.search("bubblewrap")            # [{"titel", "url", "auszug"}]
 ```
 
 Arbeitsverzeichnis in der Sandbox ist `/life-space/<name>`; das ganze `life-space/` ist schreibbar.

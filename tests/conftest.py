@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "sdk"))
 
 from controller.config import Config, LLMConfig, LLMLimits  # noqa: E402
+from controller.internet import InternetConfig  # noqa: E402
 
 
 def _bwrap_works() -> bool:
@@ -51,6 +52,8 @@ def make_config(shared_data_dir):
             examples_dir=base / "keine-beispiele",
             allow_unidentified=allow,
             llm=LLMConfig(provider="fake", limits=limits, **llm_overrides),
+            # Tests laden keine Blocklisten aus dem Netz und fragen kein LLM nach Domains
+            internet=InternetConfig(blocklisten=[], ki_bewertung=False),
         )
         cfg.life_space_dir.mkdir(parents=True)
         return cfg

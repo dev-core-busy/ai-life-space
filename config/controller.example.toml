@@ -56,6 +56,24 @@ tokens_per_day = 0
 # max_tokens = 16000
 # timeout = 180
 
+[internet]
+# Internet-Proxy: der einzige Weg der Skripte ins Internet (lifespace.web.fetch/search).
+aktiv = true
+ki_bewertung = true                 # Stufe 2: LLM bewertet unbekannte Domains (je Domain zwischengespeichert)
+bei_bewertungsfehler = "blockieren" # blockieren | erlauben
+bewertung_gueltig_tage = 30
+blocklisten = [
+  "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif-onlydomains.txt",
+  "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-hosts.txt",
+]
+aktualisierung_stunden = 24
+max_bytes = 10485760
+timeout = 30
+# duckduckgo braucht keinen Key, lehnt automatisierte Anfragen aber oft ab – verlässlich sind
+# searxng (eigene Instanz) oder brave (Key: secrets.toml [internet] suche_key).
+suche_anbieter = "duckduckgo"       # duckduckgo | searxng | brave
+suche_url = ""                      # nur searxng
+
 [netzlaufwerk]
 # life-space/ optional auf ein Netzlaufwerk legen. Eingehängt wird vom Controller über das
 # Hilfsskript /usr/local/sbin/ai-life-space-mount (im Docker-Image enthalten).

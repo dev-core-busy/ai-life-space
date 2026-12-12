@@ -4,27 +4,45 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ai-life-space Controller</title>
+<script>
+  // Farbschema vor dem ersten Zeichnen setzen (kein Aufblitzen): "light" | "dark" | System
+  (function () { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; })();
+</script>
 <style>
   :root {
     --bg: #f6f7f9; --panel: #fff; --text: #1d232b; --muted: #667085; --line: #e3e6eb;
     --accent: #2f6fdb; --ok: #1f8a4c; --warn: #b7791f; --err: #c0392b; --mono: ui-monospace, "SFMono-Regular", Menlo, monospace;
   }
+  :root[data-theme="dark"] { --bg: #14171c; --panel: #1c2027; --text: #e6e9ee; --muted: #9aa3af; --line: #2c323b; --accent: #5b93f0; color-scheme: dark; }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #14171c; --panel: #1c2027; --text: #e6e9ee; --muted: #9aa3af; --line: #2c323b; --accent: #5b93f0; }
+    :root:not([data-theme="light"]) { --bg: #14171c; --panel: #1c2027; --text: #e6e9ee; --muted: #9aa3af; --line: #2c323b; --accent: #5b93f0; color-scheme: dark; }
   }
+  #theme { margin-left: 12px; background: none; border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px;
+           color: var(--muted); cursor: pointer; font: inherit; font-size: 12px; }
   * { box-sizing: border-box; }
   body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
   header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; }
   header h1 { font-size: 16px; margin: 0; font-weight: 600; }
   header .version { color: var(--muted); font-size: 12px; }
-  nav { display: flex; gap: 4px; margin-left: 12px; }
-  nav button { background: none; border: 0; padding: 6px 12px; border-radius: 6px; color: var(--muted); cursor: pointer; font: inherit; }
-  nav button.active { background: var(--bg); color: var(--text); font-weight: 600; }
+  header h1, header .version, #live, #theme { white-space: nowrap; flex-shrink: 0; }
+  nav { display: flex; gap: 2px; margin-left: 8px; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+  nav button { background: none; border: 0; padding: 6px 9px; border-radius: 6px; color: var(--muted); cursor: pointer;
+               font: inherit; white-space: nowrap; }
+  nav button.active { color: var(--text); font-weight: 600; }
   #live { margin-left: auto; font-size: 12px; color: var(--muted); }
   #live::before { content: "●"; margin-right: 6px; color: var(--err); }
   #live.on::before { color: var(--ok); }
   main { padding: 20px; max-width: 1200px; margin: 0 auto; }
   section { display: none; } section.active { display: block; }
+  /* Klapp-Container: jedes Panel mit Überschrift */
+  .panel-head h2 { cursor: pointer; user-select: none; }
+  .panel-head h2:hover { color: var(--accent); }
+  .fold-icon { display: inline-block; width: 12px; margin-right: 8px; font-size: 12px; text-align: center;
+               color: var(--muted); transition: transform .15s; transform: rotate(90deg); }
+  .panel.collapsed .fold-icon { transform: none; }
+  .panel.collapsed > :not(.panel-head) { display: none !important; }
+  .panel.collapsed .panel-head { margin-bottom: 0; }
+  .panel.collapsed .row.panel-head > :not(h2) { display: none; }
   .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 16px; }
   .card, .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
   .card .label { color: var(--muted); font-size: 12px; }
@@ -60,19 +78,22 @@
 <header>
   <h1>ai-life-space</h1><span class="version" id="version"></span>
   <nav>
-    <button data-tab="skripte" class="active">Skripte</button>
+    <button data-tab="skripte">Skripte</button>
     <button data-tab="optimierung">Selbstoptimierung</button>
     <button data-tab="ereignisse">Ereignisse</button>
+    <button data-tab="internet">Internet</button>
     <button data-tab="git">Versionierung</button>
     <button data-tab="config">Konfiguration</button>
     <button data-tab="pakete">Pakete</button>
     <button data-tab="audit">Audit-Log</button>
+    <button id="fold-all" title="Alle Container dieser Seite auf- bzw. zuklappen">⇕</button>
   </nav>
   <span id="live">getrennt</span>
+  <button id="theme" title="Farbschema wechseln"></button>
 </header>
 <main>
   <!-- Skripte -->
-  <section id="skripte" class="active">
+  <section id="skripte">
     <div id="sperre" class="alert" hidden></div>
     <div class="cards">
       <div class="card"><div class="label">LLM</div><div class="value" id="c-llm">–</div></div>
@@ -121,6 +142,56 @@
     <div class="panel">
       <h2>Gedächtnis der Skripte</h2>
       <table><thead><tr><th>Bereich</th><th>Einträge</th><th>Zuletzt geändert</th></tr></thead><tbody id="mem-body"></tbody></table>
+    </div>
+  </section>
+
+  <!-- Internet -->
+  <section id="internet">
+    <div class="cards">
+      <div class="card"><div class="label">Internetzugang</div><div class="value" id="in-aktiv">–</div></div>
+      <div class="card"><div class="label">Blocklisten</div><div class="value" id="in-listen">–</div></div>
+      <div class="card"><div class="label">KI-Bewertung</div><div class="value" id="in-ki">–</div></div>
+      <div class="card"><div class="label">Suche</div><div class="value" id="in-suche">–</div></div>
+    </div>
+    <div class="panel">
+      <h2>URL prüfen</h2>
+      <div class="row"><input id="in-url" placeholder="https://…" style="flex:1">
+        <button class="btn" id="in-check">Prüfen</button>
+        <button class="btn" id="in-update">Blocklisten jetzt aktualisieren</button></div>
+      <div class="muted" id="in-check-res" style="margin-top:8px"></div>
+    </div>
+    <div class="panel">
+      <div class="row"><h2 style="margin:0">Verlauf</h2>
+        <input id="in-filter" placeholder="Suche in URL/Begründung" style="width:240px;margin-left:auto">
+        <select id="in-status" style="width:auto"><option value="">alle</option><option>ERLAUBT</option><option>BLOCKIERT</option><option>FEHLER</option></select>
+        <button class="btn" id="in-reload">Aktualisieren</button></div>
+      <table style="margin-top:10px"><thead><tr><th>Zeit</th><th>Skript</th><th>URL</th><th>Status</th><th>Quelle</th><th>Begründung</th><th>HTTP</th></tr></thead>
+        <tbody id="in-hist"></tbody></table>
+    </div>
+    <div class="panel">
+      <h2>Domain-Urteile <span class="muted" style="font-weight:400">– KI-Bewertungen und manuelle Festlegungen</span></h2>
+      <div class="row"><input id="in-dom" placeholder="domain.example" style="flex:1">
+        <button class="btn" onclick="setVerdict($('#in-dom').value, 'erlaubt')">Immer erlauben</button>
+        <button class="btn danger" onclick="setVerdict($('#in-dom').value, 'blockiert')">Immer blockieren</button></div>
+      <table style="margin-top:10px"><thead><tr><th>Domain</th><th>Urteil</th><th>Quelle</th><th>Begründung</th><th>Zeit</th><th></th></tr></thead>
+        <tbody id="in-verdicts"></tbody></table>
+    </div>
+    <div class="panel">
+      <h2>Einstellungen</h2>
+      <form class="grid" id="in-form" autocomplete="off">
+        <label>Internetzugang aktiv</label><input name="aktiv" type="checkbox">
+        <label>KI-Bewertung (Stufe 2)</label><input name="ki_bewertung" type="checkbox">
+        <label>Wenn Bewertung scheitert</label><select name="bei_bewertungsfehler"><option value="blockieren">blockieren</option><option value="erlauben">erlauben</option></select>
+        <label>Bewertung gültig (Tage)</label><input name="bewertung_gueltig_tage" type="number" min="1">
+        <label>Blocklisten (je Zeile eine URL)</label><textarea name="blocklisten" rows="3"></textarea>
+        <label>Aktualisierung (Stunden)</label><input name="aktualisierung_stunden" type="number" min="1">
+        <label>Max. Antwortgröße (Bytes)</label><input name="max_bytes" type="number" min="1024">
+        <label>Timeout (s)</label><input name="timeout" type="number" min="1">
+        <label>Suchanbieter</label><select name="suche_anbieter"><option value="duckduckgo">DuckDuckGo (ohne Key)</option><option value="searxng">SearXNG</option><option value="brave">Brave Search</option></select>
+        <label>SearXNG-URL</label><input name="suche_url" placeholder="https://searx.example">
+        <label>Brave-API-Key</label><input name="suche_key" type="password" placeholder="leer = unverändert">
+      </form>
+      <div class="row" style="margin-top:12px"><button class="btn primary" id="in-save">Speichern</button><span class="muted" id="in-key"></span></div>
     </div>
   </section>
 
@@ -196,7 +267,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const fmtTime = ts => ts ? new Date(ts * 1000).toLocaleString("de-DE") : "–";
-let state = null, logName = null, currentTab = "skripte";
+let state = null, logName = null;
 
 async function rpc(method, params = {}) {
   const r = await fetch("/api/rpc", {method: "POST", headers: {"Content-Type": "application/json"},
@@ -214,15 +285,49 @@ async function act(fn, ok) {
   catch (e) { toast(e.message, true); }
 }
 
-// Tabs
-document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
-  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("active", x === b));
-  document.querySelectorAll("main section").forEach(s => s.classList.toggle("active", s.id === b.dataset.tab));
-  currentTab = b.dataset.tab;
-  history.replaceState(null, "", "#" + currentTab);
-  ({git: loadGit, config: loadConfig, pakete: loadPkgs, audit: loadAudit, optimierung: loadOpt,
-    ereignisse: loadEvents}[currentTab] || (() => {}))();
-});
+// Seiten (Menü) – Daten lädt eine Seite beim Öffnen
+const LOADERS = {git: () => loadGit(), config: () => loadConfig(), pakete: () => loadPkgs(), audit: () => loadAudit(),
+                 optimierung: () => loadOpt(), ereignisse: () => loadEvents(), internet: () => loadInternet()};
+let currentTab = "skripte";
+function showPage(id) {
+  if (!document.getElementById(id)) id = "skripte";
+  currentTab = id;
+  document.querySelectorAll("main > section").forEach(x => x.classList.toggle("active", x.id === id));
+  document.querySelectorAll("nav button[data-tab]").forEach(b => b.classList.toggle("active", b.dataset.tab === id));
+  history.replaceState(null, "", "#" + id);
+  if (LOADERS[id]) LOADERS[id]();
+}
+document.querySelectorAll("nav button[data-tab]").forEach(b => b.onclick = () => showPage(b.dataset.tab));
+
+// Klapp-Container: jedes Panel mit Überschrift; Zustand je Panel im Browser gespeichert
+const foldState = JSON.parse(localStorage.getItem("panelFolds") || "{}");   // Schlüssel -> zugeklappt?
+function panelKey(panel) {
+  if (panel.id) return panel.id;
+  const sec = panel.closest("section");
+  return `${sec ? sec.id : "x"}:${[...(sec || document).querySelectorAll(".panel")].indexOf(panel)}`;
+}
+function setCollapsed(panel, c) {
+  panel.classList.toggle("collapsed", c);
+  foldState[panelKey(panel)] = c;
+  localStorage.setItem("panelFolds", JSON.stringify(foldState));
+}
+function makeFoldable(panel, defaultCollapsed = false) {
+  const head = [...panel.children].find(el => el.tagName === "H2" || (el.classList.contains("row") && el.querySelector("h2")));
+  if (!head) return;
+  const h2 = head.tagName === "H2" ? head : head.querySelector("h2");
+  if (h2.querySelector(".fold-icon")) return;
+  head.classList.add("panel-head");
+  h2.insertAdjacentHTML("afterbegin", '<span class="fold-icon">▸</span>');
+  h2.onclick = () => setCollapsed(panel, !panel.classList.contains("collapsed"));
+  const k = panelKey(panel);
+  panel.classList.toggle("collapsed", k in foldState ? foldState[k] : defaultCollapsed);
+}
+function initFolds(root = document) { root.querySelectorAll(".panel").forEach(p => makeFoldable(p)); }
+$("#fold-all").onclick = () => {
+  const panels = [...document.querySelectorAll(`#${currentTab} .panel`)].filter(p => p.querySelector(".panel-head"));
+  const anyOpen = panels.some(p => !p.classList.contains("collapsed"));
+  panels.forEach(p => setCollapsed(p, anyOpen));
+};
 
 // Live-Status
 function connectLive() {
@@ -386,6 +491,7 @@ function llmPanel(sec, data) {
       `<label class="muted" style="display:flex;gap:4px;align-items:center">${l}<input type="number" min="0" data-limit="${k}" style="width:110px"></label>`).join("");
     document.querySelectorAll(`#llm-panel-${sec} [data-limit]`).forEach(i => i.value = d.limits?.[i.dataset.limit] ?? 0);
   }
+  makeFoldable(panel, fb && !data);
   $("[data-info=key]", panel).textContent = data ? (data.api_key_gesetzt ? "API-Key ist gesetzt" : "kein API-Key gesetzt") : "noch nicht eingerichtet";
   $("[data-act=save]", panel).onclick = async () => {
     const v = readForm(f);
@@ -475,6 +581,61 @@ $("#ev-send").onclick = async () => {
 };
 $("#ev-reload").onclick = loadEvents;
 
+// Internet
+const IN_STATUS = {ERLAUBT: "ok", BLOCKIERT: "err", FEHLER: "warn"};
+async function loadInternet() {
+  const st = await act(() => rpc("internet.status"));
+  if (st) {
+    $("#in-aktiv").innerHTML = st.aktiv ? '<span class="badge ok">aktiv</span>' : '<span class="badge err">aus</span>';
+    const stands = Object.values(st.blocklisten).map(l => l.stand).filter(Boolean);
+    $("#in-listen").textContent = `${st.blocklisten_eintraege.toLocaleString("de-DE")} Domains`
+      + (stands.length ? ` · Stand ${fmtTime(Math.min(...stands))}` : " · noch nicht geladen");
+    $("#in-ki").textContent = st.ki_bewertung ? `an (bei Fehler: ${st.bei_bewertungsfehler})` : "aus";
+    $("#in-suche").textContent = st.suche_anbieter;
+  }
+  const hist = await act(() => rpc("internet.verlauf", {limit: 300, status: $("#in-status").value, suche: $("#in-filter").value}));
+  if (hist) $("#in-hist").innerHTML = hist.map(h => `<tr><td>${fmtTime(h.ts)}</td><td>${esc(h.script || "")}</td>
+      <td class="mono" style="max-width:380px;overflow-wrap:anywhere">${esc(h.url)}</td>
+      <td><span class="badge ${IN_STATUS[h.status] || ""}">${esc(h.status)}</span></td><td>${esc(h.quelle || "")}</td>
+      <td>${esc(h.begruendung || "")}</td><td class="mono">${h.http_status ?? ""}</td></tr>`).join("")
+    || '<tr><td colspan="7" class="muted">Noch keine Abrufe</td></tr>';
+  const vs = await act(() => rpc("internet.urteile"));
+  if (vs) $("#in-verdicts").innerHTML = vs.map(v => `<tr><td class="mono">${esc(v.domain)}</td>
+      <td><span class="badge ${v.urteil === "erlaubt" ? "ok" : "err"}">${esc(v.urteil)}</span></td><td>${esc(v.quelle)}</td>
+      <td>${esc(v.begruendung || "")}</td><td>${fmtTime(v.ts)}</td>
+      <td><div class="row"><button class="btn" onclick="setVerdict('${esc(v.domain)}', '${v.urteil === "erlaubt" ? "blockiert" : "erlaubt"}')">${v.urteil === "erlaubt" ? "Blockieren" : "Erlauben"}</button>
+        <button class="btn" onclick="setVerdict('${esc(v.domain)}', '')">Entfernen</button></div></td></tr>`).join("")
+    || '<tr><td colspan="6" class="muted">Noch keine Urteile</td></tr>';
+  const c = await act(() => rpc("config.get"));
+  if (c) {
+    const f = $("#in-form");
+    fillForm(f, {...c.internet, blocklisten: (c.internet.blocklisten || []).join("\n")});
+    $("#in-key").textContent = c.internet.suche_key_gesetzt ? "Brave-Key ist gesetzt" : "";
+  }
+}
+async function setVerdict(domain, urteil) {
+  domain = (domain || "").trim();
+  if (!domain) return toast("Domain fehlt", true);
+  if (await act(() => rpc("internet.urteil_setzen", {domain, urteil}),
+                urteil ? `${domain}: ${urteil}` : `${domain}: Urteil entfernt`)) loadInternet();
+}
+$("#in-check").onclick = async () => {
+  const r = await act(() => rpc("internet.pruefen", {url: $("#in-url").value.trim()}));
+  if (r) $("#in-check-res").innerHTML = `<span class="badge ${r.urteil === "erlaubt" ? "ok" : "err"}">${esc(r.urteil)}</span> ${esc(r.quelle)} – ${esc(r.begruendung)}`;
+};
+$("#in-update").onclick = async () => {
+  $("#in-update").disabled = true;
+  await act(() => rpc("internet.listen_aktualisieren"), r => `${r.eintraege.toLocaleString("de-DE")} Domains geladen`
+    + (Object.keys(r.fehler).length ? `\nFehler: ${Object.values(r.fehler).join("; ")}` : ""));
+  $("#in-update").disabled = false; loadInternet();
+};
+$("#in-save").onclick = async () => {
+  const v = readForm($("#in-form"));
+  if (await act(() => rpc("config.set", {internet: v}), "Internet-Einstellungen gespeichert")) loadInternet();
+};
+$("#in-reload").onclick = loadInternet; $("#in-status").onchange = loadInternet;
+$("#in-filter").onkeydown = e => { if (e.key === "Enter") loadInternet(); };
+
 // Pakete
 async function loadPkgs() {
   const p = await act(() => rpc("packages.list"));
@@ -499,8 +660,24 @@ async function loadAudit() {
 $("#audit-table").onchange = loadAudit; $("#audit-reload").onclick = loadAudit;
 
 rpc("controller.status").then(s => { state = s; renderStatus(); }).catch(() => {});
+// Hell / Dunkel / System
+const THEMES = [["", "◐ System"], ["light", "☀ Hell"], ["dark", "☾ Dunkel"]];
+function showTheme() {
+  const t = document.documentElement.dataset.theme || "";
+  $("#theme").textContent = THEMES.find(x => x[0] === t)[1];
+}
+$("#theme").onclick = () => {
+  const cur = document.documentElement.dataset.theme || "";
+  const next = THEMES[(THEMES.findIndex(x => x[0] === cur) + 1) % THEMES.length][0];
+  if (next) { document.documentElement.dataset.theme = next; localStorage.setItem("theme", next); }
+  else { delete document.documentElement.dataset.theme; localStorage.removeItem("theme"); }
+  showTheme();
+};
+showTheme();
+
 connectLive();
-{ const tab = document.querySelector(`nav button[data-tab="${location.hash.slice(1)}"]`); if (tab) tab.click(); }
+initFolds();
+showPage(location.hash.slice(1) || "skripte");
 </script>
 </body>
 </html>

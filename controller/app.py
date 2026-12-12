@@ -17,6 +17,7 @@ from .config import Config
 from .cron import parse as parse_cron
 from .events import EventBus, EventError, matches as topic_matches
 from .gitstore import GitError, LifeSpaceGit
+from .internet import Blocked, InternetError, InternetProxy
 from .ipc import CallContext, RpcError, RpcServer
 from .llm import LLMError, LLMService, RateLimitExceeded
 from .mount import MountError, NetworkMount
@@ -43,6 +44,7 @@ class Controller:
         self.sandbox = SandboxManager(cfg, start_guard=self.mount.start_block_reason)
         self.git = LifeSpaceGit(cfg.git_dir, cfg.life_space_dir)
         self.store = Store(cfg.data_dir / "lifespace.sqlite")
+        self.internet = InternetProxy(cfg.internet, cfg.data_dir, self.llm)
         self.events = EventBus(on_publish=self._on_event)
         self.optimizer = Optimizer(self.sandbox, self.store, cfg.data_dir,
                                    publish=lambda t, d: self.events.publish(t, d, von="controller"))
@@ -81,6 +83,9 @@ class Controller:
         if self.mount.enabled:
             self._tasks.append(asyncio.create_task(self._watch_mount(), name="mount-watch"))
         self._tasks.append(asyncio.create_task(self._scheduler(), name="zeitplan"))
+        self.internet.load_lists()
+        if self.cfg.internet.aktiv and self.cfg.internet.blocklisten:
+            self._tasks.append(asyncio.create_task(self.internet.update_loop(), name="blocklisten"))
         if self.web_enabled:
             await self._start_web()
         started = await self.sandbox.autostart()
@@ -98,6 +103,8 @@ class Controller:
         await self.llm.close()
         self.audit.close()
         self.store.close()
+        await self.internet.aclose()
+        self.internet.close()
 
     async def run_forever(self):
         await self.start()
@@ -212,7 +219,29 @@ class Controller:
             "process.list": self._proc_list,
             "self.propose_change": self._self_propose,
             "self.restart": self._self_restart,
+            "web.fetch": self._web_fetch,
+            "web.search": self._web_search,
         }
+
+    # Internet
+    async def _web_fetch(self, ctx, params):
+        try:
+            return await self.internet.fetch(
+                ctx.script, str(params.get("url") or ""), mode=params.get("mode", "text"),
+                method=params.get("method", "GET"), headers=params.get("headers"),
+                data=params.get("data"), json_body=params.get("json"))
+        except Blocked as exc:
+            raise RpcError(protocol.CONTROLLER_ERROR, str(exc),
+                           {"blockiert": True, "domain": exc.domain, "quelle": exc.quelle}) from exc
+        except InternetError as exc:
+            raise _err(exc) from exc
+
+    async def _web_search(self, ctx, params):
+        try:
+            return await self.internet.search(ctx.script, str(params.get("query") or ""),
+                                              int(params.get("anzahl") or 10))
+        except InternetError as exc:
+            raise _err(exc) from exc
 
     # Gedächtnis
     @staticmethod
@@ -401,6 +430,14 @@ class Controller:
             "events.publish": self._a_events_publish,
             "memory.overview": self._a_mem_overview,
             "zeitplan.ausfuehren": self._a_run_schedule,
+            "internet.status": self._a_inet_status,
+            "internet.verlauf": self._a_inet_history,
+            "internet.urteile": self._a_inet_verdicts,
+            "internet.urteil_setzen": self._a_inet_set_verdict,
+            "internet.pruefen": self._a_inet_check,
+            "internet.listen_aktualisieren": self._a_inet_update,
+            "web.fetch": self._web_fetch,
+            "web.search": self._web_search,
         }
 
     async def call_admin(self, method: str, params: dict | None = None):
@@ -573,13 +610,46 @@ class Controller:
         when = datetime.fromisoformat(params["zeit"]) if params.get("zeit") else datetime.now()
         return {"gestartet": await self.run_schedule(when.replace(second=0, microsecond=0))}
 
+    # Internet
+    async def _a_inet_status(self, ctx, params):
+        return self.internet.status()
+
+    async def _a_inet_history(self, ctx, params):
+        return self.internet.history(int(params.get("limit", 200)), params.get("status") or None,
+                                     params.get("skript") or None, params.get("suche") or None)
+
+    async def _a_inet_verdicts(self, ctx, params):
+        return self.internet.verdicts(int(params.get("limit", 500)))
+
+    async def _a_inet_set_verdict(self, ctx, params):
+        domain = str(params.get("domain") or "").strip().lower()
+        urteil = params.get("urteil")
+        if not domain:
+            raise RpcError(protocol.INVALID_PARAMS, "domain fehlt")
+        if urteil in (None, "", "entfernen"):
+            return {"entfernt": self.internet.verdict_delete(domain)}
+        if urteil not in ("erlaubt", "blockiert"):
+            raise RpcError(protocol.INVALID_PARAMS, "urteil muss erlaubt, blockiert oder leer sein")
+        self.internet.verdict_set(domain, urteil, "manuell", str(params.get("begruendung") or "Manuell festgelegt"))
+        return {"domain": domain, "urteil": urteil}
+
+    async def _a_inet_check(self, ctx, params):
+        from .internet import domain_of
+        try:
+            return await self.internet.check(domain_of(str(params.get("url") or "")))
+        except InternetError as exc:
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
+
+    async def _a_inet_update(self, ctx, params):
+        return await self.internet.update_lists(force=True)
+
     # Konfiguration
     async def _a_config_get(self, ctx, params):
         return settings.current(self.cfg)
 
     async def _a_config_set(self, ctx, params):
         try:
-            new_llm, new_fb, new_nl = settings.save(self.cfg, params)
+            new_llm, new_fb, new_nl, new_inet = settings.save(self.cfg, params)
         except (ValueError, TypeError) as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
         old_llm = self.llm
@@ -588,6 +658,9 @@ class Controller:
         self.llm = LLMService(new_llm, new_fb)
         self.llm.limiter._events = old_llm.limiter._events  # Verbrauch bleibt erhalten
         await old_llm.close()
+        self.internet.llm = self.llm
+        self.cfg.internet = new_inet
+        self.internet.cfg = new_inet
         self.cfg.netzlaufwerk = new_nl
         self.mount.cfg = new_nl
         if new_nl.aktiv and not any(t.get_name() == "mount-watch" for t in self._tasks):

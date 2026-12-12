@@ -23,6 +23,8 @@ LIMIT_FIELDS = ("requests_per_minute", "requests_per_hour", "requests_per_day",
                 "tokens_per_minute", "tokens_per_hour", "tokens_per_day")
 MOUNT_FIELDS = ("aktiv", "typ", "quelle", "optionen")
 MOUNT_SECRETS = ("benutzer", "passwort", "domain")
+INTERNET_FIELDS = ("aktiv", "ki_bewertung", "bei_bewertungsfehler", "bewertung_gueltig_tage", "blocklisten",
+                   "aktualisierung_stunden", "max_bytes", "timeout", "suche_anbieter", "suche_url")
 
 
 def _toml_value(v) -> str:
@@ -95,8 +97,10 @@ def current(cfg) -> dict:
         "netzlaufwerk": {**{k: getattr(nl, k) for k in MOUNT_FIELDS},
                          "benutzer": nl.benutzer, "domain": nl.domain,
                          "passwort_gesetzt": bool(nl.passwort)},
+        "internet": {**{k: getattr(cfg.internet, k) for k in INTERNET_FIELDS},
+                     "suche_key_gesetzt": bool(cfg.internet.suche_key)},
         "auswahl": {"provider": list(PROVIDERS), "reasoning_effort": list(REASONING_EFFORT_VALUES),
-                    "netzlaufwerk_typ": list(TYPES)},
+                    "netzlaufwerk_typ": list(TYPES), "suche_anbieter": ["duckduckgo", "searxng", "brave"]},
         "datei": str(cfg.config_path),
     }
 
@@ -124,7 +128,7 @@ def _merge_llm(section: dict, sec: dict, update: dict, with_limits: bool) -> tup
     return section, sec
 
 
-def save(cfg, update: dict) -> tuple[LLMConfig, LLMConfig | None, MountConfig]:
+def save(cfg, update: dict) -> tuple[LLMConfig, LLMConfig | None, MountConfig, "InternetConfig"]:
     """Übernimmt Änderungen, schreibt beide Dateien und liefert die neuen Objekte.
 
     Wirft ValueError bei ungültigen Werten – dann wird nichts geschrieben.
@@ -154,13 +158,31 @@ def save(cfg, update: dict) -> tuple[LLMConfig, LLMConfig | None, MountConfig]:
     if str(u_nl.get("passwort") or "").strip():
         sec_nl["passwort"] = str(u_nl["passwort"])
 
+    inet_raw = dict(raw.get("internet", {}))
+    sec_inet = dict(secrets.get("internet", {}))
+    u_inet = update.get("internet") or {}
+    for k in INTERNET_FIELDS:
+        if k in u_inet:
+            v = u_inet[k]
+            if k == "blocklisten" and isinstance(v, str):
+                v = [x.strip() for x in v.splitlines() if x.strip()]
+            inet_raw[k] = v
+    if str(u_inet.get("suche_key") or "").strip():
+        sec_inet["suche_key"] = str(u_inet["suche_key"]).strip()
+
     # Erst prüfen (wirft ValueError), dann schreiben.
+    from .config import internet_from_raw
+    new_inet = internet_from_raw(inet_raw, sec_inet)
     new_llm = llm_from_raw(raw.get("llm", {}), secrets.get("llm", {}))
     new_fb = llm_from_raw(raw["llm_fallback"], secrets.get("llm_fallback", {})) if raw.get("llm_fallback") else None
     new_nl = MountConfig(**nl_raw, **{k: v for k, v in sec_nl.items() if k in MOUNT_SECRETS})
 
     raw["netzlaufwerk"] = nl_raw
     secrets["netzlaufwerk"] = sec_nl
+    if inet_raw:
+        raw["internet"] = inet_raw
+    if sec_inet:
+        secrets["internet"] = sec_inet
     _write(cfg.config_path, raw, "# Lokal, gitignored – NIE committen. Geschrieben vom Controller.", 0o600)
     _write(cfg.secrets_path, secrets, "# Lokal, gitignored – NIE committen.", 0o600)
-    return new_llm, new_fb, new_nl
+    return new_llm, new_fb, new_nl, new_inet
