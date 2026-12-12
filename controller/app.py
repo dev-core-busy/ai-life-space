@@ -14,6 +14,7 @@ from datetime import datetime
 from lifespace import protocol
 
 from . import __version__, settings
+from .approvals import ApprovalManager
 from .audit import Audit
 from .config import Config
 from .cron import parse as parse_cron
@@ -47,13 +48,15 @@ class Controller:
         self.sandbox = SandboxManager(cfg, start_guard=self.mount.start_block_reason)
         self.git = LifeSpaceGit(cfg.git_dir, cfg.life_space_dir)
         self.store = Store(cfg.data_dir / "lifespace.sqlite")
-        self.internet = InternetProxy(cfg.internet, cfg.data_dir, self.llm)
+        self.approvals = ApprovalManager(cfg.freigabe, publish=lambda t, d: self.events.publish(t, d, von="controller"))
+        self.internet = InternetProxy(cfg.internet, cfg.data_dir, self.llm, self.approvals)
         self.hardware = HardwareHub(cfg.hardware, cfg.data_dir,
                                     publish=lambda t, d: self.events.publish(t, d, von="controller"))
         self.usage: dict[str, dict[str, float]] = {}   # Skript -> Schnittstelle -> letzte Nutzung
         self.events = EventBus(on_publish=self._on_event)
         self.optimizer = Optimizer(self.sandbox, self.store, cfg.data_dir,
-                                   publish=lambda t, d: self.events.publish(t, d, von="controller"))
+                                   publish=lambda t, d: self.events.publish(t, d, von="controller"),
+                                   approvals=self.approvals)
         self.sandbox.on_start = self._on_script_start
         self.sandbox.on_exit = self._on_script_exit
         self.ipc = RpcServer(
@@ -104,6 +107,7 @@ class Controller:
             t.cancel()
         if self._web_server:
             self._web_server.should_exit = True
+        self.approvals.cancel_all()
         await self.sandbox.stop_all()
         await self.hardware.stop()
         await self.ipc.close()
@@ -514,6 +518,11 @@ class Controller:
             "script.manifest": self._a_manifest,
             "script.start": self._a_start,
             "script.stop": self._a_stop,
+            "script.pause": self._a_pause,
+            "script.resume": self._a_resume,
+            "freigabe.offen": self._a_fg_pending,
+            "freigabe.liste": self._a_fg_list,
+            "freigabe.entscheiden": self._a_fg_decide,
             "script.logs": self._a_logs,
             "llm.status": self._a_llm,
             "llm.test": self._a_llm_test,
@@ -635,6 +644,8 @@ class Controller:
             "netzlaufwerk": self.mount.status(),
             "skripte_gesperrt": self.mount.start_block_reason(),
             "hardware": self.hardware.status(),
+            "freigaben": self.approvals.pending(),
+            "freigabe_aktiv": self.cfg.freigabe.aktiv,
             "scripts": [{**s, "schnittstellen": self._in_use(s["name"])} for s in self.sandbox.status()],
         }
 
@@ -660,6 +671,33 @@ class Controller:
         except SandboxError as exc:
             raise _err(exc) from exc
         return {"name": run.name, "returncode": run.returncode}
+
+    async def _a_pause(self, ctx, params):
+        try:
+            run = self.sandbox.pause(params.get("name", ""))
+        except SandboxError as exc:
+            raise _err(exc) from exc
+        return {"name": run.name, "pausiert": True}
+
+    async def _a_resume(self, ctx, params):
+        try:
+            run = self.sandbox.resume(params.get("name", ""))
+        except SandboxError as exc:
+            raise _err(exc) from exc
+        return {"name": run.name, "pausiert": False}
+
+    async def _a_fg_pending(self, ctx, params):
+        return self.approvals.pending()
+
+    async def _a_fg_list(self, ctx, params):
+        return self.approvals.recent(int(params.get("limit", 100)))
+
+    async def _a_fg_decide(self, ctx, params):
+        try:
+            return await self.approvals.decide(int(params.get("id") or 0), bool(params.get("erlaubt")),
+                                               str(params.get("notiz") or ""))
+        except (KeyError, ValueError) as exc:
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
 
     async def _a_logs(self, ctx, params):
         try:
@@ -815,7 +853,7 @@ class Controller:
 
     async def _a_config_set(self, ctx, params):
         try:
-            new_llm, new_fb, new_nl, new_inet, new_hw = settings.save(self.cfg, params)
+            new_llm, new_fb, new_nl, new_inet, new_hw, new_fg = settings.save(self.cfg, params)
         except (ValueError, TypeError) as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
         old_llm = self.llm
@@ -827,6 +865,8 @@ class Controller:
         self.internet.llm = self.llm
         self.cfg.internet = new_inet
         self.internet.cfg = new_inet
+        self.cfg.freigabe = new_fg
+        self.approvals.cfg = new_fg
         self.cfg.hardware = new_hw
         await self.hardware.reconfigure(new_hw)
         self.cfg.netzlaufwerk = new_nl

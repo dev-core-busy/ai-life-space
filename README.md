@@ -7,7 +7,7 @@ Der Controller ist eine Weboberfläche; das ganze System läuft in einem Docker-
 
 Spezifikation: [`projekt-anweisung.md`](projekt-anweisung.md) · Version: [`VERSION`](VERSION)
 
-## Stand 0.5
+## Stand 0.6
 
 - **Weboberfläche** (http://127.0.0.1:8080/, Bereiche als Klapp-Container, Hell/Dunkel): Skripte starten/beenden mit Live-Status und
   Ausgabe, Selbstoptimierung (Historie, Messwerte, Rücknahme), Ereignisse und Gedächtnis,
@@ -20,6 +20,10 @@ Spezifikation: [`projekt-anweisung.md`](projekt-anweisung.md) · Version: [`VERS
   Jede Domain – auch bei Weiterleitungen – wird geprüft: manuelle Festlegung, Blocklisten (HaGeZi TIF,
   URLhaus), KI-Bewertung durch das LLM (je Domain zwischengespeichert). Verlauf und Urteile in der
   Oberfläche. Suche: DuckDuckGo (ohne Key, lehnt automatisierte Anfragen aber oft ab), SearXNG oder Brave.
+- **Freigaben (Human-in-the-Loop):** global schaltbar unter Konfiguration. Übernahme einer
+  Selbständerung (mit Diff und Messwerten) und erster Aufruf einer neuen Domain (mit KI-Vorschlag)
+  warten auf „Erlauben“/„Ablehnen“ in der Oberfläche; ohne Entscheidung gilt nach der Wartezeit
+  „abgelehnt“. Skripte lassen sich pausieren und fortsetzen.
 - **Hardware** (Seite „Hardware“): Kamera (`lifespace.kamera.foto/bilder`, Bewegung als Ereignis),
   Mikrofon (`lifespace.mikrofon.aufnehmen/transkribieren`, dauerhaftes Zuhören mit Ereignissen
   `mikrofon.sprache`/`.transkript`/`.weckwort`), Lautsprecher (`lifespace.lautsprecher.abspielen`,
@@ -141,7 +145,7 @@ Nachrichten- und Tool-Format: siehe `sdk/lifespace/llm.py`.
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest                                        # alle Tests, parallel (~10 s)
-.venv/bin/python -m pytest -p no:xdist tests/test_ipc.py -k stream  # ein einzelner Test
+.venv/bin/python -m pytest -n 0 tests/test_ipc.py -k stream  # ein einzelner Test
 # im Container (prüft auch bubblewrap unter Docker):
 docker run --rm --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
   --security-opt systempaths=unconfined ai-life-space:latest /app/.venv/bin/python -m pytest -q tests

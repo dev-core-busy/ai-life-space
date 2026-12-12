@@ -29,6 +29,7 @@
   nav button { background: none; border: 0; padding: 6px 9px; border-radius: 6px; color: var(--muted); cursor: pointer;
                font: inherit; white-space: nowrap; }
   nav button.active { color: var(--text); font-weight: 600; }
+  #fg-badge + #live { margin-left: 12px; }
   #live { margin-left: auto; font-size: 12px; color: var(--muted); }
   #live::before { content: "●"; margin-right: 6px; color: var(--err); }
   #live.on::before { color: var(--ok); }
@@ -87,6 +88,7 @@
     <button data-tab="audit">Audit-Log</button>
     <button id="fold-all" title="Alle Container dieser Seite auf- bzw. zuklappen">⇕</button>
   </nav>
+  <button id="fg-badge" class="badge warn" style="display:none;margin-left:auto;border:0;cursor:pointer;font:inherit;font-size:12px"></button>
   <span id="live">getrennt</span>
   <button id="theme" title="Farbschema wechseln"></button>
 </header>
@@ -94,6 +96,10 @@
   <!-- Skripte -->
   <section id="skripte">
     <div id="sperre" class="alert" hidden></div>
+    <div class="panel" id="p-freigaben" hidden>
+      <h2>Offene Freigaben <span class="muted" style="font-weight:400">– Human-in-the-Loop</span></h2>
+      <div id="fg-list"></div>
+    </div>
     <div class="cards">
       <div class="card"><div class="label">LLM</div><div class="value" id="c-llm">–</div></div>
       <div class="card"><div class="label">LLM-Verbrauch heute</div><div class="value" id="c-usage">–</div></div>
@@ -308,6 +314,16 @@
         <button class="btn primary" id="pkg-install">Installieren</button></div>
       <table style="margin-top:12px"><thead><tr><th>Paket</th><th>Version</th></tr></thead><tbody id="pkgs"></tbody></table>
     </div>
+    <div class="panel" id="p-freigabe-cfg">
+      <h2>Freigaben (Human-in-the-Loop)</h2>
+      <form class="grid" id="fg-form" autocomplete="off">
+        <label>Freigaben aktiv</label><input name="aktiv" type="checkbox">
+        <label>Selbständerungen freigeben</label><input name="selbstaenderung" type="checkbox">
+        <label>Erste Aufrufe neuer Domains freigeben</label><input name="neue_domain" type="checkbox">
+        <label>Wartezeit bis Ablehnung (s)</label><input name="timeout_s" type="number" min="10">
+      </form>
+      <div class="row" style="margin-top:12px"><button class="btn primary" id="fg-save">Speichern</button></div>
+    </div>
     <p class="muted mono" id="config-file"></p>
   </section>
 
@@ -320,6 +336,12 @@
           <option value="package_log">Paketinstallationen</option></select>
         <button class="btn" id="audit-reload">Aktualisieren</button></div>
       <table style="margin-top:10px"><thead id="audit-head"></thead><tbody id="audit-body"></tbody></table>
+    </div>
+    <div class="panel" id="p-fg-verlauf">
+      <div class="row"><h2 style="margin:0">Freigaben – Verlauf</h2>
+        <button class="btn" id="fg-reload" style="margin-left:auto">Aktualisieren</button></div>
+      <table style="margin-top:10px"><thead><tr><th>Zeit</th><th>Art</th><th>Skript</th><th>Titel</th><th>Status</th><th>Notiz</th></tr></thead>
+        <tbody id="fg-hist"></tbody></table>
     </div>
   </section>
 </main>
@@ -349,7 +371,7 @@ async function act(fn, ok) {
 
 // Seiten (Menü) – Daten lädt eine Seite beim Öffnen
 const LOADERS = {git: () => loadGit(), config: () => { loadConfig(); loadInternet(); loadPkgs(); },
-                 audit: () => loadAudit(), optimierung: () => loadOpt(), ereignisse: () => loadEvents(),
+                 audit: () => { loadAudit(); loadApprovalHistory(); }, optimierung: () => loadOpt(), ereignisse: () => loadEvents(),
                  hardware: () => loadHardware(),
                  internet: () => showPage("config"), pakete: () => showPage("config")};
 let currentTab = "skripte";
@@ -416,7 +438,7 @@ function renderStatus() {
   $("#sperre").hidden = !s.skripte_gesperrt; $("#sperre").textContent = s.skripte_gesperrt || "";
   $("#scripts").innerHTML = s.scripts.map(x => {
     const mf = x.manifest || {};
-    let st = x.running ? '<span class="badge ok">läuft</span>'
+    let st = x.running ? (x.pausiert ? '<span class="badge warn">pausiert</span>' : '<span class="badge ok">läuft</span>')
       : x.neustart_geplant ? '<span class="badge warn">Neustart geplant</span>'
       : x.neustart_abgebrochen ? '<span class="badge err">Neustart abgebrochen</span>'
       : x.returncode === null ? '<span class="badge">nie gestartet</span>'
@@ -430,12 +452,62 @@ function renderStatus() {
       <td>${esc(mf.neustart || "")}${mf.zeitplan ? `<div class="muted mono">⏱ ${esc(mf.zeitplan)}</div>` : ""}${(mf.ausloeser || []).length ? `<div class="muted mono">⚡ ${esc(mf.ausloeser.join(", "))}</div>` : ""}${x.neustarts ? ` <span class="muted">(${x.neustarts}×)</span>` : ""}</td>
       <td>${mf.autostart ? "ja" : "nein"}</td>
       <td><div class="row">${x.running
-        ? `<button class="btn danger" onclick="stopScript('${esc(x.name)}')">Beenden</button>`
+        ? (x.pausiert ? `<button class="btn" onclick="rpcAct('script.resume','${esc(x.name)}','fortgesetzt')">Fortsetzen</button>`
+                      : `<button class="btn" onclick="rpcAct('script.pause','${esc(x.name)}','pausiert')">Pausieren</button>`)
+          + `<button class="btn danger" onclick="stopScript('${esc(x.name)}')">Beenden</button>`
         : `<button class="btn primary" onclick="startScript('${esc(x.name)}')" ${s.skripte_gesperrt ? "disabled" : ""}>Starten</button>`}
         <button class="btn" onclick="showLog('${esc(x.name)}')">Ausgabe</button></div></td></tr>`;
   }).join("") || '<tr><td colspan="6" class="muted">Keine Skripte in life-space/</td></tr>';
   if (logName && currentTab === "skripte") refreshLog();
+  renderApprovals(s.freigaben || []);
 }
+// Freigaben
+let fgIds = "";
+function renderApprovals(list) {
+  const b = $("#fg-badge");
+  b.style.display = list.length ? "inline-block" : "none";
+  b.textContent = `Freigaben (${list.length})`;
+  $("#p-freigaben").hidden = !list.length;
+  const ids = list.map(a => a.id).join(",");
+  if (ids === fgIds) return;                       // nicht neu zeichnen, solange jemand tippt
+  fgIds = ids;
+  $("#fg-list").innerHTML = list.map(a => {
+    const d = a.details || {};
+    const body = a.art === "selbstaenderung"
+      ? `<div>${esc(d.beschreibung || "")}</div><div class="muted">${esc(d.pruefung || "")}${d.messwert_vorher != null || d.messwert_nachher != null
+          ? ` · Messwert ${d.messwert_vorher ?? "–"} → ${d.messwert_nachher ?? "–"}` : ""}</div>
+         <pre style="margin-top:6px">${renderDiff(d.diff || "")}</pre>`
+      : `<div class="mono">${esc(d.url || d.domain || "")}</div>
+         <div class="muted">Vorschlag: <span class="badge ${d.vorschlag === "erlaubt" ? "ok" : "err"}">${esc(d.vorschlag || "–")}</span> ${esc(d.begruendung || "")}</div>`;
+    return `<div class="panel" style="margin-bottom:10px">
+      <div class="row"><b>${esc(a.titel)}</b><span class="badge">${a.art === "selbstaenderung" ? "Selbständerung" : "Neue Domain"}</span>
+        <span class="muted">${esc(a.skript || "")} · ${fmtTime(a.ts)}</span></div>
+      <div style="margin-top:6px">${body}</div>
+      <div class="row" style="margin-top:8px"><input placeholder="Notiz (optional)" id="fg-notiz-${a.id}" style="flex:1">
+        <button class="btn primary" onclick="decide(${a.id}, true)">Erlauben</button>
+        <button class="btn danger" onclick="decide(${a.id}, false)">Ablehnen</button></div></div>`;
+  }).join("");
+}
+async function decide(id, erlaubt) {
+  const notiz = ($(`#fg-notiz-${id}`) || {}).value || "";
+  if (await act(() => rpc("freigabe.entscheiden", {id, erlaubt, notiz}), erlaubt ? "Erlaubt" : "Abgelehnt")) {
+    fgIds = ""; renderApprovals((state.freigaben || []).filter(a => a.id !== id));
+  }
+}
+$("#fg-badge").onclick = () => { showPage("skripte"); setCollapsed($("#p-freigaben"), false); $("#p-freigaben").scrollIntoView({behavior: "smooth"}); };
+async function loadApprovalHistory() {
+  const rows = await act(() => rpc("freigabe.liste", {limit: 200})) || [];
+  $("#fg-hist").innerHTML = rows.map(a => `<tr><td>${fmtTime(a.ts)}</td><td>${a.art === "selbstaenderung" ? "Selbständerung" : "Neue Domain"}</td>
+    <td>${esc(a.skript || "")}</td><td>${esc(a.titel)}</td>
+    <td><span class="badge ${{erlaubt: "ok", abgelehnt: "err", abgelaufen: "warn"}[a.status] || ""}">${esc(a.status)}</span></td>
+    <td>${esc(a.notiz || "")}</td></tr>`).join("") || '<tr><td colspan="6" class="muted">Noch keine Freigaben seit dem Start</td></tr>';
+}
+$("#fg-reload").onclick = loadApprovalHistory;
+$("#fg-save").onclick = async () => {
+  if (await act(() => rpc("config.set", {freigabe: readForm($("#fg-form"))}), "Freigabe-Einstellungen gespeichert")) loadConfig();
+};
+
+async function rpcAct(method, name, word) { await act(() => rpc(method, {name}), `${name} ${word}`); }
 async function startScript(n) { await act(() => rpc("script.start", {name: n}), `${n} gestartet`); showLog(n); }
 async function stopScript(n) { await act(() => rpc("script.stop", {name: n}), `${n} beendet`); }
 async function showLog(n) { logName = n; $("#logpanel").hidden = false; $("#logname").textContent = n; await refreshLog(); }
@@ -584,6 +656,7 @@ async function loadConfig() {
   if (!c) return;
   llmPanel("llm", c.llm);
   llmPanel("llm_fallback", c.llm_fallback);
+  fillForm($("#fg-form"), c.freigabe || {});
   const nf = $("#nl-form");
   fillSelect(nf.typ, c.auswahl.netzlaufwerk_typ);
   fillForm(nf, c.netzlaufwerk);

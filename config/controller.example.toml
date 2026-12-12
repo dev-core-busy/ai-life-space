@@ -108,6 +108,13 @@ anbieter = ""             # "" | fern | openai | fake
 url = ""
 sprache = "de"
 
+[freigabe]
+# Human-in-the-Loop: kritische Aktionen warten auf "Erlauben" in der Oberfläche.
+aktiv = false
+selbstaenderung = true    # Übernahme einer bestandenen Selbständerung
+neue_domain = true        # erster Aufruf einer Domain ohne bisheriges Urteil
+timeout_s = 600           # ohne Entscheidung danach abgelehnt
+
 [netzlaufwerk]
 # life-space/ optional auf ein Netzlaufwerk legen. Eingehängt wird vom Controller über das
 # Hilfsskript /usr/local/sbin/ai-life-space-mount (im Docker-Image enthalten).

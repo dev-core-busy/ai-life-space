@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import difflib
 import json
 import logging
 import shutil
@@ -69,11 +70,12 @@ def better(new: float, old: float, richtung: str) -> bool:
 
 
 class Optimizer:
-    def __init__(self, sandbox: SandboxManager, store: Store, data_dir: Path, publish=None):
+    def __init__(self, sandbox: SandboxManager, store: Store, data_dir: Path, publish=None, approvals=None):
         self.sandbox = sandbox
         self.store = store
         self.data_dir = data_dir
         self.publish = publish            # async (topic, data) -> None
+        self.approvals = approvals        # ApprovalManager (Human-in-the-Loop) oder None
         self.watch: dict[str, dict] = {}  # Skript -> {"id", "seit", "abstuerze"}
         self._locks: dict[str, asyncio.Lock] = {}
 
@@ -184,6 +186,25 @@ class Optimizer:
             else:
                 status = "angenommen_ungeprueft"
                 grund = "Kein Test im Manifest – nur Syntax geprüft"
+            if self.approvals and self.approvals.required("selbstaenderung"):
+                from .approvals import ApprovalDenied
+                diff = "".join(
+                    "".join(difflib.unified_diff(
+                        ((old_dir / script / rel).read_text(errors="replace").splitlines(True)
+                         if (old_dir / script / rel).is_file() else []),
+                        ((new_dir / script / rel).read_text(errors="replace").splitlines(True)
+                         if (new_dir / script / rel).is_file() else []),
+                        f"a/{rel}", f"b/{rel}"))
+                    for rel in sorted({str(p) for p in changes} | {str(p) for p in deletions}))
+                try:
+                    notiz = await self.approvals.request(
+                        "selbstaenderung", script, f"{script}: {beschreibung or 'Selbständerung'}",
+                        {"beschreibung": beschreibung, "dateien": dateien, "diff": diff[-20000:],
+                         "messwert_vorher": vorher, "messwert_nachher": nachher, "pruefung": grund})
+                except ApprovalDenied as exc:
+                    return self._reject(script, beschreibung, dateien, f"Freigabe verweigert: {exc}",
+                                        ausgabe, vorher, nachher)
+                grund += " · von Hand freigegeben" + (f" ({notiz})" if notiz else "")
         except SandboxError as exc:
             return self._reject(script, beschreibung, dateien, f"Test konnte nicht laufen: {exc}")
         finally:

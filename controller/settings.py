@@ -31,6 +31,7 @@ HW_SECTIONS = {
     "lautsprecher": ("aktiv", "quelle", "geraet", "lautstaerke", "max_lautstaerke"),
     "stt": ("anbieter", "url", "sprache", "modell", "timeout", "cert_file"),
 }
+FREIGABE_FIELDS = ("aktiv", "selbstaenderung", "neue_domain", "timeout_s")
 INTERNET_FIELDS = ("aktiv", "ki_bewertung", "bei_bewertungsfehler", "bewertung_gueltig_tage", "blocklisten",
                    "aktualisierung_stunden", "max_bytes", "timeout", "suche_anbieter", "suche_url")
 
@@ -109,6 +110,7 @@ def current(cfg) -> dict:
                       else getattr(getattr(cfg.hardware, name), k)) for k in fields}
            for name, fields in HW_SECTIONS.items()},
         "stt_token_gesetzt": bool(cfg.hardware.stt.token),
+        "freigabe": {k: getattr(cfg.freigabe, k) for k in FREIGABE_FIELDS},
         "internet": {**{k: getattr(cfg.internet, k) for k in INTERNET_FIELDS},
                      "suche_key_gesetzt": bool(cfg.internet.suche_key)},
         "auswahl": {"provider": list(PROVIDERS), "reasoning_effort": list(REASONING_EFFORT_VALUES),
@@ -193,9 +195,15 @@ def save(cfg, update: dict) -> tuple:
     if str((update.get("stt") or {}).get("token") or "").strip():
         secrets["stt"] = {**secrets.get("stt", {}), "token": str(update["stt"]["token"]).strip()}
 
+    u_fg = update.get("freigabe") or {}
+    if u_fg or "freigabe" in raw:
+        raw["freigabe"] = {**raw.get("freigabe", {}), **{k: u_fg[k] for k in FREIGABE_FIELDS if k in u_fg}}
+
     # Erst prüfen (wirft ValueError), dann schreiben.
+    from .approvals import FreigabeConfig
     from .config import hardware_from_raw, internet_from_raw
     new_hw = hardware_from_raw(raw, secrets)
+    new_fg = FreigabeConfig(**raw.get("freigabe", {}))
     new_inet = internet_from_raw(inet_raw, sec_inet)
     new_llm = llm_from_raw(raw.get("llm", {}), secrets.get("llm", {}))
     new_fb = llm_from_raw(raw["llm_fallback"], secrets.get("llm_fallback", {})) if raw.get("llm_fallback") else None
@@ -209,4 +217,4 @@ def save(cfg, update: dict) -> tuple:
         secrets["internet"] = sec_inet
     _write(cfg.config_path, raw, "# Lokal, gitignored – NIE committen. Geschrieben vom Controller.", 0o600)
     _write(cfg.secrets_path, secrets, "# Lokal, gitignored – NIE committen.", 0o600)
-    return new_llm, new_fb, new_nl, new_inet, new_hw
+    return new_llm, new_fb, new_nl, new_inet, new_hw, new_fg

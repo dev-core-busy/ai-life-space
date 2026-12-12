@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import ROOT
+from .approvals import FreigabeConfig
 from .hardware import HardwareConfig, KameraConfig, LautsprecherConfig, MikrofonConfig, STTConfig
 from .internet import InternetConfig
 from .mount import MountConfig
@@ -112,6 +113,7 @@ class Config:
     netzlaufwerk: MountConfig = field(default_factory=MountConfig)
     internet: InternetConfig = field(default_factory=InternetConfig)
     hardware: HardwareConfig = field(default_factory=HardwareConfig)
+    freigabe: FreigabeConfig = field(default_factory=FreigabeConfig)
     web: WebConfig = field(default_factory=WebConfig)
     config_path: Path = ROOT / "config" / "controller.toml"
     secrets_path: Path = ROOT / "config" / "secrets.toml"
@@ -223,6 +225,7 @@ def load(config_path: Path | None = None, secrets_path: Path | None = None) -> C
         netzlaufwerk=MountConfig(**nl),
         internet=internet_from_raw(raw.get("internet", {}), secrets.get("internet", {})),
         hardware=hardware_from_raw(raw, secrets),
+        freigabe=FreigabeConfig(**raw.get("freigabe", {})),
         web=WebConfig(host=os.environ.get("LIFESPACE_WEB_HOST", web.get("host", "127.0.0.1")),
                       port=int(os.environ.get("LIFESPACE_WEB_PORT", web.get("port", 8080)))),
         config_path=target_config,

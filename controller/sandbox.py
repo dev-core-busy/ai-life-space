@@ -47,6 +47,7 @@ class ScriptRun:
     ended: float | None = None
     returncode: int | None = None
     stopped_manually: bool = False
+    paused: bool = False
 
     @property
     def running(self) -> bool:
@@ -237,6 +238,51 @@ class SandboxManager:
 
         st.restart_pending = self._spawn(later())
 
+    @staticmethod
+    def _descendants(root: int) -> list[int]:
+        children: dict[int, list[int]] = {}
+        for d in Path("/proc").iterdir():
+            if not d.name.isdigit():
+                continue
+            try:
+                ppid = int((d / "stat").read_text().rsplit(")", 1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                continue
+            children.setdefault(ppid, []).append(int(d.name))
+        out, todo = [], [root]
+        while todo:
+            pid = todo.pop()
+            out.append(pid)
+            todo.extend(children.get(pid, []))
+        return out
+
+    def _signal_tree(self, run: ScriptRun, sig: int):
+        for pid in self._descendants(run.proc.pid):
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+
+    def pause(self, name: str) -> ScriptRun:
+        run = self.runs.get(name)
+        if run is None or not run.running:
+            raise SandboxError(f"Skript {name!r} läuft nicht")
+        if not run.paused:
+            self._signal_tree(run, signal.SIGSTOP)
+            run.paused = True
+            self._log(name, "Pausiert")
+        return run
+
+    def resume(self, name: str) -> ScriptRun:
+        run = self.runs.get(name)
+        if run is None or not run.running:
+            raise SandboxError(f"Skript {name!r} läuft nicht")
+        if run.paused:
+            self._signal_tree(run, signal.SIGCONT)
+            run.paused = False
+            self._log(name, "Fortgesetzt")
+        return run
+
     async def stop(self, name: str) -> ScriptRun:
         run = self.runs.get(name)
         st = self.state(name)
@@ -343,6 +389,7 @@ class SandboxManager:
             entry = {
                 "name": name,
                 "running": bool(run and run.running),
+                "pausiert": bool(run and run.running and run.paused),
                 "pid": run.proc.pid if run else None,
                 "started": run.started if run else None,
                 "ended": run.ended if run else None,

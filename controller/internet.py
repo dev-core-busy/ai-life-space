@@ -164,10 +164,11 @@ def html_to_text(html: str) -> tuple[str, str]:
 
 # --------------------------------------------------------------------------- Proxy
 class InternetProxy:
-    def __init__(self, cfg: InternetConfig, data_dir: Path, llm=None):
+    def __init__(self, cfg: InternetConfig, data_dir: Path, llm=None, approvals=None):
         self.cfg = cfg
         self.dir = data_dir / "blocklisten"
         self.llm = llm                      # LLMService (für die KI-Bewertung)
+        self.approvals = approvals          # ApprovalManager (Human-in-the-Loop) oder None
         self.blocked: set[str] = set()
         self.listen_stand: dict = {}
         data_dir.mkdir(parents=True, exist_ok=True)
@@ -293,8 +294,26 @@ class InternetProxy:
             raise InternetError(f"Unbekanntes Urteil {urteil!r}")
         return urteil, str(data.get("begruendung", ""))[:500]
 
-    async def check(self, domain: str) -> dict:
+    async def check(self, domain: str, script: str | None = None, url: str | None = None) -> dict:
         """Entscheidung für eine Domain: {"urteil", "quelle", "begruendung"}."""
+        v = await self._check(domain)
+        if (self.approvals and self.approvals.required("neue_domain")
+                and v["quelle"] in ("ki", "keine-ki", "ki-fehler")):     # Domain ohne bisheriges Urteil
+            from .approvals import ApprovalDenied
+            try:
+                notiz = await self.approvals.request(
+                    "neue_domain", script, f"Erster Aufruf von {domain}",
+                    {"domain": domain, "url": url, "vorschlag": v["urteil"], "begruendung": v["begruendung"]})
+            except ApprovalDenied as exc:
+                if "abgelehnt" in str(exc).lower():
+                    self.verdict_set(domain, "blockiert", "manuell", str(exc))
+                return {"domain": domain, "urteil": "blockiert", "quelle": "freigabe", "begruendung": str(exc)}
+            begr = "Von Hand freigegeben" + (f": {notiz}" if notiz else "")
+            self.verdict_set(domain, "erlaubt", "manuell", begr)
+            return {"domain": domain, "urteil": "erlaubt", "quelle": "manuell", "begruendung": begr}
+        return v
+
+    async def _check(self, domain: str) -> dict:
         v = self.verdict_get(domain)
         if v and v["quelle"] == "manuell":
             return v
@@ -351,7 +370,7 @@ class InternetProxy:
             except InternetError as exc:
                 self._log(script, current, None, "FEHLER", "url", str(exc), started=started)
                 raise
-            v = await self.check(domain)
+            v = await self.check(domain, script, current)
             if v["urteil"] != "erlaubt":
                 self._log(script, current, domain, "BLOCKIERT", v["quelle"], v["begruendung"], started=started)
                 raise Blocked(domain, v["quelle"], v["begruendung"])

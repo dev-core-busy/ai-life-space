@@ -1,0 +1,149 @@
+"""Meilenstein 0.6: Human-in-the-Loop (Freigaben) und Pausieren/Fortsetzen."""
+
+import asyncio
+import json
+import textwrap
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from conftest import needs_bwrap
+from controller.approvals import ApprovalDenied, ApprovalManager, FreigabeConfig
+from controller.internet import InternetConfig, InternetProxy
+from lifespace.client import Client
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def wait_for(pred, timeout=60):
+    end = time.time() + timeout
+    while time.time() < end:
+        if (r := pred()):
+            return r
+        time.sleep(0.1)
+    raise TimeoutError
+
+
+# --------------------------------------------------------------------------- Freigabe-Verwaltung
+def test_approval_flow():
+    async def go():
+        am = ApprovalManager(FreigabeConfig(aktiv=True, timeout_s=5))
+        assert am.required("selbstaenderung") and am.required("neue_domain")
+        task = asyncio.create_task(am.request("neue_domain", "s", "Erster Aufruf", {"domain": "x.example"}))
+        await asyncio.sleep(0.05)
+        pending = am.pending()
+        assert len(pending) == 1 and pending[0]["status"] == "offen"
+        await am.decide(pending[0]["id"], True, "passt")
+        assert await task == "passt" and am.pending() == []
+        with pytest.raises(ValueError):
+            await am.decide(pending[0]["id"], False)                 # schon entschieden
+        task = asyncio.create_task(am.request("neue_domain", "s", "t", {}))
+        await asyncio.sleep(0.05)
+        await am.decide(am.pending()[0]["id"], False, "nein")
+        with pytest.raises(ApprovalDenied, match="nein"):
+            await task
+        am.cfg.timeout_s = 0.1
+        with pytest.raises(ApprovalDenied, match="Keine Freigabe"):
+            await am.request("neue_domain", "s", "t", {})
+        assert am.recent()[0]["status"] == "abgelaufen"
+        am.cfg.aktiv = False
+        assert not am.required("selbstaenderung")
+    run(go())
+
+
+def test_new_domain_needs_approval(tmp_path):
+    async def go():
+        am = ApprovalManager(FreigabeConfig(aktiv=True, timeout_s=5))
+        px = InternetProxy(InternetConfig(blocklisten=[], ki_bewertung=False), tmp_path, approvals=am)
+
+        async def approve_soon(erlaubt):
+            while not am.pending():
+                await asyncio.sleep(0.01)
+            await am.decide(am.pending()[0]["id"], erlaubt)
+
+        asyncio.create_task(approve_soon(True))
+        r = await px.check("neu.example", "s", "https://neu.example/")
+        assert (r["urteil"], r["quelle"]) == ("erlaubt", "manuell")
+        assert (await px.check("neu.example"))["quelle"] == "manuell"    # kein zweites Mal fragen
+        asyncio.create_task(approve_soon(False))
+        r = await px.check("boese.example", "s")
+        assert r["urteil"] == "blockiert"
+        assert px.verdict_get("boese.example")["urteil"] == "blockiert"  # Ablehnung wird gemerkt
+        px.blocked = {"liste.example"}
+        assert (await px.check("liste.example"))["quelle"] == "blockliste"  # Blockliste ohne Rückfrage
+        assert am.pending() == []
+    run(go())
+
+
+# --------------------------------------------------------------------------- Selbständerung mit Freigabe
+@needs_bwrap
+def test_self_change_waits_for_approval(make_config, controller_factory):
+    from controller.approvals import FreigabeConfig as FC
+
+    cfg = make_config()
+    cfg.freigabe = FC(aktiv=True, timeout_s=60)
+    d = cfg.life_space_dir / "frager"
+    d.mkdir()
+    (d / "wert.txt").write_text("1")
+    (d / "main.py").write_text(textwrap.dedent("""
+        import json, lifespace
+        a = lifespace.self.propose_change({"wert.txt": "2"}, beschreibung="erhöhen")
+        b = lifespace.self.propose_change({"wert.txt": "3"}, beschreibung="noch höher")
+        open("ergebnis.json", "w").write(json.dumps([a["status"], a["grund"], b["status"], b["grund"]]))
+    """))
+    controller_factory(cfg)
+    admin = Client(str(cfg.admin_socket))
+    try:
+        admin.call("script.start", {"name": "frager"})
+        first = wait_for(lambda: admin.call("freigabe.offen"))[0]
+        assert first["art"] == "selbstaenderung" and "+2" in first["details"]["diff"]
+        assert (d / "wert.txt").read_text() == "1"                     # noch nichts übernommen
+        admin.call("freigabe.entscheiden", {"id": first["id"], "erlaubt": True, "notiz": "ok"})
+        second = wait_for(lambda: [f for f in admin.call("freigabe.offen") if f["id"] != first["id"]])[0]
+        admin.call("freigabe.entscheiden", {"id": second["id"], "erlaubt": False, "notiz": "zu viel"})
+        res = json.loads(wait_for(lambda: (d / "ergebnis.json").exists() and (d / "ergebnis.json").read_text()))
+        assert res[0].startswith("angenommen") and "von Hand freigegeben (ok)" in res[1]
+        assert res[2] == "abgelehnt" and "zu viel" in res[3]
+        assert (d / "wert.txt").read_text() == "2"
+        assert admin.call("controller.status")["freigabe_aktiv"] is True
+    finally:
+        admin.close()
+
+
+# --------------------------------------------------------------------------- Pausieren
+def proc_state(pid: int) -> str:
+    return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+
+
+@needs_bwrap
+def test_pause_and_resume(make_config, controller_factory):
+    cfg = make_config()
+    d = cfg.life_space_dir / "zaehler"
+    d.mkdir()
+    (d / "main.sh").write_text("i=0; while true; do i=$((i+1)); echo $i > n.txt; sleep 0.05; done\n")
+    rc = controller_factory(cfg)
+    admin = Client(str(cfg.admin_socket))
+    try:
+        admin.call("script.start", {"name": "zaehler"})
+        wait_for(lambda: (d / "n.txt").exists() and (d / "n.txt").read_text().strip())
+        admin.call("script.pause", {"name": "zaehler"})
+        time.sleep(0.3)
+        n1 = (d / "n.txt").read_text()
+        time.sleep(0.5)
+        assert (d / "n.txt").read_text() == n1                         # steht still
+        run_ = rc.controller.sandbox.runs["zaehler"]
+        tree = rc.controller.sandbox._descendants(run_.proc.pid)
+        states = {p: (proc_state(p), Path(f"/proc/{p}/cmdline").read_bytes().replace(b"\0", b" ")[:60])
+                  for p in tree if Path(f"/proc/{p}").exists()}
+        # T = angehalten; Z = beendetes Kind, das die angehaltene Shell noch nicht eingesammelt hat
+        assert all(st in ("T", "Z") for st, _ in states.values()), states
+        assert [s for s in admin.call("script.list") if s["name"] == "zaehler"][0]["pausiert"] is True
+        admin.call("script.resume", {"name": "zaehler"})
+        wait_for(lambda: (d / "n.txt").read_text() != n1, 5)
+        admin.call("script.stop", {"name": "zaehler"})
+    finally:
+        admin.close()
