@@ -10,6 +10,8 @@
 /config/secrets.toml
 /config/*.pem
 /config/*.key
+/config/*.key.pub
+/config/github_known_hosts
 /config/.*.tmp*
 
 # Python

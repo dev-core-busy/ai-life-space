@@ -117,6 +117,18 @@ dateigroesse_mb = 1024
 nice = 10                 # CPU-Priorität 0 … 19
 # benutzer = "skript"     # im Docker-Image voreingestellt (LIFESPACE_SANDBOX_BENUTZER)
 
+[aktualisierung]
+# Automatisch auf den GitHub-Stand aktualisieren – nur Commits mit gültiger Signatur
+# (geprüft gegen deploy/allowed_signers der laufenden Version). Deploy-Key (read-only) und
+# GitHub-Hostschlüssel liegen gitignored unter config/.
+aktiv = false
+repo = "git@github.com:dev-core-busy/ai-life-space.git"
+zweig = "main"
+intervall_min = 15
+schluessel = "config/update_deploy.key"
+known_hosts = "config/github_known_hosts"
+tests = true              # Tests des neuen Stands vor dem Umschalten
+
 [freigabe]
 # Human-in-the-Loop: kritische Aktionen warten auf "Erlauben" in der Oberfläche.
 aktiv = false

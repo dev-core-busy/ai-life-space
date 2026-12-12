@@ -6,6 +6,10 @@
   → SIGKILL und Neustart; die Sandbox-Skripte sterben dabei mit (``--die-with-parent``)
   und werden vom neuen Controller per Autostart wieder gestartet
 * SIGTERM/SIGINT (``docker stop``) → Controller sauber beenden, dann selbst beenden
+* Exit-Code 75 = geplanter Neustart nach einer Aktualisierung (ohne Wartezeit)
+* Code kommt aus ``data/update/aktiv`` (automatische Aktualisierung) oder aus dem Image; ist ein
+  frisch umgeschalteter Stand instabil (mehrere Fehlstarts in 10 Minuten), springt der Supervisor
+  auf den vorherigen Stand zurück und sperrt den neuen
 
 Aufruf im Container:  python -m controller.supervisor
 """
@@ -19,12 +23,13 @@ import subprocess
 import sys
 import time
 import urllib.request
+from pathlib import Path
 
 log = logging.getLogger("supervisor")
 
 
 class Supervisor:
-    def __init__(self, cmd: list[str], probe_url: str | None, *,
+    def __init__(self, cmd: list[str] | None, probe_url: str | None, *,
                  probe_interval: float = 10.0, probe_timeout: float = 5.0, probe_failures: int = 3,
                  start_grace: float = 30.0, backoff_max: float = 30.0, stable_after: float = 300.0,
                  stop_timeout: float = 20.0):
@@ -40,6 +45,41 @@ class Supervisor:
         self.proc: subprocess.Popen | None = None
         self.stopping = False
         self.restarts = 0
+        self.home: Path | None = None        # gesetzt = Code-Auswahl über data/update
+        self.image_root: Path | None = None
+        self.failures_since_switch = 0
+
+    def command(self) -> tuple[list[str], str | None]:
+        """(Befehl, Arbeitsverzeichnis) für den nächsten Start."""
+        if self.home is None:
+            return self.cmd, None
+        from .updater import active_code_dir
+        code = active_code_dir(self.home, self.image_root)
+        venv = code / ".venv" / "bin" / "python"
+        python = str(venv) if venv.exists() else sys.executable
+        return [python, "-m", "controller", "serve", *(self.cmd or [])], str(code)
+
+    def rollback_if_unstable(self):
+        """Frisch umgeschalteter Stand stürzt wiederholt ab → zurück auf den vorherigen."""
+        if self.home is None:
+            return
+        from .updater import read_state, switch_link, update_dir, write_state
+        st = read_state(self.home)
+        if not st.get("installiert") or time.time() - st.get("umgeschaltet", 0) > 600:
+            self.failures_since_switch = 0
+            return
+        self.failures_since_switch += 1
+        if self.failures_since_switch < 3:
+            return
+        bad, prev = st["installiert"], st.get("vorher")
+        prev_dir = update_dir(self.home) / "code" / prev if prev else None
+        switch_link(self.home, prev_dir if prev_dir and prev_dir.is_dir() else None)
+        st["gesperrt"] = sorted(set(st.get("gesperrt", [])) | {bad})
+        st.update({"installiert": prev, "vorher": None, "umgeschaltet": 0})
+        st.setdefault("verlauf", []).append({"ts": time.time(), "commit": prev, "ruecksprung_von": bad})
+        write_state(self.home, st)
+        self.failures_since_switch = 0
+        log.error("Stand %s instabil – zurück auf %s, %s gesperrt", bad[:10], (prev or "Image")[:10], bad[:10])
 
     # -- Signale ------------------------------------------------------------
     def install_signals(self):
@@ -89,8 +129,9 @@ class Supervisor:
     def run_once(self) -> str:
         """Startet den Controller einmal und überwacht ihn. Rückgabe: Grund des Endes."""
         started = time.monotonic()
-        self.proc = subprocess.Popen(self.cmd, start_new_session=True)
-        log.info("Controller gestartet (PID %d)", self.proc.pid)
+        cmd, cwd = self.command()
+        self.proc = subprocess.Popen(cmd, cwd=cwd, start_new_session=True)
+        log.info("Controller gestartet (PID %d%s)", self.proc.pid, f", Code {cwd}" if cwd else "")
         failures = 0
         next_probe = started + self.start_grace
         while True:
@@ -122,6 +163,11 @@ class Supervisor:
             runs += 1
             if self.stopping or reason == "gestoppt":
                 break
+            if reason == "beendet mit Exit-Code 75":
+                log.info("Geplanter Neustart nach Aktualisierung")
+                self.failures_since_switch = 0
+                continue
+            self.rollback_if_unstable()
             if time.monotonic() - started >= self.stable_after:
                 backoff = 1.0
             self.restarts += 1
@@ -136,9 +182,11 @@ class Supervisor:
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    from . import HOME, ROOT
     port = int(os.environ.get("LIFESPACE_WEB_PORT", "8080"))
-    sup = Supervisor([sys.executable, "-m", "controller", "serve", *sys.argv[1:]],
-                     f"http://127.0.0.1:{port}/")
+    os.environ["LIFESPACE_HOME"] = str(HOME)     # Daten bleiben am festen Ort, auch bei neuem Code
+    sup = Supervisor(sys.argv[1:], f"http://127.0.0.1:{port}/")
+    sup.home, sup.image_root = HOME, ROOT
     sup.install_signals()
     sys.exit(sup.run())
 

@@ -7,8 +7,9 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import ROOT
+from . import HOME, ROOT
 from .approvals import FreigabeConfig
+from .updater import AktualisierungConfig
 from .hardware import HardwareConfig, KameraConfig, LautsprecherConfig, MikrofonConfig, STTConfig
 from .internet import InternetConfig
 from .mount import MountConfig
@@ -123,8 +124,8 @@ class WebConfig:
 @dataclass
 class Config:
     root: Path = ROOT
-    life_space_dir: Path = ROOT / "life-space"
-    data_dir: Path = ROOT / "data"
+    life_space_dir: Path = HOME / "life-space"
+    data_dir: Path = HOME / "data"
     runtime_dir: Path | None = None
     examples_dir: Path = ROOT / "examples"
     sdk_dir: Path = ROOT / "sdk"
@@ -136,9 +137,10 @@ class Config:
     hardware: HardwareConfig = field(default_factory=HardwareConfig)
     freigabe: FreigabeConfig = field(default_factory=FreigabeConfig)
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
+    aktualisierung: AktualisierungConfig = field(default_factory=AktualisierungConfig)
     web: WebConfig = field(default_factory=WebConfig)
-    config_path: Path = ROOT / "config" / "controller.toml"
-    secrets_path: Path = ROOT / "config" / "secrets.toml"
+    config_path: Path = HOME / "config" / "controller.toml"
+    secrets_path: Path = HOME / "config" / "secrets.toml"
 
     def __post_init__(self):
         if self.runtime_dir is None:
@@ -188,14 +190,14 @@ def _path(value: str | None, default: Path) -> Path:
     if not value:
         return default
     p = Path(value).expanduser()
-    return p if p.is_absolute() else ROOT / p
+    return p if p.is_absolute() else HOME / p
 
 
 def hardware_from_raw(raw: dict, secrets: dict) -> HardwareConfig:
     stt = dict(raw.get("stt", {}))
     stt["token"] = (secrets.get("stt") or {}).get("token", "") or stt.get("token", "")
     if stt.get("cert_file"):
-        stt["cert_file"] = str(_path(stt["cert_file"], ROOT))
+        stt["cert_file"] = str(_path(stt["cert_file"], HOME))
     return HardwareConfig(mikrofon=MikrofonConfig(**raw.get("mikrofon", {})),
                           kamera=KameraConfig(**raw.get("kamera", {})),
                           lautsprecher=LautsprecherConfig(**raw.get("lautsprecher", {})),
@@ -215,16 +217,16 @@ def llm_from_raw(section: dict, secrets: dict) -> LLMConfig:
     limits = LLMLimits(**raw.pop("limits", {}))
     raw["api_key"] = (secrets or {}).get("api_key", "") or raw.get("api_key", "")
     if raw.get("cert_file"):
-        raw["cert_file"] = str(_path(raw["cert_file"], ROOT))
+        raw["cert_file"] = str(_path(raw["cert_file"], HOME))
     return LLMConfig(**raw, limits=limits)
 
 
 def load(config_path: Path | None = None, secrets_path: Path | None = None) -> Config:
-    config_path = config_path or ROOT / "config" / "controller.toml"
+    config_path = config_path or HOME / "config" / "controller.toml"
     target_config = config_path
-    if not config_path.exists() and config_path == ROOT / "config" / "controller.toml":
+    if not config_path.exists() and config_path == HOME / "config" / "controller.toml":
         config_path = ROOT / "config" / "controller.example.toml"
-    secrets_path = secrets_path or ROOT / "config" / "secrets.toml"
+    secrets_path = secrets_path or HOME / "config" / "secrets.toml"
     raw = tomllib.loads(config_path.read_text()) if config_path.exists() else {}
     secrets = tomllib.loads(secrets_path.read_text()) if secrets_path.exists() else {}
 
@@ -239,8 +241,8 @@ def load(config_path: Path | None = None, secrets_path: Path | None = None) -> C
     web = raw.get("web", {})
 
     return Config(
-        life_space_dir=_path(paths.get("life_space"), ROOT / "life-space"),
-        data_dir=_path(paths.get("data"), ROOT / "data"),
+        life_space_dir=_path(paths.get("life_space"), HOME / "life-space"),
+        data_dir=_path(paths.get("data"), HOME / "data"),
         runtime_dir=_path(paths.get("runtime"), default_runtime_dir()),
         llm=llm,
         llm_fallback=llm_fallback,
@@ -248,6 +250,7 @@ def load(config_path: Path | None = None, secrets_path: Path | None = None) -> C
         internet=internet_from_raw(raw.get("internet", {}), secrets.get("internet", {})),
         hardware=hardware_from_raw(raw, secrets),
         freigabe=FreigabeConfig(**raw.get("freigabe", {})),
+        aktualisierung=AktualisierungConfig(**raw.get("aktualisierung", {})),
         sandbox=SandboxConfig(**{"benutzer": os.environ.get("LIFESPACE_SANDBOX_BENUTZER", ""),
                                  **raw.get("sandbox", {})}),
         web=WebConfig(host=os.environ.get("LIFESPACE_WEB_HOST", web.get("host", "127.0.0.1")),

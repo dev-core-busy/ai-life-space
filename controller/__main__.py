@@ -94,8 +94,7 @@ def main(argv=None):
         from .app import Controller
 
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-        asyncio.run(Controller(cfg, web=not args.ohne_web).run_forever())
-        return
+        sys.exit(asyncio.run(Controller(cfg, web=not args.ohne_web).run_forever()) or 0)
 
     if args.cmd == "logs":
         print(_admin_call(cfg, "script.logs", {"name": args.name, "lines": args.n})["log"])

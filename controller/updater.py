@@ -1,0 +1,281 @@
+"""Automatische Aktualisierung vom GitHub-Stand – nur mit gültiger Commit-Signatur.
+
+Ablauf (``Updater.check_and_install``):
+1. ``git fetch`` des Zweigs in ein eigenes Repo unter ``data/update/repo.git``
+   (Read-only-Deploy-Key, GitHub-Hostschlüssel aus ``config/github_known_hosts``).
+2. Ist der Zweig-Stand neu: Signatur prüfen – gegen ``deploy/allowed_signers`` der GERADE
+   LAUFENDEN Version (ein neuer Stand kann sich so nicht selbst vertrauenswürdig machen).
+3. Stand nach ``data/update/code/<commit>`` auspacken; geänderte Abhängigkeiten bekommen eine
+   eigene venv; optional die Tests des neuen Stands ausführen.
+4. ``data/update/aktiv`` auf den neuen Stand zeigen lassen (``vorher`` = bisheriger) und den
+   Controller beenden (Exit-Code 75) – der Supervisor startet ihn aus dem neuen Stand.
+5. Läuft der neue Stand nicht stabil, springt der Supervisor auf ``vorher`` zurück und sperrt ihn.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import shutil
+import sys
+import tarfile
+import io
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+log = logging.getLogger(__name__)
+
+RESTART_EXIT_CODE = 75
+
+
+@dataclass
+class AktualisierungConfig:
+    aktiv: bool = False
+    repo: str = "git@github.com:dev-core-busy/ai-life-space.git"
+    zweig: str = "main"
+    intervall_min: int = 15
+    schluessel: str = "config/update_deploy.key"
+    known_hosts: str = "config/github_known_hosts"
+    tests: bool = True                    # Tests des neuen Stands vor dem Umschalten
+    test_timeout_s: int = 900
+
+    def __post_init__(self):
+        self.intervall_min = max(1, int(self.intervall_min))
+
+
+class UpdateError(Exception):
+    pass
+
+
+def update_dir(home: Path) -> Path:
+    return home / "data" / "update"
+
+
+def read_state(home: Path) -> dict:
+    f = update_dir(home) / "status.json"
+    try:
+        return json.loads(f.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def write_state(home: Path, state: dict):
+    d = update_dir(home)
+    d.mkdir(parents=True, exist_ok=True)
+    tmp = d / "status.json.tmp"
+    tmp.write_text(json.dumps(state, indent=2, ensure_ascii=False))
+    tmp.replace(d / "status.json")
+
+
+def active_code_dir(home: Path, fallback: Path) -> Path:
+    """Verzeichnis, aus dem der Controller starten soll (Supervisor)."""
+    link = update_dir(home) / "aktiv"
+    try:
+        target = link.resolve(strict=True)
+    except OSError:
+        return fallback
+    return target if (target / "controller" / "__init__.py").is_file() else fallback
+
+
+def switch_link(home: Path, target: Path | None):
+    """``aktiv`` atomar umsetzen (None = zurück auf das Image)."""
+    d = update_dir(home)
+    link = d / "aktiv"
+    if target is None:
+        link.unlink(missing_ok=True)
+        return
+    tmp = d / "aktiv.tmp"
+    tmp.unlink(missing_ok=True)
+    tmp.symlink_to(target)
+    tmp.replace(link)
+
+
+class Updater:
+    def __init__(self, cfg: AktualisierungConfig, home: Path, code_root: Path, publish=None):
+        self.cfg = cfg
+        self.home = home
+        self.code_root = code_root            # gerade laufender Code
+        self.publish = publish
+        self.dir = update_dir(home)
+        self.repo = self.dir / "repo.git"
+        self.letzte_pruefung: float | None = None
+        self.letzter_fehler = ""
+        self.restart_requested = asyncio.Event()
+        self._lock = asyncio.Lock()
+
+    def _path(self, p: str) -> Path:
+        q = Path(p)
+        return q if q.is_absolute() else self.home / q
+
+    # -- git ------------------------------------------------------------------
+    async def _git(self, *args: str, check: bool = True, timeout: float = 120) -> str:
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C",
+               "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        if self.cfg.repo.startswith(("git@", "ssh://")):
+            env["GIT_SSH_COMMAND"] = (
+                f"ssh -i {self._path(self.cfg.schluessel)} -o IdentitiesOnly=yes -o BatchMode=yes "
+                f"-o UserKnownHostsFile={self._path(self.cfg.known_hosts)} -o StrictHostKeyChecking=yes")
+        proc = await asyncio.create_subprocess_exec(
+            "git", "--git-dir", str(self.repo), *args, env=env,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(), timeout)
+        except asyncio.TimeoutError as exc:
+            proc.kill()
+            raise UpdateError(f"git {args[0]}: Zeitüberschreitung") from exc
+        if check and proc.returncode != 0:
+            raise UpdateError(f"git {args[0]}: {(err or out).decode(errors='replace').strip()[:400]}")
+        return out.decode(errors="replace")
+
+    async def _ensure_repo(self):
+        if (self.repo / "HEAD").exists():
+            await self._git("remote", "set-url", "origin", self.cfg.repo)
+            return
+        self.dir.mkdir(parents=True, exist_ok=True)
+        proc = await asyncio.create_subprocess_exec("git", "init", "-q", "--bare", str(self.repo))
+        await proc.wait()
+        await self._git("remote", "add", "origin", self.cfg.repo)
+
+    async def fetch(self) -> str:
+        await self._ensure_repo()
+        ref = f"refs/remotes/origin/{self.cfg.zweig}"
+        await self._git("fetch", "-q", "--no-tags", "origin", f"+refs/heads/{self.cfg.zweig}:{ref}", timeout=300)
+        return (await self._git("rev-parse", ref)).strip()
+
+    async def verify(self, commit: str) -> str:
+        """Signatur gegen die allowed_signers des LAUFENDEN Codes prüfen; Rückgabe: Prüfausgabe."""
+        signers = self.code_root / "deploy" / "allowed_signers"
+        if not signers.is_file():
+            raise UpdateError("deploy/allowed_signers fehlt im laufenden Stand – keine Prüfung möglich")
+        env_args = ["-c", "gpg.format=ssh", "-c", f"gpg.ssh.allowedSignersFile={signers}"]
+        proc = await asyncio.create_subprocess_exec(
+            "git", "--git-dir", str(self.repo), *env_args, "verify-commit", "--raw", commit,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"})
+        out, err = await proc.communicate()
+        text = (err or out).decode(errors="replace").strip()
+        if proc.returncode != 0:
+            raise UpdateError(f"Signatur ungültig oder fehlt für {commit[:10]}: {text[:300] or 'unsigniert'}")
+        return text
+
+    async def prepare(self, commit: str) -> Path:
+        target = self.dir / "code" / commit
+        if (target / "controller" / "__init__.py").is_file():
+            return target
+        tmp = self.dir / "code" / f".{commit}.tmp"
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(parents=True)
+        proc = await asyncio.create_subprocess_exec(
+            "git", "--git-dir", str(self.repo), "archive", "--format=tar", commit,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        data, err = await proc.communicate()
+        if proc.returncode != 0:
+            raise UpdateError(f"git archive: {err.decode(errors='replace')[:300]}")
+        with tarfile.open(fileobj=io.BytesIO(data)) as tf:
+            tf.extractall(tmp, filter="data")
+        # Abhängigkeiten: gleiche requirements → venv des laufenden Stands weiterverwenden
+        req_new = (tmp / "requirements-dev.txt").read_bytes() + (tmp / "requirements.txt").read_bytes()
+        req_cur = b"".join((self.code_root / f).read_bytes() for f in ("requirements-dev.txt", "requirements.txt")
+                           if (self.code_root / f).exists())
+        if req_new != req_cur:
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "venv", str(tmp / ".venv"))
+            await proc.wait()
+            proc = await asyncio.create_subprocess_exec(
+                str(tmp / ".venv" / "bin" / "pip"), "install", "-q", "--disable-pip-version-check",
+                "-r", str(tmp / "requirements-dev.txt"), stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT)
+            out, _ = await proc.communicate()
+            if proc.returncode != 0:
+                raise UpdateError(f"Abhängigkeiten nicht installierbar: {out.decode(errors='replace')[-400:]}")
+        tmp.replace(target)
+        return target
+
+    def python_for(self, code: Path) -> str:
+        venv = code / ".venv" / "bin" / "python"
+        return str(venv) if venv.exists() else sys.executable
+
+    async def run_tests(self, code: Path) -> str:
+        proc = await asyncio.create_subprocess_exec(
+            self.python_for(code), "-m", "pytest", "-q", "-x", cwd=str(code),
+            env={**os.environ, "LIFESPACE_HOME": ""}, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT)
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), self.cfg.test_timeout_s)
+        except asyncio.TimeoutError as exc:
+            proc.kill()
+            raise UpdateError("Tests des neuen Stands: Zeitüberschreitung") from exc
+        text = out.decode(errors="replace")
+        if proc.returncode != 0:
+            raise UpdateError(f"Tests des neuen Stands fehlgeschlagen:\n{text[-1500:]}")
+        return text.strip().splitlines()[-1] if text.strip() else ""
+
+    # -- Gesamtablauf -----------------------------------------------------------
+    def status(self) -> dict:
+        st = read_state(self.home)
+        return {"aktiv": self.cfg.aktiv, "zweig": self.cfg.zweig, "intervall_min": self.cfg.intervall_min,
+                "laufend": st.get("installiert") or "Image", "code": str(self.code_root),
+                "verfuegbar": st.get("verfuegbar"), "gesperrt": st.get("gesperrt", []),
+                "letzte_pruefung": self.letzte_pruefung, "letzter_fehler": self.letzter_fehler,
+                "verlauf": st.get("verlauf", [])[-10:]}
+
+    async def check(self) -> dict:
+        """Nur nachsehen: neuer, signierter Stand verfügbar?"""
+        commit = await self.fetch()
+        st = read_state(self.home)
+        st["verfuegbar"] = commit
+        write_state(self.home, st)
+        self.letzte_pruefung = time.time()
+        neu = commit != st.get("installiert") and commit not in st.get("gesperrt", [])
+        info = {"commit": commit, "neu": neu}
+        if neu:
+            info["signatur"] = await self.verify(commit)
+        return info
+
+    async def check_and_install(self, force: bool = False) -> dict:
+        async with self._lock:
+            try:
+                info = await self.check()
+                if not info["neu"] and not force:
+                    self.letzter_fehler = ""
+                    return {**info, "installiert": False}
+                commit = info["commit"]
+                if not info.get("signatur"):
+                    info["signatur"] = await self.verify(commit)
+                code = await self.prepare(commit)
+                tests = await self.run_tests(code) if self.cfg.tests else "übersprungen"
+                st = read_state(self.home)
+                vorher = st.get("installiert")
+                switch_link(self.home, code)
+                vlink = self.dir / "vorher"
+                vlink.unlink(missing_ok=True)
+                if vorher and (self.dir / "code" / vorher).is_dir():
+                    vlink.symlink_to(self.dir / "code" / vorher)
+                st.update({"installiert": commit, "vorher": vorher, "umgeschaltet": time.time()})
+                st.setdefault("verlauf", []).append({"ts": time.time(), "commit": commit, "vorher": vorher,
+                                                     "tests": tests})
+                write_state(self.home, st)
+                self.letzter_fehler = ""
+                log.info("Aktualisierung auf %s installiert (Tests: %s) – Neustart", commit[:10], tests)
+                if self.publish:
+                    await self.publish("aktualisierung.installiert", {"commit": commit, "vorher": vorher})
+                self.restart_requested.set()
+                return {**info, "installiert": True, "tests": tests}
+            except UpdateError as exc:
+                self.letzter_fehler = str(exc)[:1500]
+                log.warning("Aktualisierung: %s", exc)
+                raise
+
+    async def loop(self):
+        while True:
+            if self.cfg.aktiv:
+                try:
+                    await self.check_and_install()
+                except UpdateError:
+                    pass
+                except Exception:  # noqa: BLE001
+                    log.exception("Aktualisierung")
+            await asyncio.sleep(self.cfg.intervall_min * 60)

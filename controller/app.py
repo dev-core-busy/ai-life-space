@@ -13,7 +13,7 @@ from datetime import datetime
 
 from lifespace import protocol
 
-from . import __version__, settings
+from . import HOME, ROOT, __version__, settings
 from .approvals import ApprovalManager
 from .audit import Audit
 from .config import Config
@@ -29,6 +29,7 @@ from .optimizer import Optimizer, OptimizerError
 from .packages import PackageError, Packages
 from .sandbox import SandboxError, SandboxManager
 from .store import SHARED, Store, StoreError
+from .updater import RESTART_EXIT_CODE, UpdateError, Updater
 
 log = logging.getLogger("controller")
 MOUNT_CHECK_INTERVAL = 5.0
@@ -53,6 +54,9 @@ class Controller:
         self.hardware = HardwareHub(cfg.hardware, cfg.data_dir,
                                     publish=lambda t, d: self.events.publish(t, d, von="controller"))
         self.usage: dict[str, dict[str, float]] = {}   # Skript -> Schnittstelle -> letzte Nutzung
+        self.updater = Updater(cfg.aktualisierung, HOME, ROOT,
+                               publish=lambda t, d: self.events.publish(t, d, von="controller"))
+        self.exit_code = 0
         self.events = EventBus(on_publish=self._on_event)
         self.optimizer = Optimizer(self.sandbox, self.store, cfg.data_dir,
                                    publish=lambda t, d: self.events.publish(t, d, von="controller"),
@@ -93,6 +97,7 @@ class Controller:
         if self.mount.enabled:
             self._tasks.append(asyncio.create_task(self._watch_mount(), name="mount-watch"))
         self._tasks.append(asyncio.create_task(self._scheduler(), name="zeitplan"))
+        self._tasks.append(asyncio.create_task(self.updater.loop(), name="aktualisierung"))
         self.internet.load_lists()
         await self.hardware.start()
         if self.cfg.internet.aktiv and self.cfg.internet.blocklisten:
@@ -124,11 +129,19 @@ class Controller:
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(sig, self._stop.set)
+        restart = asyncio.create_task(self.updater.restart_requested.wait())
+        stop = asyncio.create_task(self._stop.wait())
         try:
-            await self._stop.wait()
+            done, _ = await asyncio.wait({restart, stop}, return_when=asyncio.FIRST_COMPLETED)
+            if restart in done:
+                log.info("Neustart für die Aktualisierung")
+                self.exit_code = RESTART_EXIT_CODE
         finally:
+            restart.cancel()
+            stop.cancel()
             log.info("Controller wird beendet")
             await self.stop()
+        return self.exit_code
 
     async def _start_web(self):
         import uvicorn
@@ -521,6 +534,9 @@ class Controller:
             "script.stop": self._a_stop,
             "script.pause": self._a_pause,
             "script.resume": self._a_resume,
+            "update.status": self._a_upd_status,
+            "update.pruefen": self._a_upd_check,
+            "update.installieren": self._a_upd_install,
             "freigabe.offen": self._a_fg_pending,
             "freigabe.liste": self._a_fg_list,
             "freigabe.entscheiden": self._a_fg_decide,
@@ -637,6 +653,7 @@ class Controller:
     async def _a_status(self, ctx, params):
         return {
             "version": __version__,
+            "code": str(ROOT),
             "life_space": str(self.cfg.life_space_dir),
             "data": str(self.cfg.data_dir),
             "ipc_socket": str(self.cfg.ipc_socket),
@@ -686,6 +703,22 @@ class Controller:
         except SandboxError as exc:
             raise _err(exc) from exc
         return {"name": run.name, "pausiert": False}
+
+    async def _a_upd_status(self, ctx, params):
+        return self.updater.status()
+
+    async def _a_upd_check(self, ctx, params):
+        try:
+            return await self.updater.check()
+        except UpdateError as exc:
+            self.updater.letzter_fehler = str(exc)
+            raise _err(exc) from exc
+
+    async def _a_upd_install(self, ctx, params):
+        try:
+            return await self.updater.check_and_install(force=bool(params.get("erzwingen")))
+        except UpdateError as exc:
+            raise _err(exc) from exc
 
     async def _a_fg_pending(self, ctx, params):
         return self.approvals.pending()
@@ -854,7 +887,7 @@ class Controller:
 
     async def _a_config_set(self, ctx, params):
         try:
-            new_llm, new_fb, new_nl, new_inet, new_hw, new_fg = settings.save(self.cfg, params)
+            new_llm, new_fb, new_nl, new_inet, new_hw, new_fg, new_up = settings.save(self.cfg, params)
         except (ValueError, TypeError) as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
         old_llm = self.llm
@@ -866,6 +899,8 @@ class Controller:
         self.internet.llm = self.llm
         self.cfg.internet = new_inet
         self.internet.cfg = new_inet
+        self.cfg.aktualisierung = new_up
+        self.updater.cfg = new_up
         self.cfg.freigabe = new_fg
         self.approvals.cfg = new_fg
         self.cfg.hardware = new_hw

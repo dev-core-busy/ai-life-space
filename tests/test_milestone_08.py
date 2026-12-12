@@ -1,0 +1,123 @@
+"""Automatische Aktualisierung mit Signaturprüfung und Rücksprung."""
+
+import asyncio
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from controller.supervisor import Supervisor
+from controller.updater import (AktualisierungConfig, UpdateError, Updater, active_code_dir, read_state,
+                                switch_link, update_dir, write_state)
+
+needs_tools = pytest.mark.skipif(not (shutil.which("git") and shutil.which("ssh-keygen")),
+                                 reason="git und ssh-keygen nötig")
+GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "t@example.org",
+           "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "t@example.org"}
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", *args], cwd=cwd, env=GIT_ENV, check=True, capture_output=True, text=True).stdout
+
+
+def keypair(path: Path) -> Path:
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(path)], check=True)
+    return path
+
+
+def commit(repo: Path, msg: str, key: Path | None):
+    (repo / "datei.txt").write_text(msg)
+    git(repo, "add", "-A")
+    args = ["-c", "gpg.format=ssh", "-c", f"user.signingkey={key}.pub", "commit", "-q", "-S", "-m", msg] if key \
+        else ["commit", "-q", "--no-gpg-sign", "-m", msg]
+    git(repo, *args)
+    return git(repo, "rev-parse", "HEAD").strip()
+
+
+@pytest.fixture
+def setup(tmp_path):
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    git(origin, "init", "-q", "-b", "main")
+    (origin / "controller").mkdir()
+    (origin / "controller" / "__init__.py").write_text("")
+    (origin / "requirements.txt").write_text("x\n")
+    (origin / "requirements-dev.txt").write_text("y\n")
+    gut, fremd = keypair(tmp_path / "gut"), keypair(tmp_path / "fremd")
+    laufend = tmp_path / "laufend"                    # gerade laufender Code mit vertrauenswürdiger Liste
+    (laufend / "deploy").mkdir(parents=True)
+    (laufend / "deploy" / "allowed_signers").write_text(
+        f"t@example.org namespaces=\"git\" {' '.join((tmp_path / 'gut.pub').read_text().split()[:2])}\n")
+    (laufend / "requirements.txt").write_text("x\n")
+    (laufend / "requirements-dev.txt").write_text("y\n")
+    home = tmp_path / "home"
+    home.mkdir()
+    up = Updater(AktualisierungConfig(aktiv=True, repo=str(origin), tests=False), home, laufend)
+    return origin, gut, fremd, up, home
+
+
+@needs_tools
+def test_signed_update_installed(setup):
+    origin, gut, _, up, home = setup
+    sha = commit(origin, "v1", gut)
+    r = asyncio.run(up.check_and_install())
+    assert r["installiert"] and r["commit"] == sha and "Good" in r["signatur"]
+    assert active_code_dir(home, Path("/image")) == update_dir(home) / "code" / sha
+    assert read_state(home)["installiert"] == sha and up.restart_requested.is_set()
+    # gleicher Stand: nichts zu tun
+    up.restart_requested.clear()
+    assert asyncio.run(up.check_and_install())["installiert"] is False
+
+
+@needs_tools
+def test_unsigned_and_foreign_rejected(setup):
+    origin, gut, fremd, up, home = setup
+    commit(origin, "unsigniert", None)
+    with pytest.raises(UpdateError, match="Signatur"):
+        asyncio.run(up.check_and_install())
+    commit(origin, "fremd signiert", fremd)
+    with pytest.raises(UpdateError, match="Signatur"):
+        asyncio.run(up.check_and_install())
+    assert active_code_dir(home, Path("/image")) == Path("/image")      # nichts umgeschaltet
+    assert "Signatur" in up.status()["letzter_fehler"]
+
+
+@needs_tools
+def test_new_version_cannot_trust_itself(setup):
+    """Ein Stand, der sich selbst in allowed_signers einträgt, bleibt trotzdem abgelehnt."""
+    origin, _, fremd, up, _ = setup
+    (origin / "deploy").mkdir()
+    (origin / "deploy" / "allowed_signers").write_text(
+        f"t@example.org namespaces=\"git\" {' '.join(Path(str(fremd) + '.pub').read_text().split()[:2])}\n")
+    commit(origin, "selbst vertraut", fremd)
+    with pytest.raises(UpdateError, match="Signatur"):
+        asyncio.run(up.check_and_install())
+
+
+def test_supervisor_rollback(tmp_path):
+    home = tmp_path / "home"
+    code = update_dir(home) / "code"
+    for name in ("alt", "neu"):
+        (code / name / "controller").mkdir(parents=True)
+        (code / name / "controller" / "__init__.py").write_text("")
+    switch_link(home, code / "neu")
+    import time
+    write_state(home, {"installiert": "neu", "vorher": "alt", "umgeschaltet": time.time()})
+    sup = Supervisor([], None)
+    sup.home, sup.image_root = home, tmp_path / "image"
+    assert sup.command()[1] == str(code / "neu")
+    for _ in range(3):
+        sup.rollback_if_unstable()
+    st = read_state(home)
+    assert st["installiert"] == "alt" and "neu" in st["gesperrt"]
+    assert sup.command()[1] == str(code / "alt")
+
+
+def test_active_code_dir_fallback(tmp_path):
+    assert active_code_dir(tmp_path, Path("/image")) == Path("/image")
+    (update_dir(tmp_path)).mkdir(parents=True)
+    (update_dir(tmp_path) / "aktiv").symlink_to(tmp_path / "gibts-nicht")
+    assert active_code_dir(tmp_path, Path("/image")) == Path("/image")

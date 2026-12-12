@@ -7,7 +7,7 @@ Der Controller ist eine Weboberfläche; das ganze System läuft in einem Docker-
 
 Spezifikation: [`projekt-anweisung.md`](projekt-anweisung.md) · Version: [`VERSION`](VERSION)
 
-## Stand 0.7
+## Stand 0.8
 
 - **Weboberfläche** (http://127.0.0.1:8080/, Bereiche als Klapp-Container, Hell/Dunkel): Skripte starten/beenden mit Live-Status und
   Ausgabe, Selbstoptimierung (Historie, Messwerte, Rücknahme), Ereignisse und Gedächtnis,
@@ -20,6 +20,11 @@ Spezifikation: [`projekt-anweisung.md`](projekt-anweisung.md) · Version: [`VERS
   Jede Domain – auch bei Weiterleitungen – wird geprüft: manuelle Festlegung, Blocklisten (HaGeZi TIF,
   URLhaus), KI-Bewertung durch das LLM (je Domain zwischengespeichert). Verlauf und Urteile in der
   Oberfläche. Suche: DuckDuckGo (ohne Key, lehnt automatisierte Anfragen aber oft ab), SearXNG oder Brave.
+- **Automatische Aktualisierung mit signierten Commits:** Der Container holt den Stand von `main`
+  (Read-only-Deploy-Key) und übernimmt ihn nur mit gültiger SSH-Signatur – geprüft gegen
+  `deploy/allowed_signers` der laufenden Version. Der neue Stand wird getestet, aktiviert und der
+  Controller neu gestartet; ist er instabil, springt der Supervisor zurück und sperrt ihn.
+  Konfiguration, Daten und `life-space/` bleiben dabei unberührt (`LIFESPACE_HOME`).
 - **Ressourcen-Limits und eigener Skript-Benutzer:** Kernel-Limits (Arbeitsspeicher, CPU-Zeit,
   Prozesse, Dateigröße, CPU-Priorität) global und je Skript im Manifest (nur verschärfbar). Im
   Container laufen Skripte als Benutzer `skript` ohne Geräte-Gruppen; Start und Signale nur über
