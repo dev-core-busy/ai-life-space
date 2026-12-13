@@ -115,8 +115,19 @@ def test_events_pubsub(ext):
 
 def test_events_wait(ext):
     sender = Client(str(ext.cfg.ipc_socket))
-    threading.Timer(0.3, lambda: sender.call("events.publish", {"topic": "befehl.los", "data": 1})).start()
-    ev = lifespace.events.wait("befehl.*", timeout=5)
+    fertig = threading.Event()
+
+    def senden():
+        # Wiederholt senden, bis wait() es hat: unter Last (Tests im laufenden Container) kann das Abo
+        # später stehen als ein einzelnes, fest getaktetes Ereignis.
+        while not fertig.wait(0.3):
+            sender.call("events.publish", {"topic": "befehl.los", "data": 1})
+
+    t = threading.Thread(target=senden, daemon=True)
+    t.start()
+    ev = lifespace.events.wait("befehl.*", timeout=10)
+    fertig.set()
+    t.join(5)
     assert ev and ev["topic"] == "befehl.los" and ev["data"] == 1
     assert lifespace.events.wait("nie.*", timeout=0.2) is None
     sender.close()
