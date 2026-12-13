@@ -94,9 +94,11 @@ def test_dialog_verlauf_begrenzt(tmp_path, monkeypatch):
 
 def test_behauptete_grenzen():
     for t in ("Ich kann leider keine Bilder aus dem Internet laden.", "Ich bin ein textbasiertes System.",
-              "Darauf habe ich keinen Zugriff.", "Das liegt außerhalb meiner Fähigkeiten."):
+              "Darauf habe ich keinen Zugriff.", "Das liegt außerhalb meiner Fähigkeiten.",
+              "Ich zeige keine Bilder direkt – hier arbeitet nur Text.", "Bilder kann ich hier nicht anzeigen."):
         assert kg.behauptete_grenze(t), t
-    for t in ("Ich kann dir gern helfen.", "Das Bild zeigt einen Hund.", "Gern, hier ist die Antwort."):
+    for t in ("Ich kann dir gern helfen.", "Das Bild zeigt einen Hund.", "Gern, hier ist die Antwort.",
+              "Das Bild zeigt nur Text auf einem Schild.", "Das kann ich dir gern zeigen."):
         assert not kg.behauptete_grenze(t), t
 
 
@@ -106,3 +108,44 @@ def test_anteil_geist():
     niedrig = kg.anteil_geist("Paris ist die Hauptstadt von Frankreich und liegt an der Seine.", eigenes, "Hauptstadt?")
     assert hoch > 0.3 and niedrig == 0.0
     assert kg.anteil_geist("Ja.", eigenes) is None
+
+
+def lade_geist(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("geist_test", Path(__file__).resolve().parent.parent / "examples/geist/main.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_dialog_handelt_wirklich_und_zeigt_bild(monkeypatch):
+    """„Lade ein Wolkenbild und zeig es“: Bild wird gesucht, geladen, angesehen und der Antwort beigelegt."""
+    import json as _json
+    g = lade_geist(monkeypatch)
+    png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"1" * 200).decode()
+    commons = {"query": {"pages": {"1": {"title": "File:Wolke.jpg", "imageinfo": [{
+        "thumburl": "https://upload.wikimedia.org/x/thumb/a/Wolke.jpg/500px-Wolke.jpg", "mime": "image/jpeg",
+        "descriptionurl": "https://commons.wikimedia.org/wiki/File:Wolke.jpg"}]}}}}
+    abrufe = []
+
+    def fetch(url, mode="text", **_):
+        abrufe.append(url)
+        if "api.php" in url:
+            return {"text": _json.dumps(commons)}
+        return {"content_type": "image/png", "data_base64": png}
+    monkeypatch.setattr(g.lifespace.web, "fetch", fetch)
+    monkeypatch.setattr(g.lifespace.llm, "see", lambda daten, frage, media_type="": "Eine Haufenwolke vor blauem Himmel.")
+    plaene = iter([{"aktion": "bild_suchen", "eingabe": "Wolken"}, {"aktion": "antworten"}])
+    monkeypatch.setattr(g.kg, "frage_json", lambda *a, **k: next(plaene, {"aktion": "antworten"}))
+    g.gesehen.clear()
+    getan = g.handeln("Lade ein zufälliges Wolkenbild und zeig es mir", "mensch", [])
+    assert len(getan) == 1 and "Haufenwolke" in getan[0] and "Wolke.jpg" in getan[0]
+    assert g.gesehen and g.gesehen[0]["base64"] == png and g.gesehen[0]["typ"] == "image/png"
+    assert any("api.php" in u for u in abrufe) and any("500px" in u for u in abrufe)
+
+
+def test_dialog_ohne_handlung_bei_unbrauchbarem_plan(monkeypatch):
+    g = lade_geist(monkeypatch)
+    monkeypatch.setattr(g.kg, "frage_json", lambda *a, **k: ["kein", "plan"])
+    assert g.handeln("Wie geht es dir?", "mensch", []) == []

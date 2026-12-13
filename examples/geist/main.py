@@ -95,11 +95,23 @@ def dialog(k: dict, st: dict):
     person = str(k["daten"].get("von") or ("stimme" if k["typ"] == "sprache" else "mensch"))
     pkey = f"person:{person}"
     bild = lifespace.memory.get(pkey, {}, geteilt=True) or {}
-    verlauf = (kg.selbst("dialogverlauf", []) or [])[-8:]
+    # Frühere Antworten mit (falschen) Selbstbeschränkungen nicht weiter als Vorbild mitgeben
+    verlauf = [m for m in (kg.selbst("dialogverlauf", []) or [])[-8:]
+               if isinstance(m, dict) and not (m.get("role") == "assistant" and kg.behauptete_grenze(str(m.get("content"))))]
     gesehen.clear()
     kontext = kg.kontextblock(text, int(st.get("gedaechtnis_k", 5)))
     if (bilder := bilder_im_text(text)):
         kontext += "\n\nVon dir gerade angesehen (du hast das Bild wirklich geladen und gesehen):\n" + bilder
+    try:
+        getan = handeln(text, person, verlauf)
+    except lifespace.LifespaceError as exc:
+        getan = [f"Handlung fehlgeschlagen: {exc.message}"]
+    if getan:
+        kontext += ("\n\nIN DIESEM ZUG WIRKLICH AUSGEFÜHRT (nur darauf stützen):\n" + "\n".join(getan))
+    kontext += ("\n\nWICHTIG: Behaupte keine Handlung, die oben nicht steht, und beschreibe kein Bild, das du "
+                "nicht wirklich angesehen hast. "
+                + ("Die geladenen Bilder erscheinen im Chat automatisch unter deiner Antwort – du zeigst sie also."
+                   if gesehen else "In diesem Zug hast du kein Bild geladen."))
     system = systemprompt(st) + "\n\n" + kontext
     if bild.get("notizen"):
         system += f"\n\nWas du über {person} weißt: " + "; ".join(bild["notizen"][-8:])
@@ -146,6 +158,7 @@ WERKZEUGE = """Werkzeuge (genau eines je Schritt):
 - erinnern: im eigenen Gedächtnis suchen, eingabe = Stichworte
 - merken: Wissen dauerhaft speichern, eingabe = Text
 - faehigkeit: vorhandene Fähigkeit ausführen, eingabe = {"name": …, "argumente": {…}}
+- bild_suchen: passendes Bild finden, laden und ansehen, eingabe = Suchbegriff
 - bild_ansehen: Bild aus dem Internet laden und ansehen, eingabe = {"url": …, "frage": "was soll ich darauf erkennen"}
 - faehigkeit_lernen: neue Fähigkeit (Python-Funktion) lernen lassen, eingabe = Beschreibung
 - skript_anlegen: eigenes neues Skript (dauerhafte Aufgabe, eigenes Modul) entwickeln und starten,
@@ -189,6 +202,9 @@ def werkzeug(aktion: str, eingabe) -> str:
             return json.dumps(ev.get("data"), ensure_ascii=False)[:2000]
         if aktion == "skript_anlegen":
             return skript_anlegen(eingabe if isinstance(eingabe, dict) else json.loads(str(eingabe)))
+        if aktion == "bild_suchen":
+            e = eingabe if isinstance(eingabe, dict) else {"begriff": str(eingabe)}
+            return bild_suchen(str(e.get("begriff") or e.get("suchbegriff") or ""), str(e.get("frage") or ""))
         if aktion == "bild_ansehen":
             e = eingabe if isinstance(eingabe, dict) else {"url": str(eingabe)}
             return bild_ansehen(str(e.get("url") or ""), str(e.get("frage") or "Beschreibe das Bild."))
@@ -287,6 +303,58 @@ def antwort_senden(daten: dict):
     except lifespace.LifespaceError:
         lifespace.events.publish("dialog.antwort", {**daten, "bilder": [{"quelle": b["quelle"], "typ": b["typ"]}
                                                                          for b in gesehen]})
+
+
+def bild_suchen(begriff: str, frage: str = "") -> str:
+    """Passendes Bild über Wikimedia Commons finden (freie Bilder), laden, ansehen – es erscheint im Chat."""
+    import random
+    import urllib.parse
+    begriff = str(begriff or "").strip()[:200]
+    if not begriff:
+        return "Kein Suchbegriff"
+    api = ("https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6"
+           f"&gsrlimit=30&gsrsearch={urllib.parse.quote('filetype:bitmap ' + begriff)}"
+           "&prop=imageinfo&iiprop=url|mime&iiurlwidth=500")      # Vorschau ~25–80 KB: passt in den Chat
+    daten = kg.json_aus(lifespace.web.fetch(api).get("text") or "", {}) or {}
+    seiten = [p for p in ((daten.get("query") or {}).get("pages") or {}).values()
+              if isinstance(p, dict) and "/thumb/" in str((p.get("imageinfo") or [{}])[0].get("thumburl") or "")
+              and (p["imageinfo"][0].get("mime") or "") in ("image/jpeg", "image/png", "image/webp")]
+    if not seiten:
+        return f"Kein passendes Bild zu „{begriff}“ gefunden"
+    wahl = random.choice(seiten)
+    info = wahl["imageinfo"][0]
+    befund = bild_ansehen(info["thumburl"], frage or f"Beschreibe genau, was auf diesem Bild ({begriff}) zu sehen ist.")
+    return f"Bild „{wahl.get('title', '')}“ ({info.get('descriptionurl', info['thumburl'])}) geladen und angesehen: {befund}"
+
+
+DIALOG_WERKZEUGE = """- bild_suchen: passendes Bild im Internet finden, laden, selbst ansehen und im Chat zeigen, eingabe = Suchbegriff
+- bild_ansehen: Bild unter einer bekannten URL laden, ansehen und im Chat zeigen, eingabe = {"url": …, "frage": …}
+- suchen: Websuche, eingabe = Suchbegriff
+- lesen: Webseite lesen, eingabe = URL
+- erinnern: im eigenen Gedächtnis suchen, eingabe = Stichworte
+- antworten: nichts (mehr) zu tun – jetzt antworten"""
+DIALOG_AKTIONEN = {"bild_suchen", "bild_ansehen", "suchen", "lesen", "erinnern"}
+
+
+def handeln(text: str, person: str, verlauf: list) -> list[str]:
+    """Vor der Antwort wirklich handeln (bis zu 3 Schritte) – statt Handlungen nur zu behaupten."""
+    protokoll: list[str] = []
+    vorher = "\n".join(f"{m.get('role')}: {str(m.get('content'))[:300]}" for m in verlauf[-4:] if isinstance(m, dict))
+    for _ in range(3):
+        plan = kg.frage_json(
+            f"Bisheriges Gespräch:\n{vorher or '–'}\n\n{person} schreibt jetzt: {text}\n\n"
+            f"Deine Werkzeuge:\n{DIALOG_WERKZEUGE}\n\nSchon in diesem Zug ausgeführt:\n"
+            + ("\n".join(protokoll) or "nichts") +
+            "\n\nBraucht die Bitte (noch) eine echte Handlung, bevor du antwortest – etwas suchen, lesen, "
+            "ein Bild finden und zeigen? Wähle genau ein Werkzeug, sonst „antworten“. "
+            'JSON: {"aktion": "…", "eingabe": …}', {"aktion": "antworten"})
+        aktion = str(plan.get("aktion") or "") if isinstance(plan, dict) else ""
+        if aktion not in DIALOG_AKTIONEN:
+            break
+        eingabe = plan.get("eingabe")
+        beobachtung = werkzeug(aktion, eingabe)
+        protokoll.append(f"{aktion}({str(eingabe)[:150]}) → {beobachtung[:1500]}")
+    return protokoll
 
 
 def bilder_im_text(text: str) -> str:

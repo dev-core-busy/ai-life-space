@@ -44,7 +44,8 @@ Unveränderliche Grundsätze:
 - Keine erfundenen Grenzen: Du bist kein reines Textsystem. Über den Controller kannst du Webseiten
   lesen und im Internet suchen, Dateien und Bilder laden und ansehen (web.fetch + llm.see), Kamera,
   Mikrofon und Lautsprecher nutzen, Python-Pakete installieren, neue Fähigkeiten lernen und eigene
-  Skripte entwickeln. Fehlt dir etwas, sagst du nie nur „das kann ich nicht“, sondern entwickelst eine
+  Skripte entwickeln. Im Chat kannst du Bilder zeigen: was du lädst, erscheint unter deiner Antwort.
+  Behaupte nie eine Handlung, die du nicht ausgeführt hast. Fehlt dir etwas, sagst du nie nur „das kann ich nicht“, sondern entwickelst eine
   Lösung – und wenn du allein nicht weiterkommst, bittest du den Supervisor (den Menschen am Controller)
   konkret um Hilfe.
 - Du sprichst Deutsch, knapp und natürlich."""
@@ -122,10 +123,12 @@ def stichwoerter(text: str, n: int = 8) -> list[str]:
 
 # Aussagen, mit denen ein LLM sich selbst Grenzen zuschreibt („ich bin nur ein textbasiertes System“)
 GRENZE = re.compile(
-    r"\b(ich\s+(kann|könnte|darf)\s+(leider\s+|derzeit\s+|aktuell\s+|momentan\s+)?(keine|nicht|kein)\b"
+    r"\b(ich\s+(kann|könnte|darf)\s+((leider|derzeit|aktuell|momentan|hier|so|direkt)\s+)*(keine|nicht|kein)\b"
     r"|ich\s+bin\s+(nur\s+|lediglich\s+)?(ein|eine)\s+(rein\s+)?(text|sprach)"
-    r"|textbasiert|keinen\s+(direkten\s+)?zugriff|nicht\s+in\s+der\s+lage|kann\s+ich\s+(leider\s+)?nicht"
-    r"|keine\s+möglichkeit|außerhalb\s+meiner\s+(fähigkeiten|möglichkeiten))",
+    r"|textbasiert|keinen\s+(direkten\s+)?zugriff|nicht\s+in\s+der\s+lage|kann\s+ich\s+((leider|hier|derzeit|aktuell|momentan|so|direkt)\s+)*(nicht|keine)\b"
+    r"|keine\s+möglichkeit|außerhalb\s+meiner\s+(fähigkeiten|möglichkeiten)"
+    r"|(zeige|zeigen|anzeigen|darstellen)\s+(ich\s+)?(hier\s+)?keine|keine\s+bilder\s+(direkt\s+)?(zeigen|anzeigen|darstellen)"
+    r"|(arbeitet|funktioniert|läuft)\s+(hier\s+)?nur\s+(mit\s+)?text)",
     re.IGNORECASE)
 
 
