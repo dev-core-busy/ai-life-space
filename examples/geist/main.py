@@ -109,6 +109,8 @@ WERKZEUGE = """Werkzeuge (genau eines je Schritt):
 - merken: Wissen dauerhaft speichern, eingabe = Text
 - faehigkeit: vorhandene Fähigkeit ausführen, eingabe = {"name": …, "argumente": {…}}
 - faehigkeit_lernen: neue Fähigkeit (Python-Funktion) lernen lassen, eingabe = Beschreibung
+- skript_anlegen: eigenes neues Skript (dauerhafte Aufgabe, eigenes Modul) entwickeln und starten,
+  eingabe = {"name": "kleinbuchstaben_name", "zweck": "was es dauerhaft tun soll"}
 - fertig: Ziel abschließen, eingabe = Ergebnis (oder Begründung, warum nicht erreichbar)"""
 
 
@@ -130,12 +132,56 @@ def werkzeug(aktion: str, eingabe) -> str:
             lifespace.events.publish("faehigkeit.ausfuehren", {"name": e.get("name"), "argumente": e.get("argumente", {})})
             ev = lifespace.events.wait("faehigkeit.ergebnis", timeout=60)
             return json.dumps((ev or {}).get("data"), ensure_ascii=False)[:2000] if ev else "keine Antwort"
+        if aktion == "skript_anlegen":
+            return skript_anlegen(eingabe if isinstance(eingabe, dict) else json.loads(str(eingabe)))
         if aktion == "faehigkeit_lernen":
             lifespace.events.publish("faehigkeit.lernen", {"beschreibung": str(eingabe)})
             return "Lernauftrag erteilt (Ergebnis kommt später als Ereignis)"
     except Exception as exc:  # noqa: BLE001 – Fehler sind Information für den nächsten Schritt
         return f"Fehler: {exc}"
     return f"unbekanntes Werkzeug {aktion!r}"
+
+
+SKRIPT_VORLAGE = """Ein Skript läuft isoliert und erreicht alles nur über das SDK `lifespace`:
+lifespace.llm.ask(text) / llm.chat(nachrichten), lifespace.web.fetch(url)["text"], lifespace.web.search(text),
+lifespace.memory.get/set(schluessel, wert, geteilt=True), lifespace.events.publish(thema, daten) /
+subscribe(muster, handler) / wait(muster, timeout), from lifespace import kognition as kg (kg.merke(text, typ=…),
+kg.erinnere(anfrage), kg.frage_json(prompt, standard)). Kein Netz, keine Dateien außerhalb des eigenen Ordners.
+Fehler abfangen, kurz ausgeben (print), sparsam mit dem LLM umgehen."""
+
+
+def skript_anlegen(e: dict) -> str:
+    import ast
+    import re
+    name = str(e.get("name") or "").strip().lower()
+    if not re.fullmatch(r"[a-z][a-z0-9_]{2,30}", name):
+        return "Fehler: Name muss aus 3–31 Kleinbuchstaben, Ziffern oder _ bestehen"
+    plan = kg.frage_json(
+        f"Entwickle ein neues Python-Skript namens {name}. Zweck: {e.get('zweck')}\n\n{SKRIPT_VORLAGE}\n\n"
+        "Lege fest, wann es laufen soll: dauerhaft (autostart), per Zeitplan (Cron, z. B. '0 * * * *') oder bei "
+        "Ereignissen (ausloeser, z. B. ['dialog.eingabe']). "
+        '{"code": "…vollständiger Quelltext von main.py…", "ziel": "…", "zeitplan": "", "ausloeser": [], '
+        '"autostart": false}', {})
+    code = str((plan or {}).get("code") or "")
+    try:
+        ast.parse(code)
+    except SyntaxError as exc:
+        return f"Fehler: Quelltext ungültig ({exc.msg})"
+    manifest = {"ziel": str(plan.get("ziel") or e.get("zweck") or "")[:300], "neustart": "bei_fehler",
+                "limits": {"ram_mb": 512}}
+    if plan.get("zeitplan"):
+        manifest["zeitplan"] = str(plan["zeitplan"])
+    if isinstance(plan.get("ausloeser"), list) and plan["ausloeser"]:
+        manifest["ausloeser"] = [str(a) for a in plan["ausloeser"]][:5]
+    if plan.get("autostart"):
+        manifest["autostart"] = True
+    try:
+        erg = lifespace.process.spawn(name, {"main.py": code}, manifest=manifest)
+    except lifespace.LifespaceError as exc:
+        return f"Fehler: {exc.message}"
+    kg.merke(f"Ich habe ein eigenes Skript entwickelt: {name} – {manifest['ziel']}", typ="lernen",
+             quelle="geist", wichtigkeit=7)
+    return f"Skript {name} angelegt und gestartet ({'läuft' if erg.get('gestartet') else 'wartet'})"
 
 
 def ziel_verfolgen(k: dict, st: dict):

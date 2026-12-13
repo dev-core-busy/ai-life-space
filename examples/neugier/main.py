@@ -50,7 +50,8 @@ def main():
     vorschlaege = kg.frage_json(
         f"{kg.KERN}\n\n{kontext}\n\nSchlage 5 neue, konkrete Lernziele vor, die mich in Richtung eines "
         "selbstständigen, verständigen Gesprächspartners weiterbringen und die ich mit meinen Werkzeugen "
-        "(Websuche, Webseiten lesen, Gedächtnis, Fähigkeiten als Python-Funktionen lernen) in wenigen "
+        "(Websuche, Webseiten lesen, Gedächtnis, Fähigkeiten als Python-Funktionen lernen, eigene "
+        "dauerhafte Skripte entwickeln) in wenigen "
         "Schritten erreichen kann. Ziele über die eigene interne Verwaltung (Warteschlangen, IDs, "
         "Puffer, Validierung) sind ausgeschlossen – es geht um die Welt, Menschen, Wissen und echtes "
         "Können. Mische Kategorien: wissen, faehigkeit, selbsterkenntnis, sozial. "

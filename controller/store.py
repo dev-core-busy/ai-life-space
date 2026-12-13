@@ -19,6 +19,19 @@ CREATE TABLE IF NOT EXISTS memory (
     updated REAL NOT NULL,
     PRIMARY KEY (script, key)
 );
+CREATE TABLE IF NOT EXISTS zeitreihe (
+    ts REAL NOT NULL,
+    name TEXT NOT NULL,
+    wert REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS zeitreihe_name_ts ON zeitreihe (name, ts);
+CREATE TABLE IF NOT EXISTS herkunft (
+    script TEXT PRIMARY KEY,
+    art TEXT NOT NULL,
+    von TEXT,
+    erstellt REAL NOT NULL,
+    ziel TEXT
+);
 CREATE TABLE IF NOT EXISTS optimierung (
     id INTEGER PRIMARY KEY,
     ts REAL NOT NULL,
@@ -104,6 +117,29 @@ class Store:
     def mem_overview(self) -> list[dict]:
         rows = self._q("SELECT script, COUNT(*), MAX(updated) FROM memory GROUP BY script ORDER BY script")
         return [{"skript": s, "eintraege": n, "geaendert": u} for s, n, u in rows]
+
+    # -- Zeitreihen (vom Controller gemessen, für das Dashboard) --------------
+    def reihe_schreiben(self, werte: dict[str, float], ts: float | None = None):
+        ts = ts or time.time()
+        with self._lock:
+            self._db.executemany("INSERT INTO zeitreihe (ts, name, wert) VALUES (?,?,?)",
+                                 [(ts, k, float(v)) for k, v in werte.items() if v is not None])
+            self._db.execute("DELETE FROM zeitreihe WHERE ts < ?", (ts - 30 * 86400,))
+
+    def reihen(self, seit: float) -> dict[str, list]:
+        out: dict[str, list] = {}
+        for ts, name, wert in self._q("SELECT ts, name, wert FROM zeitreihe WHERE ts >= ? ORDER BY ts", (seit,)):
+            out.setdefault(name, []).append([round(ts), wert])
+        return out
+
+    # -- Herkunft der Skripte (nicht von Skripten fälschbar) ------------------
+    def herkunft_setzen(self, script: str, art: str, von: str | None, ziel: str = ""):
+        self._q("INSERT INTO herkunft (script, art, von, erstellt, ziel) VALUES (?,?,?,?,?) "
+                "ON CONFLICT(script) DO NOTHING", (script, art, von, time.time(), ziel[:300]))
+
+    def herkunft(self) -> dict[str, dict]:
+        return {s: {"art": a, "von": v, "erstellt": e, "ziel": z}
+                for s, a, v, e, z in self._q("SELECT script, art, von, erstellt, ziel FROM herkunft")}
 
     # -- Optimierung ----------------------------------------------------------
     def opt_add(self, script: str, beschreibung: str, status: str, **fields) -> int:

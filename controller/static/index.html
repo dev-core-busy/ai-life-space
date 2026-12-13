@@ -17,7 +17,7 @@
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) { --bg: #14171c; --panel: #1c2027; --text: #e6e9ee; --muted: #9aa3af; --line: #2c323b; --accent: #5b93f0; color-scheme: dark; }
   }
-  #theme { margin-left: 12px; background: none; border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px;
+  #theme { margin-left: 8px; background: none; border: 1px solid var(--line); border-radius: 6px; padding: 0; width: 30px; height: 28px;
            color: var(--muted); cursor: pointer; font: inherit; font-size: 12px; }
   * { box-sizing: border-box; }
   body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
@@ -30,23 +30,52 @@
                font: inherit; white-space: nowrap; }
   nav button.active { color: var(--text); font-weight: 600; }
   #fg-badge + #live { margin-left: 12px; }
-  #pause-btn { margin-left: auto; font: inherit; font-weight: 600; font-size: 13px; padding: 5px 14px; border-radius: 6px;
+  #pause-btn { margin-left: auto; font: inherit; font-size: 14px; line-height: 1; padding: 0; width: 30px; height: 28px; border-radius: 6px;
                border: 1px solid var(--err); background: var(--err); color: #fff; cursor: pointer; white-space: nowrap; }
   #pause-btn.paused { background: var(--ok); border-color: var(--ok); }
   #pause-btn + #fg-badge, #pause-btn + #fg-badge + #live { margin-left: 12px; }
   #pause-banner { position: sticky; top: 56px; z-index: 1; text-align: center; font-weight: 600;
                   background: color-mix(in srgb, var(--err) 18%, var(--panel)); border: 1px solid var(--err); }
-  #live { margin-left: auto; font-size: 12px; color: var(--muted); }
-  #live::before { content: "●"; margin-right: 6px; color: var(--err); }
-  #live.on::before { color: var(--ok); }
+  #live { margin-left: 10px; width: 12px; height: 12px; border-radius: 50%; background: var(--err); flex-shrink: 0;
+          cursor: help; box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 0%, var(--panel)); }
+  #live.gelb { background: #e0a400; }
+  #live.gruen { background: var(--ok); }
   main { padding: 20px; max-width: 1200px; margin: 0 auto; }
   section { display: none; } section.active { display: block; }
+  :root { --series-1: #257de0; --series-2: #f47230; --st-gut: #1f8a4c; --st-warn: #b7791f; --st-krit: #c0392b; --st-leer: #9aa3af; }
+  :root[data-theme="dark"] { --series-1: #338ced; --series-2: #e76624; --st-gut: #0aac23; --st-warn: #d28e05; --st-krit: #eb6263; --st-leer: #6b7280; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --series-1: #338ced; --series-2: #e76624; --st-gut: #0aac23; --st-warn: #d28e05; --st-krit: #eb6263; --st-leer: #6b7280; }
+  }
+  .viz-hero { display: grid; grid-template-columns: 260px 1fr; gap: 20px; align-items: center; }
+  .viz-zahl { font-size: 44px; font-weight: 700; line-height: 1; }
+  .viz-stufen { display: flex; gap: 2px; height: 14px; margin-top: 12px; border-radius: 4px; overflow: hidden; }
+  .viz-stufen div { height: 100%; }
+  .viz-legende { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 6px; font-size: 12px; color: var(--muted); }
+  .viz-legende i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+  .viz-kacheln { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 8px; }
+  .viz-kachel { border: 1px solid var(--line); border-left: 4px solid var(--st-leer); border-radius: 6px; padding: 8px 10px; }
+  .viz-kachel.kausal { border-left-color: var(--st-gut); } .viz-kachel.nominell { border-left-color: var(--st-warn); }
+  .viz-kachel.fehlt { border-left-color: var(--st-krit); }
+  .viz-kachel b { font-size: 13px; } .viz-kachel .muted { font-size: 12px; margin-top: 2px; }
+  .viz-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; margin-top: 10px; }
+  .viz-karte h3 { font-size: 13px; margin: 0 0 2px; } .viz-karte .muted { font-size: 12px; }
+  .viz-chart svg { display: block; width: 100%; overflow: visible; }
+  .viz-chart text { font-size: 11px; fill: var(--muted); }
+  #viz-tip { position: fixed; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+             padding: 6px 9px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.15); display: none; z-index: 10; }
+  .viz-balken { display: grid; grid-template-columns: 110px 1fr 50px; gap: 6px 10px; align-items: center; font-size: 13px; }
+  .viz-balken .spur { background: var(--bg); border-radius: 4px; height: 10px; }
+  .viz-balken .spur div { background: var(--series-1); height: 10px; border-radius: 4px; }
   /* Klapp-Container: jedes Panel mit Überschrift */
   .panel-head h2 { cursor: pointer; user-select: none; }
   .panel-head h2:hover { color: var(--accent); }
   .fold-icon { display: inline-block; width: 12px; margin-right: 8px; font-size: 12px; text-align: center;
                color: var(--muted); transition: transform .15s; transform: rotate(90deg); }
   .panel.collapsed .fold-icon { transform: none; }
+  .panel.gruppe > h2 { font-size: 16px; }
+  .gruppe-inhalt > .panel { background: var(--bg); margin: 10px 0 0; }
+  .gruppe-inhalt > .panel:first-child { margin-top: 4px; }
   .panel.collapsed > :not(.panel-head) { display: none !important; }
   .panel.collapsed .panel-head { margin-bottom: 0; }
   .panel.collapsed .row.panel-head > :not(h2) { display: none; }
@@ -85,35 +114,58 @@
 <header>
   <h1>ai-life-space</h1><span class="version" id="version"></span>
   <nav>
+    <button data-tab="dashboard">Dashboard</button>
     <button data-tab="skripte">Skripte</button>
     <button data-tab="geist">Geist</button>
     <button data-tab="optimierung">Selbstoptimierung</button>
     <button data-tab="ereignisse">Ereignisse</button>
     <button data-tab="git">Versionierung</button>
-    <button data-tab="hardware">Hardware</button>
     <button data-tab="config">Konfiguration</button>
     <button data-tab="audit">Audit-Log</button>
     <button id="fold-all" title="Alle Container dieser Seite auf- bzw. zuklappen">⇕</button>
   </nav>
-  <button id="pause-btn" title="Hält alle Skripte, Zeitpläne, Auslöser und Hardware an">⏸ Pause</button>
+  <button id="pause-btn" title="Pause: hält alle Skripte, Zeitpläne, Auslöser, Hardware und Aktualisierungen an">⏸</button>
   <button id="fg-badge" class="badge warn" style="display:none;margin-left:auto;border:0;cursor:pointer;font:inherit;font-size:12px"></button>
-  <span id="live">getrennt</span>
+  <span id="live" title="Keine Verbindung zum Controller"></span>
   <button id="theme" title="Farbschema wechseln"></button>
 </header>
 <main>
   <div id="pause-banner" class="alert" hidden></div>
+  <!-- Dashboard -->
+  <section id="dashboard">
+    <div class="cards">
+      <div class="card"><div class="label">LLM</div><div class="value" id="c-llm">–</div></div>
+      <div class="card"><div class="label">LLM-Verbrauch heute</div><div class="value" id="c-usage">–</div></div>
+      <div class="card"><div class="label">Skripte aktiv</div><div class="value" id="c-running">–</div></div>
+      <div class="card"><div class="label">Netzlaufwerk</div><div class="value" id="c-mount">–</div></div>
+    </div>
+    <div class="panel" id="p-bewusstsein">
+      <h2>Funktionale Bewusstseins-Indikatoren</h2>
+      <div class="viz-hero">
+        <div><div class="viz-zahl" id="d-kausal">–</div><div class="muted">von <span id="d-gesamt">14</span> Indikatoren kausal belegt</div>
+          <div class="viz-stufen" id="d-stufen"></div><div class="viz-legende" id="d-legende"></div></div>
+        <div class="viz-chart" id="d-verlauf"></div>
+      </div>
+      <div class="muted" style="margin-top:8px">Architektur-Eigenschaften nach führenden Bewusstseinstheorien (Butlin, Long u. a. 2023).
+        Nur „kausal“ zählt – und auch das ist <b>kein</b> Nachweis von Bewusstsein oder Erleben.</div>
+    </div>
+    <div class="panel" id="p-ind-kacheln"><h2>Indikatoren im Einzelnen</h2><div class="viz-kacheln" id="d-kacheln"></div></div>
+    <div class="panel" id="p-messgroessen">
+      <div class="row"><h2 style="margin:0">Messgrößen im Verlauf</h2>
+        <select id="d-zeitraum" style="width:auto;margin-left:auto"><option value="6">6 Stunden</option>
+          <option value="24" selected>24 Stunden</option><option value="168">7 Tage</option><option value="720">30 Tage</option></select></div>
+      <div class="viz-grid" id="d-charts"></div>
+    </div>
+    <div class="panel" id="p-bedarf"><h2>Bedürfnisse und Stimmung (Homöostase)</h2><div id="d-bedarf"></div></div>
+    <div class="panel" id="p-selbst"><h2>Selbst entwickelt</h2><div id="d-selbst"></div></div>
+  </section>
+
   <!-- Skripte -->
   <section id="skripte">
     <div id="sperre" class="alert" hidden></div>
     <div class="panel" id="p-freigaben" hidden>
       <h2>Offene Freigaben <span class="muted" style="font-weight:400">– Human-in-the-Loop</span></h2>
       <div id="fg-list"></div>
-    </div>
-    <div class="cards">
-      <div class="card"><div class="label">LLM</div><div class="value" id="c-llm">–</div></div>
-      <div class="card"><div class="label">LLM-Verbrauch heute</div><div class="value" id="c-usage">–</div></div>
-      <div class="card"><div class="label">Skripte aktiv</div><div class="value" id="c-running">–</div></div>
-      <div class="card"><div class="label">Netzlaufwerk</div><div class="value" id="c-mount">–</div></div>
     </div>
     <div class="panel">
       <h2>Skripte in life-space/</h2>
@@ -201,75 +253,6 @@
     </div>
   </section>
 
-  <!-- Hardware -->
-  <section id="hardware">
-    <div class="panel" id="p-kamera">
-      <h2>Kamera</h2>
-      <div class="row"><button class="btn primary" id="hw-foto">Foto aufnehmen</button>
-        <span class="muted" id="hw-kamera-st"></span></div>
-      <img id="hw-bild" alt="" style="display:none;max-width:100%;margin-top:10px;border-radius:6px;border:1px solid var(--line)">
-      <form class="grid" data-hw="kamera" style="margin-top:12px" autocomplete="off">
-        <label>Aktiv</label><input name="aktiv" type="checkbox">
-        <label>Quelle</label><select name="quelle"><option value="sim">Simulation</option><option value="v4l2">V4L2 (echte Kamera)</option></select>
-        <label>Gerät</label><input name="geraet" placeholder="/dev/video0">
-        <label>Breite × Höhe</label><div class="row"><input name="breite" type="number" style="width:110px"><input name="hoehe" type="number" style="width:110px"></div>
-        <label>Bilder/s</label><input name="fps" type="number" min="1" max="60">
-        <label>JPEG-Qualität (2 = beste)</label><input name="qualitaet" type="number" min="2" max="31">
-        <label>Bewegungserkennung</label><input name="bewegung" type="checkbox">
-        <label>Bewegungsschwelle</label><input name="bewegung_schwelle" type="number" step="0.5">
-        <label>Pause zwischen Meldungen (s)</label><input name="bewegung_pause_s" type="number" step="0.5">
-      </form>
-      <div class="row" style="margin-top:12px"><button class="btn primary" data-save="kamera">Speichern</button></div>
-    </div>
-    <div class="panel" id="p-mikrofon">
-      <h2>Mikrofon</h2>
-      <div class="row"><button class="btn primary" id="hw-mic-test">3 s aufnehmen und erkennen</button>
-        <span class="muted" id="hw-mic-st"></span></div>
-      <audio id="hw-audio" controls style="display:none;margin-top:10px;width:100%"></audio>
-      <div id="hw-mic-res" style="margin-top:8px"></div>
-      <form class="grid" data-hw="mikrofon" style="margin-top:12px" autocomplete="off">
-        <label>Aktiv</label><input name="aktiv" type="checkbox">
-        <label>Quelle</label><select name="quelle"><option value="sim">Simulation</option><option value="alsa">ALSA</option><option value="pulse">PulseAudio/PipeWire</option></select>
-        <label>Gerät</label><input name="geraet" placeholder="default oder hw:0">
-        <label>Dauerhaft zuhören</label><input name="zuhoeren" type="checkbox">
-        <label>Sprachschwelle (Pegel)</label><input name="sprach_schwelle" type="number">
-        <label>Stille beendet Äußerung (ms)</label><input name="stille_ms" type="number">
-        <label>Mindestlänge Sprache (ms)</label><input name="min_sprache_ms" type="number">
-        <label>Max. Äußerung (s)</label><input name="max_aeusserung_s" type="number">
-        <label>Weckwort</label><input name="weckwort" placeholder="z. B. jarvis">
-      </form>
-      <div class="row" style="margin-top:12px"><button class="btn primary" data-save="mikrofon">Speichern</button></div>
-    </div>
-    <div class="panel" id="p-lautsprecher">
-      <h2>Lautsprecher</h2>
-      <div class="row"><button class="btn primary" id="hw-ton">Testton</button><button class="btn" id="hw-ton-stopp">Wiedergabe stoppen</button>
-        <span class="muted" id="hw-ls-st"></span></div>
-      <form class="grid" data-hw="lautsprecher" style="margin-top:12px" autocomplete="off">
-        <label>Aktiv</label><input name="aktiv" type="checkbox">
-        <label>Quelle</label><select name="quelle"><option value="sim">Simulation</option><option value="alsa">ALSA</option><option value="pulse">PulseAudio/PipeWire</option></select>
-        <label>Gerät</label><input name="geraet" placeholder="default">
-        <label>Lautstärke (1.0 = 100 %)</label><input name="lautstaerke" type="number" step="0.05" min="0" max="2">
-        <label>Höchste Lautstärke</label><input name="max_lautstaerke" type="number" step="0.05" min="0" max="2">
-      </form>
-      <div class="row" style="margin-top:12px"><button class="btn primary" data-save="lautsprecher">Speichern</button></div>
-    </div>
-    <div class="panel" id="p-stt">
-      <h2>Spracherkennung (STT)</h2>
-      <div class="muted" id="hw-stt-st"></div>
-      <form class="grid" data-hw="stt" style="margin-top:12px" autocomplete="off">
-        <label>Anbieter</label><select name="anbieter"><option value="">keiner</option><option value="fern">Fern-Dienst (WebSocket, wie jarvis)</option><option value="openai">OpenAI-kompatibel (Whisper-API)</option><option value="fake">Test (fake)</option></select>
-        <label>Adresse</label><input name="url" placeholder="wss://…/ws/stt oder https://…/v1">
-        <label>Token</label><input name="token" type="password" placeholder="leer = unverändert">
-        <label>Sprache</label><input name="sprache" placeholder="de">
-        <label>Modell (nur OpenAI)</label><input name="modell">
-        <label>Zertifikatsanker</label><div class="row"><input name="cert_file" placeholder="leer = öffentliche CAs" style="flex:1">
-          <button type="button" class="btn" id="hw-stt-cert">Zertifikat des Servers übernehmen</button></div>
-        <label>Timeout (s)</label><input name="timeout" type="number">
-      </form>
-      <div class="row" style="margin-top:12px"><button class="btn primary" data-save="stt">Speichern</button></div>
-    </div>
-  </section>
-
   <!-- Versionierung -->
   <section id="git">
     <div class="panel">
@@ -291,105 +274,190 @@
 
   <!-- Konfiguration -->
   <section id="config">
-    <div class="panel" id="llm-panel-llm"></div>
-    <div class="panel" id="llm-panel-llm_fallback"></div>
-    <div class="panel">
-      <h2>Netzlaufwerk für life-space/</h2>
-      <form class="grid" id="nl-form" autocomplete="off">
-        <label>Aktiv</label><input name="aktiv" type="checkbox">
-        <label>Typ</label><select name="typ"></select>
-        <label>Quelle</label><input name="quelle" placeholder="nfs: server:/export   cifs: //server/freigabe">
-        <label>Mount-Optionen</label><input name="optionen" placeholder="z. B. vers=4.2 oder vers=3.0">
-        <label>Benutzer (cifs)</label><input name="benutzer">
-        <label>Passwort (cifs)</label><input name="passwort" type="password" placeholder="leer = unverändert">
-        <label>Domäne (cifs)</label><input name="domain">
-      </form>
-      <div class="row" style="margin-top:12px">
-        <button class="btn primary" id="nl-save">Speichern</button>
-        <button class="btn" id="nl-mount">Einhängen</button>
-        <button class="btn" id="nl-umount">Aushängen</button>
-        <span class="muted" id="nl-state"></span>
+    <div class="panel gruppe" id="g-llm">
+      <h2>LLM <span class="muted" style="font-weight:400">– Default und Fallback</span></h2>
+      <div class="gruppe-inhalt">
+      <div class="panel" id="llm-panel-llm"></div>
+      <div class="panel" id="llm-panel-llm_fallback"></div>
       </div>
     </div>
+    <div class="panel gruppe" id="g-internet">
+      <h2>Internet <span class="muted" style="font-weight:400">– Proxy, Suche, Domain-Prüfung</span></h2>
+      <div class="gruppe-inhalt">
+      <div class="panel" id="p-inet-status">
+        <h2>Status und Prüfung</h2>
+      <div class="cards">
+        <div class="card"><div class="label">Internetzugang</div><div class="value" id="in-aktiv">–</div></div>
+        <div class="card"><div class="label">Blocklisten</div><div class="value" id="in-listen">–</div></div>
+        <div class="card"><div class="label">KI-Bewertung</div><div class="value" id="in-ki">–</div></div>
+        <div class="card"><div class="label">Suche</div><div class="value" id="in-suche">–</div></div>
+      </div>
+        <div class="row" style="margin-top:4px"><input id="in-url" placeholder="https://…" style="flex:1">
+          <button class="btn" id="in-check">Prüfen</button>
+          <button class="btn" id="in-update">Blocklisten jetzt aktualisieren</button></div>
+        <div class="muted" id="in-check-res" style="margin-top:8px"></div>
+      </div>
+      <div class="panel">
+        <div class="row"><h2 style="margin:0">Verlauf</h2>
+          <input id="in-filter" placeholder="Suche in URL/Begründung" style="width:240px;margin-left:auto">
+          <select id="in-status" style="width:auto"><option value="">alle</option><option>ERLAUBT</option><option>BLOCKIERT</option><option>FEHLER</option></select>
+          <button class="btn" id="in-reload">Aktualisieren</button></div>
+        <table style="margin-top:10px"><thead><tr><th>Zeit</th><th>Skript</th><th>URL</th><th>Status</th><th>Quelle</th><th>Begründung</th><th>HTTP</th></tr></thead>
+          <tbody id="in-hist"></tbody></table>
+      </div>
+      <div class="panel">
+        <h2>Domain-Urteile <span class="muted" style="font-weight:400">– KI-Bewertungen und manuelle Festlegungen</span></h2>
+        <div class="row"><input id="in-dom" placeholder="domain.example" style="flex:1">
+          <button class="btn" onclick="setVerdict($('#in-dom').value, 'erlaubt')">Immer erlauben</button>
+          <button class="btn danger" onclick="setVerdict($('#in-dom').value, 'blockiert')">Immer blockieren</button></div>
+        <table style="margin-top:10px"><thead><tr><th>Domain</th><th>Urteil</th><th>Quelle</th><th>Begründung</th><th>Zeit</th><th></th></tr></thead>
+          <tbody id="in-verdicts"></tbody></table>
+      </div>
+      <div class="panel">
+        <h2>Einstellungen</h2>
+        <form class="grid" id="in-form" autocomplete="off">
+          <label>Internetzugang aktiv</label><input name="aktiv" type="checkbox">
+          <label>KI-Bewertung (Stufe 2)</label><input name="ki_bewertung" type="checkbox">
+          <label>Wenn Bewertung scheitert</label><select name="bei_bewertungsfehler"><option value="blockieren">blockieren</option><option value="erlauben">erlauben</option></select>
+          <label>Bewertung gültig (Tage)</label><input name="bewertung_gueltig_tage" type="number" min="1">
+          <label>Blocklisten (je Zeile eine URL)</label><textarea name="blocklisten" rows="3"></textarea>
+          <label>Aktualisierung (Stunden)</label><input name="aktualisierung_stunden" type="number" min="1">
+          <label>Max. Antwortgröße (Bytes)</label><input name="max_bytes" type="number" min="1024">
+          <label>Timeout (s)</label><input name="timeout" type="number" min="1">
+          <label>Suchanbieter</label><select name="suche_anbieter"><option value="searxng">SearXNG (eigene Instanz)</option><option value="brave">Brave Search</option><option value="wikipedia">Wikipedia (offizielle API)</option></select>
+          <label>SearXNG-URL</label><input name="suche_url" placeholder="http://searxng:8080">
+          <label>Brave-API-Key</label><input name="suche_key" type="password" placeholder="leer = unverändert">
+        </form>
+        <div class="row" style="margin-top:12px"><button class="btn primary" id="in-save">Speichern</button><span class="muted" id="in-key"></span></div>
+      </div>
 
-    <div class="panel" id="p-inet-status">
-      <h2>Internet – Status und Prüfung</h2>
-    <div class="cards">
-      <div class="card"><div class="label">Internetzugang</div><div class="value" id="in-aktiv">–</div></div>
-      <div class="card"><div class="label">Blocklisten</div><div class="value" id="in-listen">–</div></div>
-      <div class="card"><div class="label">KI-Bewertung</div><div class="value" id="in-ki">–</div></div>
-      <div class="card"><div class="label">Suche</div><div class="value" id="in-suche">–</div></div>
+      </div>
     </div>
-      <div class="row" style="margin-top:4px"><input id="in-url" placeholder="https://…" style="flex:1">
-        <button class="btn" id="in-check">Prüfen</button>
-        <button class="btn" id="in-update">Blocklisten jetzt aktualisieren</button></div>
-      <div class="muted" id="in-check-res" style="margin-top:8px"></div>
-    </div>
-    <div class="panel">
-      <div class="row"><h2 style="margin:0">Internet – Verlauf</h2>
-        <input id="in-filter" placeholder="Suche in URL/Begründung" style="width:240px;margin-left:auto">
-        <select id="in-status" style="width:auto"><option value="">alle</option><option>ERLAUBT</option><option>BLOCKIERT</option><option>FEHLER</option></select>
-        <button class="btn" id="in-reload">Aktualisieren</button></div>
-      <table style="margin-top:10px"><thead><tr><th>Zeit</th><th>Skript</th><th>URL</th><th>Status</th><th>Quelle</th><th>Begründung</th><th>HTTP</th></tr></thead>
-        <tbody id="in-hist"></tbody></table>
-    </div>
-    <div class="panel">
-      <h2>Internet – Domain-Urteile <span class="muted" style="font-weight:400">– KI-Bewertungen und manuelle Festlegungen</span></h2>
-      <div class="row"><input id="in-dom" placeholder="domain.example" style="flex:1">
-        <button class="btn" onclick="setVerdict($('#in-dom').value, 'erlaubt')">Immer erlauben</button>
-        <button class="btn danger" onclick="setVerdict($('#in-dom').value, 'blockiert')">Immer blockieren</button></div>
-      <table style="margin-top:10px"><thead><tr><th>Domain</th><th>Urteil</th><th>Quelle</th><th>Begründung</th><th>Zeit</th><th></th></tr></thead>
-        <tbody id="in-verdicts"></tbody></table>
-    </div>
-    <div class="panel">
-      <h2>Internet – Einstellungen</h2>
-      <form class="grid" id="in-form" autocomplete="off">
-        <label>Internetzugang aktiv</label><input name="aktiv" type="checkbox">
-        <label>KI-Bewertung (Stufe 2)</label><input name="ki_bewertung" type="checkbox">
-        <label>Wenn Bewertung scheitert</label><select name="bei_bewertungsfehler"><option value="blockieren">blockieren</option><option value="erlauben">erlauben</option></select>
-        <label>Bewertung gültig (Tage)</label><input name="bewertung_gueltig_tage" type="number" min="1">
-        <label>Blocklisten (je Zeile eine URL)</label><textarea name="blocklisten" rows="3"></textarea>
-        <label>Aktualisierung (Stunden)</label><input name="aktualisierung_stunden" type="number" min="1">
-        <label>Max. Antwortgröße (Bytes)</label><input name="max_bytes" type="number" min="1024">
-        <label>Timeout (s)</label><input name="timeout" type="number" min="1">
-        <label>Suchanbieter</label><select name="suche_anbieter"><option value="searxng">SearXNG (eigene Instanz)</option><option value="brave">Brave Search</option><option value="wikipedia">Wikipedia (offizielle API)</option></select>
-        <label>SearXNG-URL</label><input name="suche_url" placeholder="http://searxng:8080">
-        <label>Brave-API-Key</label><input name="suche_key" type="password" placeholder="leer = unverändert">
-      </form>
-      <div class="row" style="margin-top:12px"><button class="btn primary" id="in-save">Speichern</button><span class="muted" id="in-key"></span></div>
-    </div>
+    <div class="panel gruppe" id="g-system">
+      <h2>System <span class="muted" style="font-weight:400">– Netzlaufwerke, Pakete, Aktualisierung, Freigaben</span></h2>
+      <div class="gruppe-inhalt">
+      <div class="panel">
+        <h2>Netzlaufwerke <span class="muted" style="font-weight:400">– für life-space/</span></h2>
+        <form class="grid" id="nl-form" autocomplete="off">
+          <label>Aktiv</label><input name="aktiv" type="checkbox">
+          <label>Typ</label><select name="typ"></select>
+          <label>Quelle</label><input name="quelle" placeholder="nfs: server:/export   cifs: //server/freigabe">
+          <label>Mount-Optionen</label><input name="optionen" placeholder="z. B. vers=4.2 oder vers=3.0">
+          <label>Benutzer (cifs)</label><input name="benutzer">
+          <label>Passwort (cifs)</label><input name="passwort" type="password" placeholder="leer = unverändert">
+          <label>Domäne (cifs)</label><input name="domain">
+        </form>
+        <div class="row" style="margin-top:12px">
+          <button class="btn primary" id="nl-save">Speichern</button>
+          <button class="btn" id="nl-mount">Einhängen</button>
+          <button class="btn" id="nl-umount">Aushängen</button>
+          <span class="muted" id="nl-state"></span>
+        </div>
+      </div>
 
-    <div class="panel">
-      <h2>Pakete – Python-Pakete für die Skripte</h2>
-      <div class="row"><input id="pkg-spec" placeholder="z. B. numpy oder requests>=2" style="flex:1">
-        <button class="btn primary" id="pkg-install">Installieren</button></div>
-      <table style="margin-top:12px"><thead><tr><th>Paket</th><th>Version</th></tr></thead><tbody id="pkgs"></tbody></table>
+      <div class="panel">
+        <h2>Pakete <span class="muted" style="font-weight:400">– Python-Pakete für die Skripte</span></h2>
+        <div class="row"><input id="pkg-spec" placeholder="z. B. numpy oder requests>=2" style="flex:1">
+          <button class="btn primary" id="pkg-install">Installieren</button></div>
+        <table style="margin-top:12px"><thead><tr><th>Paket</th><th>Version</th></tr></thead><tbody id="pkgs"></tbody></table>
+      </div>
+      <div class="panel" id="p-update">
+        <h2>Aktualisierung <span class="muted" style="font-weight:400">– vom GitHub-Stand, nur signierte Commits</span></h2>
+        <div id="up-status" class="muted"></div>
+        <div class="row" style="margin-top:8px"><button class="btn" id="up-check">Jetzt prüfen</button>
+          <button class="btn primary" id="up-install">Jetzt installieren</button></div>
+        <form class="grid" id="up-form" style="margin-top:12px" autocomplete="off">
+          <label>Automatisch aktualisieren</label><input name="aktiv" type="checkbox">
+          <label>Zweig</label><input name="zweig">
+          <label>Prüfintervall (min)</label><input name="intervall_min" type="number" min="1">
+          <label>Tests vor dem Umschalten</label><input name="tests" type="checkbox">
+        </form>
+        <div class="row" style="margin-top:12px"><button class="btn primary" id="up-save">Speichern</button></div>
+        <table style="margin-top:10px"><thead><tr><th>Zeit</th><th>Stand</th><th>vorher</th><th>Tests</th></tr></thead><tbody id="up-hist"></tbody></table>
+      </div>
+      <div class="panel" id="p-freigabe-cfg">
+        <h2>Freigaben (Human-in-the-Loop)</h2>
+        <form class="grid" id="fg-form" autocomplete="off">
+          <label>Freigaben aktiv</label><input name="aktiv" type="checkbox">
+          <label>Selbständerungen freigeben</label><input name="selbstaenderung" type="checkbox">
+          <label>Erste Aufrufe neuer Domains freigeben</label><input name="neue_domain" type="checkbox">
+          <label>Wartezeit bis Ablehnung (s)</label><input name="timeout_s" type="number" min="10">
+        </form>
+        <div class="row" style="margin-top:12px"><button class="btn primary" id="fg-save">Speichern</button></div>
+      </div>
+      <p class="muted mono" id="config-file"></p>
+      </div>
     </div>
-    <div class="panel" id="p-update">
-      <h2>Aktualisierung <span class="muted" style="font-weight:400">– vom GitHub-Stand, nur signierte Commits</span></h2>
-      <div id="up-status" class="muted"></div>
-      <div class="row" style="margin-top:8px"><button class="btn" id="up-check">Jetzt prüfen</button>
-        <button class="btn primary" id="up-install">Jetzt installieren</button></div>
-      <form class="grid" id="up-form" style="margin-top:12px" autocomplete="off">
-        <label>Automatisch aktualisieren</label><input name="aktiv" type="checkbox">
-        <label>Zweig</label><input name="zweig">
-        <label>Prüfintervall (min)</label><input name="intervall_min" type="number" min="1">
-        <label>Tests vor dem Umschalten</label><input name="tests" type="checkbox">
-      </form>
-      <div class="row" style="margin-top:12px"><button class="btn primary" id="up-save">Speichern</button></div>
-      <table style="margin-top:10px"><thead><tr><th>Zeit</th><th>Stand</th><th>vorher</th><th>Tests</th></tr></thead><tbody id="up-hist"></tbody></table>
+    <div class="panel gruppe" id="g-hardware">
+      <h2>Hardware <span class="muted" style="font-weight:400">– Kamera, Mikrofon, Lautsprecher, Spracherkennung</span></h2>
+      <div class="gruppe-inhalt">
+      <div class="panel" id="p-kamera">
+        <h2>Kamera</h2>
+        <div class="row"><button class="btn primary" id="hw-foto">Foto aufnehmen</button>
+          <span class="muted" id="hw-kamera-st"></span></div>
+        <img id="hw-bild" alt="" style="display:none;max-width:100%;margin-top:10px;border-radius:6px;border:1px solid var(--line)">
+        <form class="grid" data-hw="kamera" style="margin-top:12px" autocomplete="off">
+          <label>Aktiv</label><input name="aktiv" type="checkbox">
+          <label>Quelle</label><select name="quelle"><option value="sim">Simulation</option><option value="v4l2">V4L2 (echte Kamera)</option></select>
+          <label>Gerät</label><input name="geraet" placeholder="/dev/video0">
+          <label>Breite × Höhe</label><div class="row"><input name="breite" type="number" style="width:110px"><input name="hoehe" type="number" style="width:110px"></div>
+          <label>Bilder/s</label><input name="fps" type="number" min="1" max="60">
+          <label>JPEG-Qualität (2 = beste)</label><input name="qualitaet" type="number" min="2" max="31">
+          <label>Bewegungserkennung</label><input name="bewegung" type="checkbox">
+          <label>Bewegungsschwelle</label><input name="bewegung_schwelle" type="number" step="0.5">
+          <label>Pause zwischen Meldungen (s)</label><input name="bewegung_pause_s" type="number" step="0.5">
+        </form>
+        <div class="row" style="margin-top:12px"><button class="btn primary" data-save="kamera">Speichern</button></div>
+      </div>
+      <div class="panel" id="p-mikrofon">
+        <h2>Mikrofon</h2>
+        <div class="row"><button class="btn primary" id="hw-mic-test">3 s aufnehmen und erkennen</button>
+          <span class="muted" id="hw-mic-st"></span></div>
+        <audio id="hw-audio" controls style="display:none;margin-top:10px;width:100%"></audio>
+        <div id="hw-mic-res" style="margin-top:8px"></div>
+        <form class="grid" data-hw="mikrofon" style="margin-top:12px" autocomplete="off">
+          <label>Aktiv</label><input name="aktiv" type="checkbox">
+          <label>Quelle</label><select name="quelle"><option value="sim">Simulation</option><option value="alsa">ALSA</option><option value="pulse">PulseAudio/PipeWire</option></select>
+          <label>Gerät</label><input name="geraet" placeholder="default oder hw:0">
+          <label>Dauerhaft zuhören</label><input name="zuhoeren" type="checkbox">
+          <label>Sprachschwelle (Pegel)</label><input name="sprach_schwelle" type="number">
+          <label>Stille beendet Äußerung (ms)</label><input name="stille_ms" type="number">
+          <label>Mindestlänge Sprache (ms)</label><input name="min_sprache_ms" type="number">
+          <label>Max. Äußerung (s)</label><input name="max_aeusserung_s" type="number">
+          <label>Weckwort</label><input name="weckwort" placeholder="z. B. jarvis">
+        </form>
+        <div class="row" style="margin-top:12px"><button class="btn primary" data-save="mikrofon">Speichern</button></div>
+      </div>
+      <div class="panel" id="p-lautsprecher">
+        <h2>Lautsprecher</h2>
+        <div class="row"><button class="btn primary" id="hw-ton">Testton</button><button class="btn" id="hw-ton-stopp">Wiedergabe stoppen</button>
+          <span class="muted" id="hw-ls-st"></span></div>
+        <form class="grid" data-hw="lautsprecher" style="margin-top:12px" autocomplete="off">
+          <label>Aktiv</label><input name="aktiv" type="checkbox">
+          <label>Quelle</label><select name="quelle"><option value="sim">Simulation</option><option value="alsa">ALSA</option><option value="pulse">PulseAudio/PipeWire</option></select>
+          <label>Gerät</label><input name="geraet" placeholder="default">
+          <label>Lautstärke (1.0 = 100 %)</label><input name="lautstaerke" type="number" step="0.05" min="0" max="2">
+          <label>Höchste Lautstärke</label><input name="max_lautstaerke" type="number" step="0.05" min="0" max="2">
+        </form>
+        <div class="row" style="margin-top:12px"><button class="btn primary" data-save="lautsprecher">Speichern</button></div>
+      </div>
+      <div class="panel" id="p-stt">
+        <h2>Spracherkennung (STT)</h2>
+        <div class="muted" id="hw-stt-st"></div>
+        <form class="grid" data-hw="stt" style="margin-top:12px" autocomplete="off">
+          <label>Anbieter</label><select name="anbieter"><option value="">keiner</option><option value="fern">Fern-Dienst (WebSocket, wie jarvis)</option><option value="openai">OpenAI-kompatibel (Whisper-API)</option><option value="fake">Test (fake)</option></select>
+          <label>Adresse</label><input name="url" placeholder="wss://…/ws/stt oder https://…/v1">
+          <label>Token</label><input name="token" type="password" placeholder="leer = unverändert">
+          <label>Sprache</label><input name="sprache" placeholder="de">
+          <label>Modell (nur OpenAI)</label><input name="modell">
+          <label>Zertifikatsanker</label><div class="row"><input name="cert_file" placeholder="leer = öffentliche CAs" style="flex:1">
+            <button type="button" class="btn" id="hw-stt-cert">Zertifikat des Servers übernehmen</button></div>
+          <label>Timeout (s)</label><input name="timeout" type="number">
+        </form>
+        <div class="row" style="margin-top:12px"><button class="btn primary" data-save="stt">Speichern</button></div>
+      </div>
+      </div>
     </div>
-    <div class="panel" id="p-freigabe-cfg">
-      <h2>Freigaben (Human-in-the-Loop)</h2>
-      <form class="grid" id="fg-form" autocomplete="off">
-        <label>Freigaben aktiv</label><input name="aktiv" type="checkbox">
-        <label>Selbständerungen freigeben</label><input name="selbstaenderung" type="checkbox">
-        <label>Erste Aufrufe neuer Domains freigeben</label><input name="neue_domain" type="checkbox">
-        <label>Wartezeit bis Ablehnung (s)</label><input name="timeout_s" type="number" min="10">
-      </form>
-      <div class="row" style="margin-top:12px"><button class="btn primary" id="fg-save">Speichern</button></div>
-    </div>
-    <p class="muted mono" id="config-file"></p>
   </section>
 
   <!-- Audit -->
@@ -411,6 +479,7 @@
   </section>
 </main>
 <div id="toast"></div>
+<div id="viz-tip"></div>
 
 <script>
 const $ = (s, el = document) => el.querySelector(s);
@@ -435,13 +504,14 @@ async function act(fn, ok) {
 }
 
 // Seiten (Menü) – Daten lädt eine Seite beim Öffnen
-const LOADERS = {git: () => loadGit(), config: () => { loadConfig(); loadInternet(); loadPkgs(); },
+const LOADERS = {git: () => loadGit(), config: () => { loadConfig(); loadInternet(); loadPkgs(); loadHardware(); },
                  audit: () => { loadAudit(); loadApprovalHistory(); }, optimierung: () => loadOpt(), ereignisse: () => loadEvents(),
-                 hardware: () => loadHardware(), geist: () => loadGeist(),
+                 geist: () => loadGeist(), dashboard: () => loadDashboard(),
                  internet: () => showPage("config"), pakete: () => showPage("config")};
-let currentTab = "skripte";
+let currentTab = "dashboard";
 function showPage(id) {
-  if (!document.getElementById(id)) id = "skripte";
+  if (id === "hardware") id = "config";                     // alte Lesezeichen: Hardware liegt jetzt unter Konfiguration
+  if (!document.querySelector(`main > section#${CSS.escape(id)}`)) id = "dashboard";
   currentTab = id;
   document.querySelectorAll("main > section").forEach(x => x.classList.toggle("active", x.id === id));
   document.querySelectorAll("nav button[data-tab]").forEach(b => b.classList.toggle("active", b.dataset.tab === id));
@@ -474,18 +544,37 @@ function makeFoldable(panel, defaultCollapsed = false) {
   const k = panelKey(panel);
   panel.classList.toggle("collapsed", k in foldState ? foldState[k] : defaultCollapsed);
 }
-function initFolds(root = document) { root.querySelectorAll(".panel").forEach(p => makeFoldable(p)); }
+function initFolds(root = document) {   // Gruppen auf „Konfiguration“ starten zugeklappt (Übersicht)
+  root.querySelectorAll(".panel").forEach(p => makeFoldable(p, p.classList.contains("gruppe")));
+}
 $("#fold-all").onclick = () => {
   const panels = [...document.querySelectorAll(`#${currentTab} .panel`)].filter(p => p.querySelector(".panel-head"));
   const anyOpen = panels.some(p => !p.classList.contains("collapsed"));
   panels.forEach(p => setCollapsed(p, anyOpen));
 };
 
-// Live-Status
+// Live-Status: Ampel rot (keine Verbindung) / gelb (verbunden, aber eingeschränkt) / grün
+let verbunden = false;
+function ampel() {
+  const el = $("#live");
+  if (!verbunden) {
+    el.className = ""; el.title = "Keine Verbindung zum Controller – wird neu aufgebaut";
+    return;
+  }
+  const s = state || {}, gruende = [];
+  if (s.pause) gruende.push("System pausiert");
+  if (s.skripte_gesperrt && !s.pause) gruende.push(s.skripte_gesperrt);
+  if (s.llm && s.llm.default_gestoert_bis) gruende.push("Default-LLM gestört – Fallback aktiv");
+  if (s.llm && s.llm.aktiv === "fallback" && !s.llm.default_gestoert_bis) gruende.push("Fallback-LLM aktiv");
+  if ((s.freigaben || []).length) gruende.push(`${s.freigaben.length} offene Freigabe(n)`);
+  el.className = gruende.length ? "gelb" : "gruen";
+  el.title = `Verbunden mit Controller ${s.version || ""}` + (gruende.length ? " – eingeschränkt: " + gruende.join("; ") : " – alles in Ordnung");
+}
+
 function connectLive() {
   const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/live");
-  ws.onopen = () => { $("#live").classList.add("on"); $("#live").textContent = "verbunden"; };
-  ws.onclose = () => { $("#live").classList.remove("on"); $("#live").textContent = "getrennt"; setTimeout(connectLive, 2000); };
+  ws.onopen = () => { verbunden = true; ampel(); };
+  ws.onclose = () => { verbunden = false; ampel(); setTimeout(connectLive, 2000); };
   ws.onmessage = ev => { state = JSON.parse(ev.data); renderStatus(); };
 }
 function renderStatus() {
@@ -493,7 +582,10 @@ function renderStatus() {
   $("#version").textContent = "Controller " + s.version;
   const pb = $("#pause-btn"), banner = $("#pause-banner");
   pb.classList.toggle("paused", !!s.pause);
-  pb.textContent = s.pause ? "▶ Fortsetzen" : "⏸ Pause";
+  pb.textContent = s.pause ? "▶" : "⏸";
+  pb.title = s.pause ? "Fortsetzen: Skripte laufen weiter, Zeitpläne und Auslöser wieder aktiv"
+                     : "Pause: hält alle Skripte, Zeitpläne, Auslöser, Hardware und Aktualisierungen an";
+  ampel();
   banner.hidden = !s.pause;
   if (s.pause) banner.textContent = `⏸ Das System ist pausiert seit ${fmtTime(s.pause.seit)} – `
     + `${(s.pause.skripte || []).length} Skripte eingefroren, keine Zeitpläne, Auslöser, Neustarts oder Aktualisierungen.`;
@@ -517,7 +609,8 @@ function renderStatus() {
     if ((x.schnittstellen || []).length) st += `<div style="margin-top:3px">${x.schnittstellen.map(i => `<span class="badge ok">${esc(i)}</span>`).join(" ")}</div>`;
     if (x.manifest_fehler) st += ` <span class="badge err" title="${esc(x.manifest_fehler)}">Manifest fehlerhaft</span>`;
     return `<tr class="${x.name === logName ? "sel" : ""}">
-      <td><b>${esc(x.name)}</b><div class="muted mono">${esc(mf.einstiegspunkt || "")}</div></td>
+      <td><b>${esc(x.name)}</b>${(x.herkunft || {}).art === "selbst" ? ` <span class="badge ok" title="vom System selbst entwickelt (von ${esc(x.herkunft.von || "?")}, ${fmtTime(x.herkunft.erstellt)})">selbst entwickelt</span>` : ""}
+        <div class="muted mono">${esc(mf.einstiegspunkt || "")}</div></td>
       <td>${st}<div class="muted">${x.running ? "seit " + fmtTime(x.started) : x.ended ? "Ende " + fmtTime(x.ended) : ""}</div></td>
       <td>${esc(mf.ziel || "")}${mf.messwert ? `<div class="muted">Messwert: ${esc(mf.messwert)}</div>` : ""}</td>
       <td>${startText(x)}${x.neustarts ? ` <span class="muted">(${x.neustarts}×)</span>` : ""}</td>
@@ -624,6 +717,126 @@ $("#pause-btn").onclick = async () => {
                                     : `Pausiert (${(r.skripte || []).length} Skripte eingefroren)`);
   if (r) { state = await rpc("controller.status"); renderStatus(); }
 };
+
+// Dashboard
+const STUFE = {kausal: ["✓", "kausal belegt", "var(--st-gut)"], nominell: ["~", "nominell vorhanden", "var(--st-warn)"],
+               fehlt: ["✕", "fehlt", "var(--st-krit)"]};
+const zeitFmt = ts => new Date(ts * 1000).toLocaleString("de-DE", {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"});
+
+function tip(ev, html) {
+  const t = $("#viz-tip");
+  if (!html) { t.style.display = "none"; return; }
+  t.innerHTML = html; t.style.display = "block";
+  const w = t.offsetWidth;
+  t.style.left = Math.min(ev.clientX + 14, innerWidth - w - 8) + "px"; t.style.top = (ev.clientY + 14) + "px";
+}
+
+// Liniendiagramm: eine Achse, 2px-Linien, Endmarke mit Ring, Direktbeschriftung bei mehreren Reihen,
+// gestrichelte Vergleichslinie, Fadenkreuz mit Wertanzeige beim Darüberfahren.
+function linien(el, serien, opt = {}) {
+  serien = serien.filter(s => s.punkte && s.punkte.length);
+  if (!serien.length) { el.innerHTML = '<div class="muted" style="padding:30px 0">noch keine Messwerte</div>'; return; }
+  const W = Math.max(el.clientWidth, 280), H = opt.hoch || 150, L = 42, R = serien.length > 1 ? 74 : 14, T = 8, B = 22;
+  const alle = serien.flatMap(s => s.punkte);
+  const t0 = Math.min(...alle.map(p => p[0])), t1 = Math.max(...alle.map(p => p[0]));
+  const werte = alle.map(p => p[1]).concat(opt.ref != null ? [opt.ref] : []);
+  let y0 = opt.min ?? Math.min(...werte), y1 = opt.max ?? Math.max(...werte);
+  if (y0 === y1) { y0 -= 1; y1 += 1; }
+  const pad = (y1 - y0) * 0.08; if (opt.min == null) y0 -= pad; if (opt.max == null) y1 += pad;
+  const x = t => L + (t1 === t0 ? (W - L - R) / 2 : (t - t0) / (t1 - t0) * (W - L - R));
+  const y = v => T + (1 - (v - y0) / (y1 - y0)) * (H - T - B);
+  const fmt = opt.fmt || (v => (Math.abs(v) >= 1000 ? Math.round(v).toLocaleString("de-DE") : (+v.toFixed(3)).toString()));
+  let svg = `<svg viewBox="0 0 ${W} ${H}" height="${H}">`;
+  for (let i = 0; i <= 2; i++) {
+    const v = y0 + (y1 - y0) * i / 2;
+    svg += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)" stroke-width="1"/>`
+         + `<text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${fmt(v)}</text>`;
+  }
+  svg += `<text x="${L}" y="${H - 6}">${zeitFmt(t0)}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${zeitFmt(t1)}</text>`;
+  if (opt.ref != null) svg += `<line x1="${L}" x2="${W - R}" y1="${y(opt.ref)}" y2="${y(opt.ref)}" stroke="var(--muted)" stroke-width="1" stroke-dasharray="4 4"/>`
+       + `<text x="${W - R - 4}" y="${y(opt.ref) - 4}" text-anchor="end">${esc(opt.refName || "")}</text>`;
+  serien.forEach(s => {
+    const d = s.punkte.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("");
+    const last = s.punkte[s.punkte.length - 1];
+    svg += `<path d="${d}" fill="none" stroke="${s.farbe}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`
+         + `<circle cx="${x(last[0])}" cy="${y(last[1])}" r="4" fill="${s.farbe}" stroke="var(--panel)" stroke-width="2"/>`;
+    if (serien.length > 1) svg += `<text x="${x(last[0]) + 8}" y="${y(last[1]) + 4}" style="fill:var(--text)">${esc(s.name)}</text>`;
+  });
+  svg += `<line class="kreuz" x1="0" x2="0" y1="${T}" y2="${H - B}" stroke="var(--muted)" stroke-width="1" visibility="hidden"/>`
+       + `<rect x="${L}" y="0" width="${W - L - R}" height="${H}" fill="transparent"/></svg>`;
+  el.innerHTML = svg;
+  const kreuz = el.querySelector(".kreuz"), flaeche = el.querySelector("rect");
+  flaeche.onmousemove = ev => {
+    const r = el.querySelector("svg").getBoundingClientRect();
+    const t = t0 + ((ev.clientX - r.left) * W / r.width - L) / (W - L - R) * (t1 - t0);
+    const zeilen = serien.map(s => {
+      const p = s.punkte.reduce((a, b) => Math.abs(b[0] - t) < Math.abs(a[0] - t) ? b : a);
+      return [s, p];
+    });
+    const px = x(zeilen[0][1][0]);
+    kreuz.setAttribute("x1", px); kreuz.setAttribute("x2", px); kreuz.setAttribute("visibility", "visible");
+    tip(ev, `<b>${zeitFmt(zeilen[0][1][0])}</b>` + zeilen.map(([s, p]) =>
+      `<div><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${s.farbe};margin-right:5px"></i>${esc(s.name)}: ${fmt(p[1])}</div>`).join(""));
+  };
+  flaeche.onmouseleave = () => { kreuz.setAttribute("visibility", "hidden"); tip(null); };
+}
+
+const DIAGRAMME = [
+  {titel: "Kalibrierung der Metakognition", text: "Brier-Score der eigenen Gewissheit – niedriger ist besser; Zufall 0,25",
+   serien: [["metakognition_brier", "Brier", "var(--series-1)"]], ref: 0.25, refName: "Zufall", min: 0},
+  {titel: "Aufmerksamkeitsschema", text: "Trefferquote der Vorhersage des eigenen nächsten Fokus gegen die bloße Grundrate",
+   serien: [["aufmerksamkeit_treffer", "Vorhersage", "var(--series-1)"], ["aufmerksamkeit_grundrate", "Grundrate", "var(--series-2)"]], min: 0, max: 1},
+  {titel: "Überraschung (Predictive Processing)", text: "mittlere Überraschung über Ereignisse – sinkt, wenn das Weltmodell lernt",
+   serien: [["vorhersage_ueberraschung", "Überraschung", "var(--series-1)"]], min: 0},
+  {titel: "Rekurrenz im Arbeitsbereich", text: "Anteil eigener Gedanken an den verbreiteten Inhalten",
+   serien: [["rekurrenz_quote", "Rekurrenz", "var(--series-1)"]], min: 0},
+  {titel: "Stimmung (Valenz)", text: "Regelsignal der Homöostase: besser werdend > 0, schlechter werdend < 0",
+   serien: [["stimmung_valenz", "Valenz", "var(--series-1)"]], ref: 0, refName: "neutral"},
+  {titel: "Lernen", text: "erreichte Ziele (kontinuierliches Lernen)",
+   serien: [["ziele_erreicht", "Ziele erreicht", "var(--series-1)"]], min: 0, fmt: v => Math.round(v).toString()},
+  {titel: "LLM-Verbrauch", text: "Tokens in der jeweils letzten Stunde (Energie)",
+   serien: [["llm_tokens_stunde", "Tokens/Std", "var(--series-1)"]], min: 0},
+];
+
+async function loadDashboard() {
+  const d = await rpc("dashboard.daten", {stunden: +$("#d-zeitraum").value}).catch(() => null);
+  if (!d) return;
+  const ind = d.indikatoren || {};
+  const st = {kausal: ind.kausal || 0, nominell: ind.nominell || 0, fehlt: ind.fehlt || 0};
+  const gesamt = ind.gesamt || 14;
+  $("#d-kausal").textContent = ind.zeit ? st.kausal : "–";
+  $("#d-gesamt").textContent = gesamt;
+  $("#d-stufen").innerHTML = Object.entries(st).map(([k, n]) => n ? `<div style="flex:${n};background:${STUFE[k][2]}" title="${STUFE[k][1]}: ${n}"></div>` : "").join("");
+  $("#d-legende").innerHTML = Object.entries(st).map(([k, n]) => `<span><i style="background:${STUFE[k][2]}"></i>${STUFE[k][0]} ${STUFE[k][1]}: ${n}</span>`).join("");
+  const verlauf = (d.indikatoren_verlauf || []).map(v => [v.zeit, v.kausal]);
+  linien($("#d-verlauf"), [{name: "kausal", punkte: verlauf, farbe: "var(--series-1)"}],
+         {min: 0, max: gesamt, fmt: v => Math.round(v).toString(), hoch: 120});
+  $("#d-kacheln").innerHTML = Object.entries(ind.indikatoren || {}).map(([n, e]) =>
+    `<div class="viz-kachel ${e.stufe}"><b>${STUFE[e.stufe]?.[0] || ""} ${esc(n)}</b><div class="muted">${esc(STUFE[e.stufe]?.[1] || e.stufe)} – ${esc(e.beleg)}</div></div>`).join("")
+    || '<div class="muted">Noch keine Prüfung – der Prüfstand läuft täglich und auf Knopfdruck (Seite Geist).</div>';
+  if (ind.zeit) $("#d-kacheln").insertAdjacentHTML("beforeend", `<div class="muted" style="grid-column:1/-1">zuletzt geprüft ${fmtTime(ind.zeit)}</div>`);
+  $("#d-charts").innerHTML = DIAGRAMME.map((g, i) => `<div class="viz-karte"><h3>${esc(g.titel)}</h3><div class="muted">${esc(g.text)}</div>
+    <div class="viz-chart" id="d-chart-${i}"></div></div>`).join("");
+  DIAGRAMME.forEach((g, i) => linien($(`#d-chart-${i}`),
+    g.serien.map(([k, name, farbe]) => ({name, farbe, punkte: (d.reihen || {})[k] || []})), g));
+  const an = d.antrieb || {};
+  const bedarf = an.bedarf || {};
+  const NAMEN = {kontakt: "Kontakt", kompetenz: "Kompetenz", neugier: "Neugier", gewissheit: "Gewissheit", energie: "Energie-Verbrauch", ruhe: "Ruhe"};
+  $("#d-bedarf").innerHTML = Object.keys(bedarf).length ? `<div class="viz-balken">${Object.entries(bedarf).map(([k, v]) =>
+      `<span>${esc(NAMEN[k] || k)}</span><div class="spur" title="${esc(NAMEN[k] || k)}: ${Math.round(v * 100)} % Bedarf"><div style="width:${Math.round(v * 100)}%"></div></div><span class="muted">${Math.round(v * 100)} %</span>`).join("")}</div>
+      <div class="muted" style="margin-top:8px">Stimmung: Valenz ${an.stimmung?.valenz ?? "–"}, Erregung ${an.stimmung?.erregung ?? "–"} · stärkstes Bedürfnis: <b>${esc(NAMEN[an.dominant] || an.dominant || "–")}</b></div>`
+    : '<div class="muted">Noch kein Zustand – antrieb läuft minütlich.</div>';
+  const eigene = d.selbst_entwickelt || [];
+  $("#d-selbst").innerHTML = `<div class="muted" style="margin-bottom:6px">${(d.faehigkeiten || []).length} Fähigkeiten in der Bibliothek · ${eigene.length} selbst entwickelte Skripte</div>`
+    + (eigene.length ? `<table><thead><tr><th>Skript</th><th>Status</th><th>Ziel</th><th>Start</th><th>Entwickelt</th></tr></thead><tbody>${eigene.map(x =>
+      `<tr><td><b>${esc(x.name)}</b></td><td>${x.running ? (x.pausiert ? '<span class="badge warn">pausiert</span>' : '<span class="badge ok">läuft</span>') : '<span class="badge">wartet</span>'}</td>
+       <td>${esc((x.manifest || {}).ziel || x.herkunft.ziel || "")}</td><td>${startText(x)}</td>
+       <td class="muted">von ${esc(x.herkunft.von || "?")}, ${fmtTime(x.herkunft.erstellt)}</td></tr>`).join("")}</tbody></table>`
+      : '<div class="muted">Noch keine – der Geist kann eigene Skripte entwickeln, wenn ein Ziel es erfordert.</div>');
+}
+$("#d-zeitraum").onchange = loadDashboard;
+setInterval(() => { if (currentTab === "dashboard") loadDashboard(); }, 60000);
+addEventListener("resize", () => { if (currentTab === "dashboard") loadDashboard(); });
 
 async function rpcAct(method, name, word) { await act(() => rpc(method, {name}), `${name} ${word}`); }
 async function startScript(n) { await act(() => rpc("script.start", {name: n}), `${n} gestartet`); showLog(n); }
@@ -1042,10 +1255,20 @@ $("#audit-table").onchange = loadAudit; $("#audit-reload").onclick = loadAudit;
 
 rpc("controller.status").then(s => { state = s; renderStatus(); }).catch(() => {});
 // Hell / Dunkel / System
-const THEMES = [["", "◐ System"], ["light", "☀ Hell"], ["dark", "☾ Dunkel"]];
+const SVG = inhalt => `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+  stroke-linecap="round" stroke-linejoin="round" style="display:block;margin:auto">${inhalt}</svg>`;
+const THEMES = [
+  ["", SVG('<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/>'),
+   "Farbschema: wie das System (klicken für Hell)"],
+  ["light", SVG('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
+   "Farbschema: Hell (klicken für Dunkel)"],
+  ["dark", SVG('<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>'),
+   "Farbschema: Dunkel (klicken für System)"]];
 function showTheme() {
   const t = document.documentElement.dataset.theme || "";
-  $("#theme").textContent = THEMES.find(x => x[0] === t)[1];
+  const th = THEMES.find(x => x[0] === t);
+  $("#theme").innerHTML = th[1];
+  $("#theme").title = th[2];
 }
 $("#theme").onclick = () => {
   const cur = document.documentElement.dataset.theme || "";
@@ -1058,7 +1281,7 @@ showTheme();
 
 connectLive();
 initFolds();
-showPage(location.hash.slice(1) || "skripte");
+showPage(location.hash.slice(1) || "dashboard");
 </script>
 </body>
 </html>

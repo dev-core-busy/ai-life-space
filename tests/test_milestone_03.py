@@ -171,7 +171,13 @@ def test_spawn_from_script(make_config, controller_factory):
         admin.call("script.start", {"name": "eltern"})
         wait_for(lambda: (cfg.life_space_dir / "kind" / "da.txt").exists())
         assert (cfg.life_space_dir / "kind" / "da.txt").read_text() == "spawn:eltern"
-        assert admin.call("script.manifest", {"name": "kind"})["ziel"] == "Vom Elternskript angelegt"
+        mf = admin.call("script.manifest", {"name": "kind"})
+        assert mf["ziel"] == "Vom Elternskript angelegt"
+        assert mf["autostart"] is True                         # Vollautomatik ohne eigene Startart
+        kind = next(x for x in admin.call("controller.status")["scripts"] if x["name"] == "kind")
+        assert kind["herkunft"]["art"] == "selbst" and kind["herkunft"]["von"] == "eltern"
+        d = admin.call("dashboard.daten", {"stunden": 1})
+        assert [x["name"] for x in d["selbst_entwickelt"]] == ["kind"] and "jetzt" in d
     finally:
         admin.close()
 

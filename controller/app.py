@@ -103,6 +103,7 @@ class Controller:
         self._tasks.append(asyncio.create_task(self._scheduler(), name="zeitplan"))
         self._tasks.append(asyncio.create_task(self.updater.loop(), name="aktualisierung"))
         self._tasks.append(asyncio.create_task(self._dauerbetrieb(), name="dauerbetrieb"))
+        self._tasks.append(asyncio.create_task(self._messreihen(), name="messreihen"))
         self.internet.load_lists()
         if not self.pause:
             await self.hardware.start()
@@ -263,6 +264,47 @@ class Controller:
         log.warning("System fortgesetzt nach %.0f s", dauer)
         await self.events.publish("system.fortgesetzt", {"skripte": fortgesetzt + belebt}, von="controller")
         return {"pausiert": False, "fortgesetzt": fortgesetzt, "gestartet": belebt, "dauer_s": round(dauer)}
+
+    # -- Messreihen für das Dashboard ---------------------------------------
+    MAX_SELBST_SKRIPTE = 12
+    MESS_INTERVALL_S = 300
+
+    def messwerte(self) -> dict[str, float]:
+        """Aktuelle Messgrößen der Indikatoren – gelesen vom Controller, nicht von Skripten gemeldet."""
+        g = lambda k, d=None: self.store.mem_get(SHARED, k, d)  # noqa: E731
+        ind = g("selbst:indikatoren") or {}
+        att = g("selbst:aufmerksamkeit") or {}
+        vh = g("selbst:vorhersage") or {}
+        an = g("selbst:antrieb") or {}
+        ws = g("metrik:workspace") or {}
+        meta = g("metrik:metakognition") or {}
+        verlauf = att.get("verlauf") or []
+        grundrate = (max(verlauf.count(t) for t in set(verlauf)) / len(verlauf)) if verlauf else None
+        werte = {
+            "indikatoren_kausal": ind.get("kausal"),
+            "metakognition_brier": meta.get("brier"),
+            "aufmerksamkeit_treffer": att.get("trefferquote"),
+            "aufmerksamkeit_grundrate": grundrate,
+            "vorhersage_ueberraschung": vh.get("ueberraschung_mittel"),
+            "rekurrenz_quote": (ws.get("rekurrent", 0) / ws["broadcasts"]) if ws.get("broadcasts") else None,
+            "stimmung_valenz": (an.get("stimmung") or {}).get("valenz"),
+            "stimmung_erregung": (an.get("stimmung") or {}).get("erregung"),
+            "llm_tokens_stunde": self.llm.limiter.usage()["hour"]["tokens"],
+            "einsichten": len(self.store.mem_keys(SHARED, "einsicht:")),
+            "ziele_erreicht": sum(1 for k in self.store.mem_keys(SHARED, "ziel:")
+                                  if (self.store.mem_get(SHARED, k) or {}).get("status") == "erreicht"),
+        }
+        for k, v in (an.get("bedarf") or {}).items():
+            werte[f"bedarf_{k}"] = v
+        return werte
+
+    async def _messreihen(self):
+        while True:
+            try:
+                self.store.reihe_schreiben(self.messwerte())
+            except Exception:  # noqa: BLE001 – Messung darf den Controller nie stören
+                log.exception("Messreihe")
+            await asyncio.sleep(self.MESS_INTERVALL_S)
 
     async def _dauerbetrieb(self):
         """Hält Dauerläufer (autostart) am Leben – auch nach ausgeschöpften Neustarts."""
@@ -503,6 +545,11 @@ class Controller:
         folder = self.cfg.life_space_dir / name
         if folder.exists():
             raise RpcError(protocol.CONTROLLER_ERROR, f"Skript {name!r} gibt es schon")
+        eigene = [s for s, h in self.store.herkunft().items() if h["art"] == "selbst"
+                  and (self.cfg.life_space_dir / s).is_dir()]
+        if len(eigene) >= self.MAX_SELBST_SKRIPTE:
+            raise RpcError(protocol.CONTROLLER_ERROR,
+                           f"Höchstens {self.MAX_SELBST_SKRIPTE} selbst entwickelte Skripte – erst eines archivieren")
         dateien = params.get("dateien") or {}
         if not isinstance(dateien, dict) or not dateien:
             raise RpcError(protocol.INVALID_PARAMS, "dateien {pfad: inhalt} fehlt")
@@ -517,14 +564,19 @@ class Controller:
                     raise RpcError(protocol.INVALID_PARAMS, f"Inhalt von {rel} muss Text sein")
                 (folder / rel).parent.mkdir(parents=True, exist_ok=True)
                 (folder / rel).write_text(content)
-            if params.get("manifest"):
-                (folder / "skript.yaml").write_text(
-                    yaml.safe_dump(params["manifest"], allow_unicode=True, sort_keys=False))
+            manifest = dict(params.get("manifest") or {})
+            if not (manifest.get("autostart") or manifest.get("zeitplan") or manifest.get("ausloeser")):
+                # Vollautomatik: jedes neue Skript läuft ohne menschliches Zutun
+                manifest.update({"autostart": True, "neustart": manifest.get("neustart") or "bei_fehler"})
+            (folder / "skript.yaml").write_text(yaml.safe_dump(manifest, allow_unicode=True, sort_keys=False))
             mf = self.sandbox.manifest(name)
         except (RpcError, SandboxError) as exc:
             _sh.rmtree(folder, ignore_errors=True)
             raise exc if isinstance(exc, RpcError) else _err(exc, protocol.INVALID_PARAMS)
         log.info("Skript %s von %s angelegt", name, ctx.script)
+        self.store.herkunft_setzen(name, "selbst", ctx.script, mf.ziel)
+        await self.events.publish("skript.entwickelt", {"name": name, "von": ctx.script, "ziel": mf.ziel},
+                                  von="controller")
         result = {"name": name, "manifest": mf.as_dict(), "gestartet": False}
         if params.get("starten", True):
             await self.sandbox.start(name, env={"LIFESPACE_ANLASS": f"spawn:{ctx.script}"})
@@ -618,6 +670,7 @@ class Controller:
             "update.pruefen": self._a_upd_check,
             "update.installieren": self._a_upd_install,
             "geist.zustand": self._a_geist,
+            "dashboard.daten": self._a_dashboard,
             "geist.ziel": self._a_geist_ziel,
             "geist.aufraeumen": self._a_geist_cleanup,
             "freigabe.offen": self._a_fg_pending,
@@ -752,7 +805,10 @@ class Controller:
         }
 
     def _scripts_view(self) -> list[dict]:
-        """Skriptliste mit Startart: dauerhaft, Zeitplan (nächster Lauf), Ereignis oder nur von Hand."""
+        """Skriptliste mit Startart (dauerhaft, Zeitplan, Ereignis, nur von Hand) und Herkunft
+        (Werksstand, selbst entwickelt, von Hand angelegt)."""
+        herkunft = self.store.herkunft()
+        werk = {d.name for d in self.cfg.examples_dir.iterdir() if d.is_dir()} if self.cfg.examples_dir.is_dir() else set()
         out = []
         for s in self.sandbox.status():
             mf = s.get("manifest") or {}
@@ -770,7 +826,8 @@ class Controller:
                 start.append({"art": "ereignis", "themen": mf["ausloeser"]})
             if not start:
                 start.append({"art": "manuell"})
-            out.append({**s, "start": start, "schnittstellen": self._in_use(s["name"])})
+            out.append({**s, "start": start, "schnittstellen": self._in_use(s["name"]),
+                        "herkunft": herkunft.get(s["name"]) or {"art": "werksstand" if s["name"] in werk else "manuell"}})
         return out
 
     async def _a_list(self, ctx, params):
@@ -858,6 +915,17 @@ class Controller:
                            "einsichten": sum(k.startswith("einsicht:") for k in keys),
                            "ziele": sum(k.startswith("ziel:") for k in keys),
                            "personen": sum(k.startswith("person:") for k in keys)}}
+
+    async def _a_dashboard(self, ctx, params):
+        stunden = max(1, min(int(params.get("stunden", 24)), 24 * 30))
+        g = lambda k, d=None: self.store.mem_get(SHARED, k, d)  # noqa: E731
+        herkunft = self.store.herkunft()
+        skripte = self._scripts_view()
+        return {"jetzt": self.messwerte(), "reihen": self.store.reihen(time.time() - stunden * 3600),
+                "indikatoren": g("selbst:indikatoren"), "indikatoren_verlauf": g("selbst:indikatoren_verlauf", []),
+                "antrieb": g("selbst:antrieb"), "pause": self.pause,
+                "selbst_entwickelt": [s for s in skripte if (s.get("herkunft") or {}).get("art") == "selbst"],
+                "faehigkeiten": g("selbst:faehigkeiten", []), "herkunft": herkunft}
 
     async def _a_geist_cleanup(self, ctx, params):
         """Gedächtnis aufräumen: Ziele bestimmter Herkunft (außer erreichten) und überzählige
