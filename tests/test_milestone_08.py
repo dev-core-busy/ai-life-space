@@ -71,6 +71,20 @@ def test_signed_update_installed(setup):
     up.restart_requested.clear()
     assert asyncio.run(up.check_and_install())["installiert"] is False
 
+    assert (update_dir(home) / "code" / sha / "COMMIT").read_text().strip() == sha
+
+
+@needs_tools
+def test_image_commit_not_reinstalled(setup):
+    """Ein frisch gebautes Image kennt seinen Commit – derselbe Stand wird nicht erneut installiert."""
+    origin, gut, _, up, home = setup
+    sha = commit(origin, "v1", gut)
+    (up.code_root / "COMMIT").write_text(sha + "\n")
+    r = asyncio.run(up.check_and_install())
+    assert r["neu"] is False and r["installiert"] is False and up.status()["laufend"] == sha
+    sha2 = commit(origin, "v2", gut)
+    assert asyncio.run(up.check_and_install())["installiert"] and read_state(home)["installiert"] == sha2
+
 
 @needs_tools
 def test_unsigned_and_foreign_rejected(setup):

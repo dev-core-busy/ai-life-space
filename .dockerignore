@@ -6,6 +6,9 @@ config/*.key
 config/searxng
 config/.*.tmp*
 .env
+# Lokale Unterlagen
+CLAUDE.md
+Dokumentation
 # Laufzeitdaten und Werkzeuge
 .git
 .venv

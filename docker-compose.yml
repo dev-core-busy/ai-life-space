@@ -6,6 +6,7 @@ services:
       args:
         UID: ${LIFESPACE_UID:-1000}
         GID: ${LIFESPACE_GID:-1000}
+        LIFESPACE_COMMIT: ${LIFESPACE_COMMIT:-}
     image: ${LIFESPACE_NAME:-ai-life-space}:latest
     container_name: ${LIFESPACE_NAME:-ai-life-space}
     init: true

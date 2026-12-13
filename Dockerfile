@@ -3,6 +3,9 @@ FROM debian:trixie-slim
 
 ARG UID=1000
 ARG GID=1000
+# Git-Commit des gebauten Stands (vom Installer gesetzt) – der Updater erkennt so, dass dieser
+# Stand schon läuft, und installiert ihn nicht noch einmal.
+ARG LIFESPACE_COMMIT=""
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
@@ -38,7 +41,8 @@ RUN python3 -m venv /app/.venv \
 
 # Projektcode (ohne Geheimnisse, siehe .dockerignore)
 COPY . .
-RUN mkdir -p /app/data /app/life-space /app/config /run/ai-life-space \
+RUN printf '%s\n' "${LIFESPACE_COMMIT}" > /app/COMMIT \
+ && mkdir -p /app/data /app/life-space /app/config /run/ai-life-space \
  && chown -R lifespace:lifespace /app /run/ai-life-space
 
 USER lifespace

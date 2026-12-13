@@ -26,5 +26,7 @@ venv/
 tests/.fehlschlaege.log
 
 # Lokale Unterlagen (nicht Teil des Repos)
+/CLAUDE.md
+/COMMIT
 /Dokumentation/
 /docs/schema/

@@ -209,6 +209,7 @@ keep_or_set LIFESPACE_BIND "${LIFESPACE_BIND:-}" "$BIND"
 keep_or_set LIFESPACE_PORT "${LIFESPACE_PORT:-}" "$PORT"
 keep_or_set LIFESPACE_NAME "${LIFESPACE_NAME:-}" "$NAME"
 BIND=$(get_env LIFESPACE_BIND); PORT=$(get_env LIFESPACE_PORT); NAME=$(get_env LIFESPACE_NAME)
+set_env LIFESPACE_COMMIT "$(as_owner git -C "$DIR" rev-parse HEAD)"   # Commit ins Image
 set_env COMPOSE_PROJECT_NAME "$NAME"     # zwei Installationen auf einem Rechner stören sich nicht
 if [[ "$OWNER" != "root" && "$(id -un)" != "$OWNER" ]]; then chown "$OWNER:" .env .env.tmp 2>/dev/null || true; fi
 

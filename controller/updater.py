@@ -78,6 +78,15 @@ def _version(code: Path) -> tuple[int, ...]:
         return ()
 
 
+def code_commit(code: Path) -> str:
+    """Commit eines Code-Stands aus der Datei COMMIT (Image: Build-Argument, Update: beim Auspacken)."""
+    try:
+        c = (code / "COMMIT").read_text().strip()
+    except OSError:
+        return ""
+    return c if len(c) == 40 and all(ch in "0123456789abcdef" for ch in c) else ""
+
+
 def active_code_dir(home: Path, fallback: Path) -> Path:
     """Verzeichnis, aus dem der Controller starten soll (Supervisor). Ein neu gebautes Image mit
     höherer Version als der aktualisierte Stand hat Vorrang (sonst liefe es nie)."""
@@ -190,6 +199,7 @@ class Updater:
             raise UpdateError(f"git archive: {err.decode(errors='replace')[:300]}")
         with tarfile.open(fileobj=io.BytesIO(data)) as tf:
             tf.extractall(tmp, filter="data")
+        (tmp / "COMMIT").write_text(commit + "\n")
         # Abhängigkeiten: gleiche requirements → venv des laufenden Stands weiterverwenden
         req_new = (tmp / "requirements-dev.txt").read_bytes() + (tmp / "requirements.txt").read_bytes()
         req_cur = b"".join((self.code_root / f).read_bytes() for f in ("requirements-dev.txt", "requirements.txt")
@@ -236,7 +246,8 @@ class Updater:
     def status(self) -> dict:
         st = read_state(self.home)
         return {"aktiv": self.cfg.aktiv, "zweig": self.cfg.zweig, "intervall_min": self.cfg.intervall_min,
-                "laufend": st.get("installiert") or "Image", "code": str(self.code_root),
+                "laufend": code_commit(self.code_root) or st.get("installiert") or "Image",
+                "code": str(self.code_root),
                 "verfuegbar": st.get("verfuegbar"), "gesperrt": st.get("gesperrt", []),
                 "letzte_pruefung": self.letzte_pruefung, "letzter_fehler": self.letzter_fehler,
                 "verlauf": st.get("verlauf", [])[-10:]}
@@ -248,7 +259,9 @@ class Updater:
         st["verfuegbar"] = commit
         write_state(self.home, st)
         self.letzte_pruefung = time.time()
-        neu = commit != st.get("installiert") and commit not in st.get("gesperrt", [])
+        # Neu ist nur, was weder läuft (Commit im Image/Stand) noch zuletzt installiert wurde.
+        neu = (commit not in (st.get("installiert"), code_commit(self.code_root))
+               and commit not in st.get("gesperrt", []))
         info = {"commit": commit, "neu": neu}
         if neu:
             info["signatur"] = await self.verify(commit)
