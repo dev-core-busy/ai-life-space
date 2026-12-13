@@ -176,3 +176,9 @@ Moderne, reaktionsschnelle Web-GUI (FastAPI-Backend mit WebSockets + cleanes Web
   (Grundlage: `docs/selbstlernende-systeme.md`)
 * **0.10:** Dauerbetrieb und bewusstseins-orientierte Architektur: Umsetzung und kausale Prüfung der
   Indikator-Eigenschaften wissenschaftlicher Bewusstseinstheorien (Grundlage: `docs/bewusstsein-indikatoren.md`)
+
+### Todo
+* **Geordnetes Beenden des Controllers:** Beim Neustart (z. B. für eine Aktualisierung) zuerst die
+  Weboberfläche samt Live-Verbindungen (`WS /api/live`) und die Hintergrundaufgaben stoppen, erst danach
+  die Datenbanken schließen. Heute kann eine offene Live-Verbindung noch lesen, wenn die Datenbank schon
+  zu ist (`sqlite3.ProgrammingError: Cannot operate on a closed database` im Log, ohne Datenschaden).
