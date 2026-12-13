@@ -115,6 +115,24 @@ class SandboxConfig:
         self.nice = min(self.nice, 19)
 
 
+GEIST_FIELDS = ("eigene_ziele_pro_tag",)
+
+
+@dataclass
+class GeistConfig:
+    """Grenzen der kognitiven Skripte. Durchgesetzt im Controller (``memory.erhoehen``), nicht im SDK –
+    ein Skript kann sie weder umgehen noch selbst hochsetzen."""
+    eigene_ziele_pro_tag: int = 10        # selbst gesetzte Ziele je Tag (Schutz vor Rückkopplungsschleifen)
+
+    def __post_init__(self):
+        try:
+            self.eigene_ziele_pro_tag = int(self.eigene_ziele_pro_tag)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("eigene_ziele_pro_tag muss eine ganze Zahl sein") from exc
+        if not 0 <= self.eigene_ziele_pro_tag <= 200:
+            raise ValueError("eigene_ziele_pro_tag muss zwischen 0 und 200 liegen")
+
+
 @dataclass
 class WebConfig:
     host: str = "127.0.0.1"
@@ -138,6 +156,7 @@ class Config:
     freigabe: FreigabeConfig = field(default_factory=FreigabeConfig)
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
     aktualisierung: AktualisierungConfig = field(default_factory=AktualisierungConfig)
+    geist: GeistConfig = field(default_factory=GeistConfig)
     web: WebConfig = field(default_factory=WebConfig)
     config_path: Path = HOME / "config" / "controller.toml"
     secrets_path: Path = HOME / "config" / "secrets.toml"
@@ -251,6 +270,7 @@ def load(config_path: Path | None = None, secrets_path: Path | None = None) -> C
         hardware=hardware_from_raw(raw, secrets),
         freigabe=FreigabeConfig(**raw.get("freigabe", {})),
         aktualisierung=AktualisierungConfig(**raw.get("aktualisierung", {})),
+        geist=GeistConfig(**{k: v for k, v in raw.get("geist", {}).items() if k in GEIST_FIELDS}),
         sandbox=SandboxConfig(**{"benutzer": os.environ.get("LIFESPACE_SANDBOX_BENUTZER", ""),
                                  **raw.get("sandbox", {})}),
         web=WebConfig(host=os.environ.get("LIFESPACE_WEB_HOST", web.get("host", "127.0.0.1")),

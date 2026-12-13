@@ -80,7 +80,7 @@ def main():
         return
     # Tagesgrenze VOR dem teuren LLM-Aufruf prüfen (sonst kostet jede Anregung ohne Wirkung)
     heute = time.strftime("%Y-%m-%d")
-    if (lifespace.memory.get(f"metrik:eigene_ziele:{heute}", 0, geteilt=True) or 0) >= kg.EIGENE_ZIELE_PRO_TAG:
+    if (lifespace.memory.get(f"metrik:eigene_ziele:{heute}", 0, geteilt=True) or 0) >= kg.eigene_ziele_pro_tag():
         return
     anlass = lifespace.events.trigger()
     if (anlass or {}).get("topic") == "neugier.anregung":

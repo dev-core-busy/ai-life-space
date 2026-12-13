@@ -30,6 +30,13 @@ def propose_change(dateien: dict[str, str] | None = None, loeschen: list[str] | 
                                                          "beschreibung": beschreibung}, timeout)
 
 
+def retire(pfade: list[str], grund: str = "", timeout: float | None = None) -> dict:
+    """Eigene Dateien abschalten (z. B. eine kaputte Fähigkeit): der Controller sichert sie, verschiebt sie
+    nach ``abgeschaltet/`` und trägt das in die Liste der Selbständerungen ein (dort zurücknehmbar).
+    Einstiegspunkt, Manifest und Testdatei sind ausgenommen. Rückgabe ``{"id", "status", "verschoben", …}``."""
+    return default_client().call("self.retire", {"pfade": list(pfade), "grund": grund}, timeout)
+
+
 def restart() -> None:
     """Lässt den Controller dieses Skript neu starten (nach dieser Antwort)."""
     default_client().call("self.restart")

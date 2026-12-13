@@ -3,6 +3,7 @@
 import shutil
 import threading
 import time
+import uuid
 
 import pytest
 
@@ -10,7 +11,7 @@ import lifespace
 from conftest import ROOT, needs_bwrap
 from lifespace import indikatoren
 from lifespace import kognition as kg
-from lifespace.client import Client
+from lifespace.client import Client, LifespaceError
 
 
 @pytest.fixture
@@ -158,8 +159,10 @@ def test_removed_example_archived_and_start_view(make_config, controller_factory
 def test_feedback_loop_brakes(ext):
     """Tagesgrenze für eigene Ziele, Einsichten-Obergrenze, Aufräumen ins Archiv."""
     import time as _t
-    keys = [kg.ziel_anlegen(f"Ziel {i}", quelle="neugier") for i in range(kg.EIGENE_ZIELE_PRO_TAG + 3)]
-    assert all(keys[:kg.EIGENE_ZIELE_PRO_TAG]) and keys[-1] is None
+    grenze = kg.eigene_ziele_pro_tag()
+    assert grenze == kg.EIGENE_ZIELE_PRO_TAG                          # Standard der Einstellung
+    keys = [kg.ziel_anlegen(f"Ziel {i}", quelle="neugier") for i in range(grenze + 3)]
+    assert all(keys[:grenze]) and keys[-1] is None
     assert kg.ziel_anlegen("vom Menschen", quelle="mensch")             # Menschen sind nicht begrenzt
     for i in range(kg.EINSICHTEN_MAX + 5):
         kg.einsicht_operation({"op": "ADD", "text": f"Einsicht {i}"})
@@ -168,7 +171,28 @@ def test_feedback_loop_brakes(ext):
     admin = Client(str(ext.cfg.admin_socket))
     try:
         r = admin.call("geist.aufraeumen", {"ziele_quellen": ["neugier"], "einsichten_max": 50})
-        assert r == {"ziele_archiviert": kg.EIGENE_ZIELE_PRO_TAG, "einsichten_archiviert": 10}
+        assert r == {"ziele_archiviert": grenze, "einsichten_archiviert": 10}
         assert all(z.get("quelle") == "mensch" for z in kg.ziele(None, 100))
     finally:
+        admin.close()
+
+
+def test_tagesgrenze_ist_einstellung_und_wird_im_controller_durchgesetzt(ext, tmp_path):
+    ext.cfg.config_path = tmp_path / "controller.toml"            # nie die echte Konfiguration beschreiben
+    ext.cfg.secrets_path = tmp_path / "secrets.toml"
+    admin = Client(str(ext.cfg.admin_socket))
+    try:
+        assert admin.call("config.get")["geist"] == {"eigene_ziele_pro_tag": 10}
+        assert admin.call("config.set", {"geist": {"eigene_ziele_pro_tag": 3}})["geist"]["eigene_ziele_pro_tag"] == 3
+        assert kg.eigene_ziele_pro_tag() == 3
+        tag = f"metrik:eigene_ziele:test-{uuid.uuid4().hex}"
+        # Ein Skript, das einen höheren Höchstwert schickt, kommt trotzdem nur bis zur Einstellung
+        werte = [lifespace.memory.erhoehen(tag, 1, 999, geteilt=True) for _ in range(5)]
+        assert werte == [1, 2, 3, None, None]
+        assert "eigene_ziele_pro_tag = 3" in ext.cfg.config_path.read_text()
+        with pytest.raises(LifespaceError):
+            admin.call("config.set", {"geist": {"eigene_ziele_pro_tag": 500}})
+        assert kg.eigene_ziele_pro_tag() == 3                          # ungültiger Wert ändert nichts
+    finally:
+        admin.call("config.set", {"geist": {"eigene_ziele_pro_tag": 10}})
         admin.close()

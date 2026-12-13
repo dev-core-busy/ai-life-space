@@ -419,6 +419,8 @@ class Controller:
             "process.list": self._proc_list,
             "self.propose_change": self._self_propose,
             "self.restart": self._self_restart,
+            "self.retire": self._self_retire,
+            "geist.grenzen": self._geist_grenzen,
             "web.fetch": self._web_fetch,
             "web.search": self._web_search,
             "kamera.foto": self._hw_foto,
@@ -567,6 +569,8 @@ class Controller:
             maximum = None if params.get("maximum") is None else int(params["maximum"])
         except (TypeError, ValueError) as exc:
             raise RpcError(protocol.INVALID_PARAMS, "n und maximum müssen ganze Zahlen sein") from exc
+        if str(params.get("key") or "").startswith(self.EIGENE_ZIELE_PREFIX):
+            maximum = self.cfg.geist.eigene_ziele_pro_tag      # Einstellung gilt, nicht der Wert des Skripts
         return {"wert": await self._mem_call(self.store.mem_incr, self._ns(ctx, params), params.get("key"), n, maximum)}
 
     async def _mem_delete(self, ctx, params):
@@ -644,6 +648,9 @@ class Controller:
             raise exc if isinstance(exc, RpcError) else _err(exc, protocol.INVALID_PARAMS)
         log.info("Skript %s von %s angelegt", name, ctx.script)
         self.store.herkunft_setzen(name, "selbst", ctx.script, mf.ziel)
+        # Auch neu entwickelte Skripte gehören in die Liste der Selbständerungen
+        self.store.opt_add(name, f"Neues Skript, entwickelt von {ctx.script}: {mf.ziel}", "neu_angelegt",
+                           dateien=sorted(str(r) for r in rels) + ["skript.yaml"])
         await self.events.publish("skript.entwickelt", {"name": name, "von": ctx.script, "ziel": mf.ziel},
                                   von="controller")
         result = {"name": name, "manifest": mf.as_dict(), "gestartet": False}
@@ -675,6 +682,17 @@ class Controller:
         try:
             return await self.optimizer.propose(ctx.script or "", params.get("dateien"),
                                                 params.get("loeschen"), params.get("beschreibung", ""))
+        except OptimizerError as exc:
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
+
+    EIGENE_ZIELE_PREFIX = "metrik:eigene_ziele:"
+
+    async def _geist_grenzen(self, ctx, params):
+        return {"eigene_ziele_pro_tag": self.cfg.geist.eigene_ziele_pro_tag}
+
+    async def _self_retire(self, ctx, params):
+        try:
+            return await self.optimizer.retire(ctx.script or "", params.get("pfade"), params.get("grund", ""))
         except OptimizerError as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
 
@@ -1260,7 +1278,7 @@ class Controller:
 
     async def _a_config_set(self, ctx, params):
         try:
-            new_llm, new_fb, new_nl, new_inet, new_hw, new_fg, new_up = settings.save(self.cfg, params)
+            new_llm, new_fb, new_nl, new_inet, new_hw, new_fg, new_up, new_gs = settings.save(self.cfg, params)
         except (ValueError, TypeError) as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
         if (new_llm, new_fb) != (self.cfg.llm, self.cfg.llm_fallback):
@@ -1288,6 +1306,7 @@ class Controller:
         self.updater.cfg = new_up
         self.cfg.freigabe = new_fg
         self.approvals.cfg = new_fg
+        self.cfg.geist = new_gs
         self.cfg.hardware = new_hw
         await self.hardware.reconfigure(new_hw)
         self.cfg.netzlaufwerk = new_nl

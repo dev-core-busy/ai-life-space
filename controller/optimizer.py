@@ -279,12 +279,63 @@ class Optimizer:
         (target / "index.json").write_text(json.dumps({"vorhanden": vorhanden, "neu": neu}, ensure_ascii=False))
         return target
 
+    # -- Abschalten -----------------------------------------------------------
+    ABGESCHALTET = "abgeschaltet"
+
+    async def retire(self, script: str, pfade: list | None, grund: str) -> dict:
+        """Eigene Dateien stilllegen (z. B. kaputte Fähigkeiten): nach ``abgeschaltet/`` im Skriptordner
+        verschieben – gesichert, in der Änderungsliste sichtbar und zurücknehmbar. Ohne Test: Abschalten
+        fügt keinen Code hinzu. Einstiegspunkt, Manifest und Testdatei sind ausgenommen."""
+        if not script or "@" in script or not manifest_mod.NAME_RE.match(script):
+            raise OptimizerError("Nur ein laufendes Skript kann eigene Dateien abschalten")
+        folder = self.sandbox.cfg.life_space_dir / script
+        if not folder.is_dir():
+            raise OptimizerError(f"Skriptverzeichnis {script!r} fehlt")
+        if not isinstance(pfade, list) or not pfade:
+            raise OptimizerError("pfade muss eine nicht leere Liste sein")
+        if len(pfade) > MAX_FILES:
+            raise OptimizerError(f"Höchstens {MAX_FILES} Dateien je Abschaltung")
+        rels = [_safe_rel(str(p)) for p in pfade]
+        try:
+            mf = manifest_mod.load(folder)
+            gesperrt = {"skript.yaml", mf.einstiegspunkt, mf.test or ""}
+        except ManifestError:
+            gesperrt = {"skript.yaml"}
+        for rel in rels:
+            if str(rel) in gesperrt:
+                raise OptimizerError(f"{rel} kann nicht abgeschaltet werden")
+            if rel.parts[0] == self.ABGESCHALTET:
+                raise OptimizerError(f"{rel} ist schon abgeschaltet")
+            if not (folder / rel).is_file():
+                raise OptimizerError(f"Datei {str(rel)!r} gibt es nicht")
+        grund = str(grund or "").strip()[:500]
+        dateien = sorted(str(r) for r in rels)
+        lock = self._locks.setdefault(script, asyncio.Lock())
+        async with lock:
+            opt_id = self.store.opt_add(script, f"Abgeschaltet: {', '.join(dateien)}", "in_arbeit",
+                                        dateien=dateien, grund=grund)
+            sicherung = self._backup(script, folder, opt_id, {}, rels)
+            verschoben = {}
+            for rel in rels:
+                ziel = folder / self.ABGESCHALTET / rel
+                if ziel.exists():
+                    ziel = ziel.with_name(f"{ziel.stem}-{opt_id}{ziel.suffix}")
+                ziel.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(folder / rel), str(ziel))
+                verschoben[str(rel)] = str(ziel.relative_to(folder))
+            index = json.loads((sicherung / "index.json").read_text())
+            (sicherung / "index.json").write_text(json.dumps({**index, "verschoben": verschoben}, ensure_ascii=False))
+            self.store.opt_update(opt_id, status="abgeschaltet", sicherung=str(sicherung))
+        result = {"id": opt_id, "status": "abgeschaltet", "grund": grund, "dateien": dateien, "verschoben": verschoben}
+        await self._event("abgeschaltet", {"skript": script, **result})
+        return result
+
     # -- Rücknahme ------------------------------------------------------------
     async def restore(self, opt_id: int, grund: str) -> dict:
         opt = self.store.opt_get(int(opt_id))
         if not opt:
             raise OptimizerError(f"Änderung {opt_id} gibt es nicht")
-        if opt["status"] not in ("angenommen", "angenommen_ungeprueft"):
+        if opt["status"] not in ("angenommen", "angenommen_ungeprueft", "abgeschaltet"):
             raise OptimizerError(f"Änderung {opt_id} hat Status {opt['status']} – nichts zurückzunehmen")
         script = opt["script"]
         backup = Path(opt["sicherung"] or "")
@@ -302,6 +353,8 @@ class Optimizer:
             shutil.copy2(backup / "dateien" / rel, dst)
         for rel in index["neu"]:
             (folder / rel).unlink(missing_ok=True)
+        for ziel in (index.get("verschoben") or {}).values():   # abgeschaltete Kopie entfernen
+            (folder / _safe_rel(ziel)).unlink(missing_ok=True)
         self.store.opt_update(int(opt_id), status="zurueckgenommen", grund=grund)
         self.watch.pop(script, None)
         await self._event("zurueckgenommen", {"skript": script, "id": int(opt_id), "grund": grund})

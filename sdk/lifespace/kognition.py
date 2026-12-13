@@ -23,8 +23,9 @@ import time
 import uuid
 
 from . import llm, memory
+from .client import default_client
 
-EIGENE_ZIELE_PRO_TAG = 10      # Schutz vor Rückkopplung: selbst gesetzte Ziele je Tag
+EIGENE_ZIELE_PRO_TAG = 10      # Standard; maßgeblich ist die Einstellung im Controller (eigene_ziele_pro_tag())
 EINSICHTEN_MAX = 60            # aktive Einsichten; schwächere werden archiviert
 
 KERN = """Du bist der Geist von ai-life-space: ein dauerhaft laufendes, lernendes System aus Skripten,
@@ -271,9 +272,17 @@ def archiviere(key: str):
         memory.delete(key, geteilt=True)
 
 
+def eigene_ziele_pro_tag() -> int:
+    """Tagesgrenze für selbst gesetzte Ziele aus den Einstellungen (Konfiguration → Geist)."""
+    try:
+        return int(default_client().call("geist.grenzen")["eigene_ziele_pro_tag"])
+    except Exception:  # noqa: BLE001 – älterer Controller oder keine Verbindung: Standard
+        return EIGENE_ZIELE_PRO_TAG
+
+
 def ziel_anlegen(text: str, kategorie: str = "allgemein", quelle: str = "") -> str | None:
-    """Legt ein Ziel an. Selbst gesetzte Ziele (nicht vom Menschen) höchstens 10 pro Tag –
-    Schutz vor Rückkopplungsschleifen (Ziel → Misserfolg → Reflexion → neues Ziel …)."""
+    """Legt ein Ziel an. Selbst gesetzte Ziele (nicht vom Menschen) nur bis zur Tagesgrenze
+    (Einstellung, vom Controller durchgesetzt) – Schutz vor Rückkopplungsschleifen."""
     if quelle not in ("mensch", "admin"):
         heute = time.strftime("%Y-%m-%d")
         if memory.erhoehen(f"metrik:eigene_ziele:{heute}", 1, EIGENE_ZIELE_PRO_TAG, geteilt=True) is None:

@@ -426,6 +426,14 @@
         </form>
         <div class="row" style="margin-top:12px"><button class="btn primary" id="fg-save">Speichern</button></div>
       </div>
+      <div class="panel" id="p-geist-cfg">
+        <h2>Geist</h2>
+        <form class="grid" id="gs-form" autocomplete="off">
+          <label>Selbst gesetzte Ziele pro Tag</label><input name="eigene_ziele_pro_tag" type="number" min="0" max="200"
+            title="Schutz vor Rückkopplungsschleifen. Ziele vom Menschen zählen nicht mit. Gilt sofort, auch für den laufenden Tag. 0 = keine eigenen Ziele.">
+        </form>
+        <div class="row" style="margin-top:12px"><button class="btn primary" id="gs-save">Speichern</button></div>
+      </div>
       <p class="muted mono" id="config-file"></p>
       </div>
     </div>
@@ -719,6 +727,10 @@ async function loadApprovalHistory() {
 $("#fg-reload").onclick = loadApprovalHistory;
 $("#fg-save").onclick = async () => {
   if (await act(() => rpc("config.set", {freigabe: readForm($("#fg-form"))}), "Freigabe-Einstellungen gespeichert")) loadConfig("freigabe");
+};
+
+$("#gs-save").onclick = async () => {
+  if (await act(() => rpc("config.set", {geist: readForm($("#gs-form"))}), "Geist-Einstellungen gespeichert")) loadConfig("geist");
 };
 
 // Aktualisierung
@@ -1149,6 +1161,7 @@ async function loadConfig(nur = null) {   // nur = Abschnitt: andere ungespeiche
   if (teil("llm")) llmPanel("llm", c.llm);
   if (teil("llm_fallback")) llmPanel("llm_fallback", c.llm_fallback);
   if (teil("freigabe")) fillForm($("#fg-form"), c.freigabe || {});
+  if (teil("geist")) fillForm($("#gs-form"), c.geist || {});
   if (teil("aktualisierung")) { fillForm($("#up-form"), c.aktualisierung || {}); loadUpdate(); }
   const nf = $("#nl-form");
   if (teil("netzlaufwerk")) { fillSelect(nf.typ, c.auswahl.netzlaufwerk_typ); fillForm(nf, c.netzlaufwerk); }
@@ -1165,7 +1178,8 @@ $("#nl-umount").onclick = () => act(() => rpc("mount.umount"), "Netzlaufwerk aus
 
 // Selbstoptimierung
 const OPT_STATUS = {angenommen: ["ok", "angenommen"], angenommen_ungeprueft: ["warn", "angenommen (ungeprüft)"],
-  abgelehnt: ["err", "abgelehnt"], zurueckgenommen: ["", "zurückgenommen"], in_arbeit: ["", "in Arbeit"]};
+  abgelehnt: ["err", "abgelehnt"], zurueckgenommen: ["", "zurückgenommen"], in_arbeit: ["", "in Arbeit"],
+  abgeschaltet: ["warn", "abgeschaltet"], neu_angelegt: ["ok", "neues Skript"]};
 let optCache = [];
 async function loadOpt() {
   const sel = $("#opt-skript"), cur = sel.value;
@@ -1180,7 +1194,7 @@ async function loadOpt() {
         <div class="muted mono">${esc((o.dateien || []).join(", "))}</div></td>
       <td><span class="badge ${cls}">${label}</span></td><td class="mono">${esc(mw)}</td><td>${esc(o.grund)}</td>
       <td><div class="row">${o.test_ausgabe ? `<button class="btn" onclick="optDetail(${o.id})">Test</button>` : ""}
-        ${o.status.startsWith("angenommen") ? `<button class="btn danger" onclick="optRestore(${o.id})">Zurücknehmen</button>` : ""}</div></td></tr>`;
+        ${o.status.startsWith("angenommen") || o.status === "abgeschaltet" ? `<button class="btn danger" onclick="optRestore(${o.id})">Zurücknehmen</button>` : ""}</div></td></tr>`;
   }).join("") || '<tr><td colspan="7" class="muted">Noch keine Änderungen vorgeschlagen</td></tr>';
 }
 function optDetail(id) {

@@ -110,6 +110,14 @@ def faehigkeiten_vorbereiten(monkeypatch, tmp_path, code):
         monkeypatch.setattr(f.lifespace.memory, attr, fn)
     ereignisse = []
     monkeypatch.setattr(f.lifespace.events, "publish", lambda t, d: ereignisse.append((t, d)))
+
+    def retire(pfade, grund=""):                 # wie der Controller: nach abgeschaltet/ verschieben
+        for rel in pfade:
+            ziel = tmp_path / "abgeschaltet" / rel
+            ziel.parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / rel).rename(ziel)
+        return {"status": "abgeschaltet"}
+    monkeypatch.setattr(f.lifespace.self, "retire", retire)
     for attr in ("zaehle", "merke", "setze_selbst"):
         monkeypatch.setattr(f.kg, attr, lambda *a, **k: None)
     return f, ereignisse
@@ -131,7 +139,7 @@ def test_kaputte_faehigkeit_wird_abgeschaltet(monkeypatch, tmp_path):
     assert (tmp_path / "skills" / "kaputt.py").exists()
     f.ausfuehren({"name": "kaputt", "auftrag": "b"})
     assert not (tmp_path / "skills" / "kaputt.py").exists()
-    assert (tmp_path / "skills" / "abgeschaltet" / "kaputt.py").exists()      # verschoben, nicht gelöscht
+    assert (tmp_path / "abgeschaltet" / "skills" / "kaputt.py").exists()      # verschoben, nicht gelöscht
     letztes = [d for t, d in ereignisse if t == "faehigkeit.ergebnis"][-1]
     assert "abgeschaltet" in letztes and letztes["auftrag"] == "b"
     assert any(t == "faehigkeit.abgeschaltet" for t, _ in ereignisse)
@@ -155,7 +163,7 @@ def test_unbekannte_faehigkeit_zaehlt_nicht(monkeypatch, tmp_path):
     f, _ = faehigkeiten_vorbereiten(monkeypatch, tmp_path, 'BESCHREIBUNG = "x"\n\ndef ausfuehren():\n    return {"a": 1}\n')
     for _ in range(f.FEHLER_MAX + 1):
         f.ausfuehren({"name": "gibtsnicht"})
-    assert not (tmp_path / "skills" / "abgeschaltet").exists()
+    assert not (tmp_path / "abgeschaltet").exists()
 
 
 def test_neugier_machbarkeit():

@@ -189,6 +189,54 @@ def test_spawn_from_script(make_config, controller_factory):
         assert kind["herkunft"]["art"] == "selbst" and kind["herkunft"]["von"] == "eltern"
         d = admin.call("dashboard.daten", {"stunden": 1})
         assert [x["name"] for x in d["selbst_entwickelt"]] == ["kind"] and "jetzt" in d
+        hist = admin.call("optimierung.list", {"skript": "kind"})       # auch in der Änderungsliste
+        assert [h["status"] for h in hist] == ["neu_angelegt"] and "eltern" in hist[0]["beschreibung"]
+        assert hist[0]["dateien"] == ["main.py", "skript.yaml"]
+    finally:
+        admin.close()
+
+
+RENTNER = {
+    "skript.yaml": "test: test.py\n",
+    "test.py": "print('{\"messwert\": 1}')\n",
+    "skills/kaputt.py": "X = 1\n",
+    "main.py": """
+        import json, lifespace
+        erg = {"ok": lifespace.self.retire(["skills/kaputt.py"], grund="3 Fehler in Folge")}
+        for pfad in ("main.py", "test.py", "skript.yaml", "fehlt.py", "../x.py"):
+            try:
+                lifespace.self.retire([pfad])
+                erg[pfad] = "erlaubt"
+            except lifespace.LifespaceError as exc:
+                erg[pfad] = str(exc)
+        open("ergebnis.json", "w").write(json.dumps(erg))
+    """,
+}
+
+
+def test_retire_schaltet_ab_und_ist_zuruecknehmbar(make_config, controller_factory):
+    cfg = make_config()
+    d = write(cfg, "rentner", {})
+    (d / "skills").mkdir()
+    write(cfg, "rentner", RENTNER)
+    controller_factory(cfg)
+    admin = Client(str(cfg.admin_socket))
+    try:
+        admin.call("script.start", {"name": "rentner"})
+        wait_for(lambda: (d / "ergebnis.json").exists())
+        erg = json.loads((d / "ergebnis.json").read_text())
+        assert erg["ok"]["status"] == "abgeschaltet", admin.call("script.logs", {"name": "rentner"})["log"]
+        assert erg["ok"]["verschoben"] == {"skills/kaputt.py": "abgeschaltet/skills/kaputt.py"}
+        assert not (d / "skills/kaputt.py").exists() and (d / "abgeschaltet/skills/kaputt.py").exists()
+        for pfad in ("main.py", "test.py", "skript.yaml"):
+            assert "kann nicht abgeschaltet werden" in erg[pfad], erg
+        assert "gibt es nicht" in erg["fehlt.py"] and "Ungültiger Pfad" in erg["../x.py"]
+        hist = admin.call("optimierung.list", {"skript": "rentner"})
+        assert [h["status"] for h in hist] == ["abgeschaltet"] and hist[0]["grund"] == "3 Fehler in Folge"
+        admin.call("optimierung.zuruecknehmen", {"id": erg["ok"]["id"]})
+        assert (d / "skills/kaputt.py").read_text() == "X = 1\n"
+        assert not (d / "abgeschaltet/skills/kaputt.py").exists()
+        assert admin.call("optimierung.list", {"skript": "rentner"})[0]["status"] == "zurueckgenommen"
     finally:
         admin.close()
 

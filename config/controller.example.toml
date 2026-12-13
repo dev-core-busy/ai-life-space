@@ -130,6 +130,9 @@ schluessel = "config/update_deploy.key"
 known_hosts = "config/github_known_hosts"
 tests = true              # Tests des neuen Stands vor dem Umschalten
 
+[geist]
+eigene_ziele_pro_tag = 10   # selbst gesetzte Ziele je Tag (Schutz vor Rückkopplung; Ziele vom Menschen zählen nicht)
+
 [freigabe]
 # Human-in-the-Loop: kritische Aktionen warten auf "Erlauben" in der Oberfläche.
 aktiv = false

@@ -12,7 +12,7 @@ import os
 import tomllib
 from pathlib import Path
 
-from .config import (PROVIDERS, REASONING_EFFORT_VALUES, LLMConfig, valid_effort,
+from .config import (GEIST_FIELDS, PROVIDERS, REASONING_EFFORT_VALUES, GeistConfig, LLMConfig, valid_effort,
                      valid_temperature)
 from .mount import TYPES, MountConfig
 
@@ -113,6 +113,7 @@ def current(cfg) -> dict:
         "stt_token_gesetzt": bool(cfg.hardware.stt.token),
         "freigabe": {k: getattr(cfg.freigabe, k) for k in FREIGABE_FIELDS},
         "aktualisierung": {k: getattr(cfg.aktualisierung, k) for k in UPDATE_FIELDS},
+        "geist": {k: getattr(cfg.geist, k) for k in GEIST_FIELDS},
         "internet": {**{k: getattr(cfg.internet, k) for k in INTERNET_FIELDS},
                      "suche_key_gesetzt": bool(cfg.internet.suche_key)},
         "auswahl": {"provider": list(PROVIDERS), "reasoning_effort": list(REASONING_EFFORT_VALUES),
@@ -205,6 +206,10 @@ def save(cfg, update: dict) -> tuple:
     if u_fg or "freigabe" in raw:
         raw["freigabe"] = {**raw.get("freigabe", {}), **{k: u_fg[k] for k in FREIGABE_FIELDS if k in u_fg}}
 
+    u_gs = update.get("geist") or {}
+    if u_gs or "geist" in raw:
+        raw["geist"] = {**raw.get("geist", {}), **{k: u_gs[k] for k in GEIST_FIELDS if k in u_gs}}
+
     # Erst prüfen (wirft ValueError), dann schreiben.
     from .approvals import FreigabeConfig
     from .config import hardware_from_raw, internet_from_raw
@@ -212,6 +217,9 @@ def save(cfg, update: dict) -> tuple:
     new_fg = FreigabeConfig(**raw.get("freigabe", {}))
     from .updater import AktualisierungConfig
     new_up = AktualisierungConfig(**raw.get("aktualisierung", {}))
+    new_gs = GeistConfig(**{k: v for k, v in raw.get("geist", {}).items() if k in GEIST_FIELDS})
+    if "geist" in raw:
+        raw["geist"] = {k: getattr(new_gs, k) for k in GEIST_FIELDS}   # geprüfte Werte (int) speichern
     new_inet = internet_from_raw(inet_raw, sec_inet)
     new_llm = llm_from_raw(raw.get("llm", {}), secrets.get("llm", {}))
     new_fb = llm_from_raw(raw["llm_fallback"], secrets.get("llm_fallback", {})) if raw.get("llm_fallback") else None
@@ -225,4 +233,4 @@ def save(cfg, update: dict) -> tuple:
         secrets["internet"] = sec_inet
     _write(cfg.config_path, raw, "# Lokal, gitignored – NIE committen. Geschrieben vom Controller.", 0o600)
     _write(cfg.secrets_path, secrets, "# Lokal, gitignored – NIE committen.", 0o600)
-    return new_llm, new_fb, new_nl, new_inet, new_hw, new_fg, new_up
+    return new_llm, new_fb, new_nl, new_inet, new_hw, new_fg, new_up, new_gs

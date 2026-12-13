@@ -8,24 +8,22 @@ Dienst, der dauerhaft läuft:
 Die Liste der Fähigkeiten steht für andere Module unter ``selbst:faehigkeiten``.
 
 Kaputte Fähigkeiten werden abgeschaltet: nach ``FEHLER_MAX`` Fehlern bzw. ``LEER_MAX`` leeren Ergebnissen
-in Folge wandert die Datei nach ``skills/abgeschaltet/`` (nichts wird gelöscht) – live liefen Ziele sonst
-Schritt um Schritt gegen dieselbe defekte Fähigkeit. Ein brauchbares Ergebnis setzt die Zähler zurück.
+in Folge schaltet der Controller sie über ``lifespace.self.retire`` ab (gesichert, nach ``abgeschaltet/``
+verschoben, in der Liste der Selbständerungen sichtbar und zurücknehmbar) – live liefen Ziele sonst Schritt
+um Schritt gegen dieselbe defekte Fähigkeit. Ein brauchbares Ergebnis setzt die Zähler zurück.
 """
 
 import ast
 import importlib.util
 import queue
 import re
-import shutil
 import threading
-import time
 from pathlib import Path
 
 import lifespace
 from lifespace import kognition as kg
 
 SKILLS = Path("skills")
-ABGESCHALTET = SKILLS / "abgeschaltet"
 FEHLER_MAX = 3
 LEER_MAX = 5
 auftraege: queue.Queue = queue.Queue()
@@ -86,12 +84,12 @@ def bilanz(name: str, ergebnis: dict) -> str | None:
     return None
 
 
-def abschalten(name: str, grund: str):
-    ABGESCHALTET.mkdir(parents=True, exist_ok=True)
-    ziel = ABGESCHALTET / f"{name}.py"
-    if ziel.exists():
-        ziel = ABGESCHALTET / f"{name}-{int(time.time())}.py"
-    shutil.move(str(SKILLS / f"{name}.py"), str(ziel))
+def abschalten(name: str, grund: str) -> bool:
+    try:
+        lifespace.self.retire([f"skills/{name}.py"], grund=f"Fähigkeit {name}: {grund}")
+    except lifespace.LifespaceError as exc:
+        print(f"Fähigkeit {name} konnte nicht abgeschaltet werden: {exc}", flush=True)
+        return False
     lifespace.memory.set(f"bilanz:{name}", {})
     verzeichnis()
     kg.zaehle("faehigkeiten", "abgeschaltet")
@@ -99,6 +97,7 @@ def abschalten(name: str, grund: str):
              quelle="faehigkeiten", wichtigkeit=6)
     lifespace.events.publish("faehigkeit.abgeschaltet", {"name": name, "grund": grund})
     print(f"Fähigkeit {name} abgeschaltet: {grund}", flush=True)
+    return True
 
 
 def ausfuehren(daten: dict):
@@ -120,8 +119,7 @@ def ausfuehren(daten: dict):
     kg.zaehle("faehigkeiten", "ausgefuehrt")
     # Nur vorhandene Fähigkeiten bewerten – ein falscher Name ist ein Fehler des Aufrufers
     if re.fullmatch(r"[a-z][a-z0-9_]{1,40}", name) and (SKILLS / f"{name}.py").is_file():
-        if grund := bilanz(name, ergebnis):
-            abschalten(name, grund)
+        if (grund := bilanz(name, ergebnis)) and abschalten(name, grund):
             ergebnis["abgeschaltet"] = f"Diese Fähigkeit wurde abgeschaltet ({grund}) – nicht erneut aufrufen."
     lifespace.events.publish("faehigkeit.ergebnis", {"name": name, "auftrag": daten.get("auftrag"), **ergebnis})
 
