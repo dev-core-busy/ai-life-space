@@ -105,7 +105,7 @@ def bewerte(injektion: dict | None = None) -> dict:
     out["HOT-2 Metakognition"] = _ergebnis(
         "kausal" if n_meta >= 10 and brier is not None and brier < 0.25
         else ("nominell" if kg.selbst("metakognition") else "fehlt"),
-        f"Brier {brier} bei {n_meta} Prüfungen (Zufall: 0,25)", brier)
+        f"Brier {brier} (roh {meta_m.get('brier_roh')}) über die letzten {n_meta} Prüfungen (Zufall: 0,25)", brier)
     out["Introspektion mit Ground Truth"] = _ergebnis(
         "kausal" if inj.get("introspektion") else ("nominell" if kg.selbst("arbeitsbereich") else "fehlt"),
         "Codewort des Prüfreizes korrekt berichtet" if inj.get("introspektion")

@@ -9,6 +9,7 @@
 
 import queue
 import random
+import re
 import time
 
 import lifespace
@@ -45,6 +46,18 @@ def anlass_im_leerlauf() -> str:
     return "Was erlebe ich gerade, und was möchte ich als Nächstes verstehen?"
 
 
+# Gedanken über die eigene Verwaltung (Ziel-IDs, Puffer, Warteschlangen …) führen in Grübelschleifen:
+# das LLM erfindet zu einer nackten Kennung eine ganze innere Bürokratie. Solche Gedanken verwirft
+# der Code, eine Anweisung im Prompt allein hat nicht gereicht.
+VERWALTUNG = re.compile(
+    r"\b(?:ziel|einsicht|ep|selbst|metrik):[0-9a-f]{6,}|\b[0-9a-f]{10}\b|warte(?:puffer|schlange|stau)|puffer"
+    r"|validier|certainty|extraktionsrate|controller", re.IGNORECASE)
+
+
+def verwaltung(text: str) -> bool:
+    return len(VERWALTUNG.findall(text or "")) >= 1
+
+
 def zu_aehnlich(text: str, frueher: list[dict]) -> bool:
     a = set(kg.stichwoerter(text, 15))
     for g in frueher[-8:]:
@@ -72,6 +85,9 @@ def denke(anlass: str, kette: int):
     except (TypeError, ValueError):
         sal = 0.4
     art = str(antwort.get("art") or "gedanke")
+    if verwaltung(str(antwort["gedanke"])):
+        kg.zaehle("strom", "verworfen_verwaltung")
+        return False
     if zu_aehnlich(str(antwort["gedanke"]), strom):
         kg.zaehle("strom", "verworfen_wiederholung")
         return False
@@ -108,7 +124,7 @@ def main():
                 d = ev.get("data") or {}
                 eigen = d.get("quelle") == "strom"
                 kette = (int((kg.selbst("gedankenstrom", []) or [{}])[-1].get("kette", 0)) + 1) if eigen else 0
-                if kette < KETTE_MAX:
+                if kette < KETTE_MAX and not verwaltung(str(d.get("inhalt"))):
                     denke(f"Gerade im Arbeitsbereich ({d.get('typ')}, von {d.get('quelle')}): {str(d.get('inhalt'))[:500]}",
                           kette)
             letzter = time.time()

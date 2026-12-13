@@ -283,6 +283,7 @@ class Controller:
         werte = {
             "indikatoren_kausal": ind.get("kausal"),
             "metakognition_brier": meta.get("brier"),
+            "metakognition_brier_roh": meta.get("brier_roh"),
             "aufmerksamkeit_treffer": att.get("trefferquote"),
             "aufmerksamkeit_grundrate": grundrate,
             "vorhersage_ueberraschung": vh.get("ueberraschung_mittel"),

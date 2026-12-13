@@ -8,6 +8,9 @@
 * Selbstprüfung mit Ground Truth: alle 30 Minuten eine Aufgabe aus der eingefrorenen Bewertung
   (lifespace.bewertung) lösen, Gewissheit schätzen, deterministisch prüfen → Kalibrierung, auch
   wenn gerade niemand mit dem System spricht.
+* Kalibrierung lernen (lifespace.kalibrierung): aus der eigenen Bilanz je Quelle und
+  Gewissheitsstufe wird die rohe Selbsteinschätzung des LLM korrigiert; gemessen wird über die
+  letzten 100 Proben.
 * Hohe Gewissheit + Fehler → Meldung in den Arbeitsbereich und Anstoß zur Reflexion.
 """
 
@@ -15,7 +18,7 @@ import queue
 import random
 import time
 
-from lifespace import bewertung
+from lifespace import bewertung, kalibrierung
 
 import lifespace
 from lifespace import kognition as kg
@@ -33,13 +36,10 @@ def zustand(**neu):
     kg.setze_selbst("metakognition", z)
 
 
-def brier(p: float, ok: bool):
-    m = kg.metrik("metakognition")
-    m["summe"] = m.get("summe", 0.0) + (p - (1.0 if ok else 0.0)) ** 2
-    m["anzahl"] = m.get("anzahl", 0) + 1
-    m["brier"] = round(m["summe"] / m["anzahl"], 4)
-    lifespace.memory.set("metrik:metakognition", m, geteilt=True)
-    zustand(brier=m["brier"], pruefungen=m["anzahl"])
+def brier(p_roh: float, ok: bool, quelle: str, p_kal: float | None = None):
+    m = kalibrierung.verbuche(p_roh, ok, quelle, p_kal)
+    p = m["proben"][-1]["k"]
+    zustand(brier=m["brier"], brier_roh=m["brier_roh"], pruefungen=m["anzahl"])
     if p >= 0.8 and not ok:
         lifespace.events.publish("ws.kandidat", {"typ": "metakognition", "salienz": 0.7, "realitaet": "schlussfolgerung",
                                                  "inhalt": "Ich war mir sehr sicher und lag trotzdem falsch – "
@@ -56,8 +56,9 @@ def antwort_bewerten(d: dict):
         p = max(0.0, min(1.0, float((urteil or {}).get("gewissheit"))))
     except (TypeError, ValueError):
         return
-    offen[str(d.get("an"))] = {"p": p, "antwort": str(d.get("text"))[:800], "zeit": time.time()}
-    zustand(gewissheit=p, grund=str((urteil or {}).get("grund", ""))[:300])
+    pk = kalibrierung.kalibriert(p, "dialog")
+    offen[str(d.get("an"))] = {"p": p, "pk": pk, "antwort": str(d.get("text"))[:800], "zeit": time.time()}
+    zustand(gewissheit=pk, gewissheit_roh=p, grund=str((urteil or {}).get("grund", ""))[:300])
 
 
 def rueckmeldung(d: dict):
@@ -70,7 +71,7 @@ def rueckmeldung(d: dict):
         "Zeigt diese Reaktion, dass meine Antwort falsch, unpassend oder missverstanden war? "
         '{"fehler": true|false, "eindeutig": true|false}', {})
     if isinstance(urteil, dict) and urteil.get("eindeutig"):
-        brier(vorher["p"], not bool(urteil.get("fehler")))
+        brier(vorher["p"], not bool(urteil.get("fehler")), "dialog", vorher.get("pk"))
 
 
 SELBSTPRUEFUNG_S = 1800
@@ -89,9 +90,10 @@ def selbstpruefung():
         p = max(0.0, min(1.0, float((urteil or {}).get("gewissheit"))))
     except (TypeError, ValueError):
         return
+    pk = kalibrierung.kalibriert(p, f"selbstpruefung:{kategorie}")
     ok = bool(pruefe(antwort.strip()))
-    zustand(gewissheit=p, grund=f"Selbstprüfung {kategorie}: {'richtig' if ok else 'falsch'}")
-    brier(p, ok)
+    zustand(gewissheit=pk, gewissheit_roh=p, grund=f"Selbstprüfung {kategorie}: {'richtig' if ok else 'falsch'}")
+    brier(p, ok, f"selbstpruefung:{kategorie}", pk)
     kg.zaehle("metakognition", "selbstpruefung_richtig" if ok else "selbstpruefung_falsch")
 
 
@@ -106,7 +108,7 @@ def verarbeite(ev: dict):
         rueckmeldung(d)
     elif t == "ziel.erledigt" and d.get("gewissheit") is not None:
         try:
-            brier(max(0.0, min(1.0, float(d["gewissheit"]))), bool(d.get("erreicht")))
+            brier(max(0.0, min(1.0, float(d["gewissheit"]))), bool(d.get("erreicht")), "ziel")
         except (TypeError, ValueError):
             pass
 

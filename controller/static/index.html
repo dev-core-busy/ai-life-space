@@ -782,8 +782,9 @@ function linien(el, serien, opt = {}) {
 }
 
 const DIAGRAMME = [
-  {titel: "Kalibrierung der Metakognition", text: "Brier-Score der eigenen Gewissheit – niedriger ist besser; Zufall 0,25",
-   serien: [["metakognition_brier", "Brier", "var(--series-1)"]], ref: 0.25, refName: "Zufall", min: 0},
+  {titel: "Kalibrierung der Metakognition", text: "Brier-Score der eigenen Gewissheit (letzte 100 Prüfungen) – niedriger ist besser; Zufall 0,25",
+   serien: [["metakognition_brier", "kalibriert", "var(--series-1)"], ["metakognition_brier_roh", "roh (LLM)", "var(--series-2)"]],
+   ref: 0.25, refName: "Zufall", min: 0},
   {titel: "Aufmerksamkeitsschema", text: "Trefferquote der Vorhersage des eigenen nächsten Fokus gegen die bloße Grundrate",
    serien: [["aufmerksamkeit_treffer", "Vorhersage", "var(--series-1)"], ["aufmerksamkeit_grundrate", "Grundrate", "var(--series-2)"]], min: 0, max: 1},
   {titel: "Überraschung (Predictive Processing)", text: "mittlere Überraschung über Ereignisse – sinkt, wenn das Weltmodell lernt",

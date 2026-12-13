@@ -51,7 +51,11 @@ def kandidat(ev: dict) -> dict:
                 "daten": d, "topic": "ws.kandidat"}
     typ, basis = WAHRNEHMUNG.get(ev["topic"], ("wahrnehmung", 0.3))
     d = ev.get("data") or {}
+    if ev["topic"] == "ziel.neu" and not d.get("text") and d.get("key"):
+        d = {**d, "text": ((lifespace.memory.get(str(d["key"]), {}, geteilt=True) or {}).get("text") or "")}
     inhalt = d.get("text") or d.get("beschreibung") or json.dumps(d, ensure_ascii=False)[:500]
+    if ev["topic"] == "ziel.neu":
+        inhalt = f"Neues Ziel: {d.get('text')}" if d.get("text") else ""   # nie eine nackte Ziel-ID verbreiten
     return {"typ": typ, "quelle": ev["topic"], "inhalt": str(inhalt)[:1500], "basis": basis, "daten": d,
             "topic": ev["topic"], "eingang": time.time()}
 
@@ -245,6 +249,9 @@ def zyklus():
             kandidaten.append(nimm(eingang.get(timeout=max(0.05, ende - time.time()))))
         except queue.Empty:
             break
+    kandidaten = [k for k in kandidaten if k["inhalt"].strip()]       # nichts Inhaltsleeres verbreiten
+    if not kandidaten:
+        return
     bewertet = sorted(((salienz(k), k) for k in kandidaten), key=lambda x: -x[0])
     sal, sieger = bewertet[0]
     for _, r in bewertet[1:]:                # Verlierer bleiben im Wettbewerb (Gedanken verfallen nach 2 min)
@@ -286,7 +293,7 @@ def main():
             wert.update({"status": "gescheitert", "ergebnis": "abgebrochen (Neustart)", "erledigt": kg.jetzt()})
             lifespace.memory.set(z["key"], wert, geteilt=True)
     for z in kg.ziele("offen", 3):
-        eingang.put({"topic": "ziel.neu", "data": {"key": z["key"]}})
+        eingang.put({"topic": "ziel.neu", "data": {"key": z["key"], "text": z.get("text", "")}})
     arbeitsbereich.extend((kg.selbst("arbeitsbereich", []) or [])[-PLAETZE:])
     print("Geist bereit.", flush=True)
     while True:
