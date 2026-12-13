@@ -257,7 +257,7 @@ class Mikrofon:
                         too_long = len(speech) >= self.cfg.max_aeusserung_s * RATE * 2
                         if silence_ms >= self.cfg.stille_ms or too_long:
                             if speech_ms >= self.cfg.min_sprache_ms:
-                                asyncio.create_task(self.on_utterance(bytes(speech)))
+                                _im_hintergrund(self.on_utterance(bytes(speech)))
                             speech, silence_ms, speech_ms = bytearray(), 0, 0
                 idle = time.monotonic() - self._last_use > IDLE_STOP_S
                 if not self.fan.subs and not self.cfg.zuhoeren and idle:
@@ -418,7 +418,7 @@ class Kamera:
                 now = time.monotonic()
                 if score >= self.cfg.bewegung_schwelle and now - self._last_motion >= self.cfg.bewegung_pause_s:
                     self._last_motion = now
-                    asyncio.create_task(self.on_motion(round(score, 1)))
+                    _im_hintergrund(self.on_motion(round(score, 1)))
             self._prev_gray = gray
 
     async def snapshot(self, timeout: float = 10.0) -> bytes:
@@ -443,6 +443,18 @@ class Kamera:
 
 
 # --------------------------------------------------------------------------- Lautsprecher
+# Hintergrund-Aufgaben festhalten: asyncio hält nur schwache Referenzen, ohne diese Menge
+# könnte ein Transkript- oder Bewegungs-Ereignis mitten in der Ausführung verschwinden.
+_hintergrund: set[asyncio.Task] = set()
+
+
+def _im_hintergrund(coro) -> asyncio.Task:
+    t = asyncio.create_task(coro)
+    _hintergrund.add(t)
+    t.add_done_callback(_hintergrund.discard)
+    return t
+
+
 @dataclass(order=True)
 class _Playback:
     prio: int
@@ -537,6 +549,11 @@ class Lautsprecher:
         await self.stop_current()
         if self._worker:
             self._worker.cancel()
+        # Wartende Aufrufer (play mit warten=True) nicht ewig hängen lassen
+        while not self.queue.empty():
+            item = self.queue.get_nowait()
+            if not item.done.done():
+                item.done.set_exception(HardwareError("Lautsprecher gestoppt"))
 
 
 # --------------------------------------------------------------------------- STT

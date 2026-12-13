@@ -23,31 +23,38 @@ class RpcError(Exception):
         self.code, self.message, self.data = code, message, data
 
 
+# Liest ein Skript nicht mehr (eingefroren, hängt), darf das den Controller nicht blockieren:
+# nach dieser Wartezeit wird die Verbindung getrennt (das SDK verbindet sich neu und erneuert Abos).
+SEND_TIMEOUT_S = 30.0
+
+
 class Connection:
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, script: str | None):
         self.reader, self.writer, self.script = reader, writer, script
         self._lock = asyncio.Lock()
         self.closed = False
 
-    async def send(self, obj: dict):
+    async def _write(self, frame: bytes):
         if self.closed:
             return
         async with self._lock:
+            if self.closed:
+                return
             try:
-                self.writer.write(protocol.encode_json(obj))
-                await self.writer.drain()
+                self.writer.write(frame)
+                await asyncio.wait_for(self.writer.drain(), SEND_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                log.warning("Skript %s liest nicht mehr – Verbindung getrennt", self.script)
+                self.closed = True
+                self.writer.close()
             except (ConnectionError, RuntimeError):
                 self.closed = True
 
+    async def send(self, obj: dict):
+        await self._write(protocol.encode_json(obj))
+
     async def send_binary(self, header: dict, data: bytes):
-        if self.closed:
-            return
-        async with self._lock:
-            try:
-                self.writer.write(protocol.encode_binary(header, data))
-                await self.writer.drain()
-            except (ConnectionError, RuntimeError):
-                self.closed = True
+        await self._write(protocol.encode_binary(header, data))
 
     async def notify(self, method: str, params: dict):
         await self.send({"jsonrpc": "2.0", "method": method, "params": params})

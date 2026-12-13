@@ -8,6 +8,7 @@
 """
 
 import random
+import time
 
 import lifespace
 from lifespace import kognition as kg
@@ -37,9 +38,20 @@ def main():
         return
     if len(kg.ziele("offen", 10)) + len(kg.ziele("in_arbeit", 10)) >= 2:
         return
-    archiv = kg.ziele(None, 200)
+    # Tagesgrenze VOR dem teuren LLM-Aufruf prüfen (sonst kostet jede Anregung ohne Wirkung)
+    heute = time.strftime("%Y-%m-%d")
+    if (lifespace.memory.get(f"metrik:eigene_ziele:{heute}", 0, geteilt=True) or 0) >= kg.EIGENE_ZIELE_PRO_TAG:
+        return
     anlass = lifespace.events.trigger()
-    anregung = ((anlass or {}).get("data") or {}).get("text") if (anlass or {}).get("topic") == "neugier.anregung" else ""
+    if (anlass or {}).get("topic") == "neugier.anregung":
+        # Anregungen aus dem Gedankenstrom höchstens alle 30 min (Schutz vor Ereignisketten)
+        letzte = float(kg.selbst("neugier_letzte_anregung", 0) or 0)
+        if time.time() - letzte < 1800:
+            return
+        kg.setze_selbst("neugier_letzte_anregung", time.time())
+    archiv = kg.ziele(None, 200)
+    daten = (anlass or {}).get("data") if isinstance((anlass or {}).get("data"), dict) else {}
+    anregung = str(daten.get("text") or "") if (anlass or {}).get("topic") == "neugier.anregung" else ""
     faehigkeiten = kg.selbst("faehigkeiten", []) or []
     kontext = (f"Selbstbild: {kg.selbst('biografie', 'noch keines')}\n"
                f"Fähigkeiten: {', '.join(f.get('name', '') for f in faehigkeiten) or 'keine'}\n"
@@ -64,7 +76,7 @@ def main():
             return float(v.get("chance", 0.5))
         except (TypeError, ValueError):
             return 0.5
-    kandidaten = [v for v in vorschlaege if isinstance(v, dict) and v.get("text")
+    kandidaten = [v for v in vorschlaege if isinstance(v, dict) and isinstance(v.get("text"), str) and v["text"].strip()
                   and 0.2 <= chance(v) <= 0.8 and neu_genug(v["text"], archiv)]
     if not kandidaten:
         kg.zaehle("neugier", "keine_kandidaten")

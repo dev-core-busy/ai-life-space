@@ -11,6 +11,7 @@
 * Der Zustand ist berichtbar (``selbst:aufmerksamkeit``) – Grundlage für Introspektion im Dialog.
 """
 
+import threading
 import time
 from collections import Counter, defaultdict, deque
 
@@ -32,6 +33,7 @@ STRATEGIEN = ("bleiben", "uebergang", "kurz", "lang")
 strategie_treffer: dict[str, deque] = {n: deque(maxlen=50) for n in STRATEGIEN}
 strategie_vorhersage: dict[str, str | None] = {}
 zustand = {"fokus": None, "seit": time.time(), "erwartet": None}
+sperre = threading.RLock()       # broadcast (Zustell-Thread) und speichere (Haupt-Thread) teilen den Zustand
 
 
 def lade():
@@ -48,6 +50,11 @@ def lade():
 
 
 def speichere():
+    with sperre:
+        _speichere()
+
+
+def _speichere():
     trefferquote = round(sum(treffer) / len(treffer), 3) if treffer else None
     kg.setze_selbst("aufmerksamkeit", {"fokus": zustand["fokus"], "seit": zustand["seit"],
                                         "verweildauer_s": time.time() - zustand["seit"], "erwartet": zustand["erwartet"],
@@ -100,6 +107,11 @@ def vorhersage(aktuell: str) -> str:
 
 
 def broadcast(ev):
+    with sperre:
+        _broadcast(ev)
+
+
+def _broadcast(ev):
     typ = str((ev.get("data") or {}).get("typ") or "?")
     if zustand["erwartet"] is not None:
         treffer.append(int(zustand["erwartet"] == typ))
@@ -122,7 +134,10 @@ def main():
     print("Aufmerksamkeitsmodell läuft.", flush=True)
     while True:
         time.sleep(60)
-        speichere()
+        try:
+            speichere()
+        except lifespace.LifespaceError as exc:
+            print(f"Fehler: {exc}", flush=True)
 
 
 if __name__ == "__main__":

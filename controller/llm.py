@@ -76,7 +76,7 @@ class RateLimiter:
 
     def __init__(self, limits: LLMLimits):
         self.limits = limits
-        self._events: deque[tuple[float, int]] = deque()  # (Zeit, Tokens)
+        self._events: deque[list] = deque()  # [Zeit, Tokens] – Liste, damit Reservierungen nachgetragen werden
 
     def _prune(self, now: float):
         while self._events and now - self._events[0][0] > 86400:
@@ -102,7 +102,15 @@ class RateLimiter:
                 raise RateLimitExceeded(f"Token-Limit pro {name} erreicht ({tok_limit})")
 
     def record(self, tokens: int):
-        self._events.append((time.time(), tokens))
+        self._events.append([time.time(), tokens])
+
+    def reservieren(self) -> list:
+        """Prüfen UND sofort verbuchen (Tokens werden nach dem Aufruf nachgetragen): gleichzeitige
+        Aufrufe können die Limits so nicht gemeinsam überschreiten."""
+        self.check()
+        eintrag = [time.time(), 0]
+        self._events.append(eintrag)
+        return eintrag
 
 
 # --------------------------------------------------------------------------- Validierung
@@ -611,7 +619,18 @@ class LLMBackend:
                     data = line[5:].strip()
                     if data == "[DONE]":
                         break
-                    chunk = json.loads(data)
+                    try:
+                        chunk = json.loads(data)
+                    except ValueError as exc:
+                        raise LLMError(f"Unlesbare Antwort im Datenstrom: {data[:200]!r}") from exc
+                    if not isinstance(chunk, dict):
+                        continue
+                    if chunk.get("error"):        # Fehler im Datenstrom bei HTTP 200 (OpenRouter, vLLM, LiteLLM)
+                        err = chunk["error"] if isinstance(chunk["error"], dict) else {"message": chunk["error"]}
+                        code = err.get("code")
+                        code = code if isinstance(code, int) else 0
+                        raise LLMError(f"LLM-Fehler im Datenstrom: {str(err.get('message'))[:1000]}", code or None,
+                                       code in _RETRY_STATUS, unreachable=code in _RETRY_STATUS or code >= 500)
                     if chunk.get("usage"):
                         usage = chunk["usage"]
                     for choice in chunk.get("choices", []):
@@ -690,7 +709,7 @@ class LLMService:
     async def chat(self, messages, tools=None, max_tokens=None, on_delta: OnDelta = None) -> dict:
         messages = validate_messages(messages)
         tools = validate_tools(tools)
-        self.limiter.check()
+        reservierung = self.limiter.reservieren()
         state = {"streamed": False}
         order = self._order()
         last_exc: LLMError | None = None
@@ -710,7 +729,7 @@ class LLMService:
                 self.default_down_until = 0.0
             self.last_used = backend.rolle
             u = result["usage"]
-            self.limiter.record(u["input_tokens"] + u["output_tokens"])
+            reservierung[1] = u["input_tokens"] + u["output_tokens"]
             return result
         raise last_exc or LLMError("Kein LLM verfügbar")
 

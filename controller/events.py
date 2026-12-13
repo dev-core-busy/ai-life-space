@@ -7,6 +7,7 @@ Themen sind Punkt-getrennte Namen (``sensor.temperatur``); Abos dürfen Platzhal
 
 from __future__ import annotations
 
+import asyncio
 import fnmatch
 import json
 import re
@@ -43,10 +44,16 @@ class EventBus:
     def __init__(self, on_publish: Callable[[dict], Awaitable[None]] | None = None, keep: int = 500):
         self._subs: dict[object, set[str]] = {}
         self.recent: deque[dict] = deque(maxlen=keep)
+        # Dialog getrennt vorhalten: im allgemeinen Puffer verdrängen ihn die vielen Geist-Ereignisse
+        self.dialog: deque[dict] = deque(maxlen=200)
         self.on_publish = on_publish
+        self._zustellungen: set[asyncio.Task] = set()
 
     def subscribe(self, conn, pattern: str):
-        self._subs.setdefault(conn, set()).add(check_pattern(pattern))
+        check_pattern(pattern)
+        if getattr(conn, "closed", False):          # Verbindung schon getrennt – nicht für immer festhalten
+            return
+        self._subs.setdefault(conn, set()).add(pattern)
 
     def unsubscribe(self, conn, pattern: str | None = None):
         if pattern is None:
@@ -60,12 +67,21 @@ class EventBus:
             raise EventError("Ereignisdaten zu groß (max. 256 KiB)")
         event = {"topic": topic, "data": data, "von": von, "ts": time.time()}
         self.recent.append(event)
+        if topic.startswith("dialog."):
+            self.dialog.append(event)
         zugestellt = 0
         for conn, patterns in list(self._subs.items()):
-            if conn is sender or getattr(conn, "closed", False):
+            if getattr(conn, "closed", False):
+                self._subs.pop(conn, None)
+                continue
+            if conn is sender:
                 continue
             if any(matches(p, topic) for p in patterns):
-                await conn.notify("event", event)
+                # nicht auf langsame Empfänger warten: Zustellung als eigene Aufgabe
+                # (Reihenfolge je Verbindung bleibt durch deren Sperre erhalten)
+                t = asyncio.create_task(conn.notify("event", event))
+                self._zustellungen.add(t)
+                t.add_done_callback(self._zustellungen.discard)
                 zugestellt += 1
         if self.on_publish:
             await self.on_publish(event)

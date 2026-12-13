@@ -42,11 +42,12 @@ def test_handler_may_use_sdk_without_deadlock(ext):
 def test_indikatoren_stufen(ext):
     kg.setze_selbst("aufmerksamkeit", {"fokus": "dialog", "trefferquote": 0.7, "gewichte": {"gedanke": 0.6},
                                        "verlauf": ["dialog", "gedanke"] * 6})
-    kg.setze_selbst("vorhersage", {"ueberraschung_mittel": 0.4, "trend": -0.05, "kontingenzen": 3,
-                                   "kontingenz_trefferquote": 0.5})
-    lifespace.memory.set("metrik:metakognition", {"anzahl": 12, "brier": 0.18}, geteilt=True)
+    kg.setze_selbst("vorhersage", {"ueberraschung_mittel": 0.4, "trend": -0.05, "proben": 40, "kontingenzen": 3,
+                                   "kontingenz_trefferquote": 0.7, "kontingenz_proben": 12})
+    lifespace.memory.set("metrik:metakognition", {"anzahl": 12, "brier": 0.18, "trefferquote": 0.5}, geteilt=True)
     lifespace.memory.set("metrik:workspace", {"broadcasts": 20, "rekurrent": 5}, geteilt=True)
-    e = indikatoren.bewerte({"ausgewaehlt": True, "aufgegriffen": True, "rekurrent": False, "introspektion": True})
+    e = indikatoren.bewerte({"ausgewaehlt": True, "konkurrenten": 2, "aufgegriffen": True, "rekurrent": False,
+                             "introspektion": True})
     stufe = {k: v["stufe"] for k, v in e.items()}
     assert stufe["AST-1 Aufmerksamkeitsschema"] == "kausal"          # 0,7 > Grundrate 0,5
     assert stufe["HOT-2 Metakognition"] == "kausal"
@@ -57,6 +58,15 @@ def test_indikatoren_stufen(ext):
     assert stufe["IIT (integrierte Information)"] == "fehlt"
     kg.setze_selbst("aufmerksamkeit", {"trefferquote": 0.4, "verlauf": ["dialog"] * 12, "gewichte": {}})
     assert indikatoren.bewerte()["AST-1 Aufmerksamkeitsschema"]["stufe"] == "nominell"   # nicht besser als Grundrate
+    # Metakognition ohne Unterscheidungsvermögen: 85 % richtig, Brier 0,13 < 0,25 – aber nicht besser als 0,85·0,15
+    lifespace.memory.set("metrik:metakognition", {"anzahl": 50, "brier": 0.13, "trefferquote": 0.85}, geteilt=True)
+    kg.setze_selbst("vorhersage", {"ueberraschung_mittel": 0.4, "trend": -0.05, "proben": 2,
+                                   "kontingenz_trefferquote": 1.0, "kontingenz_proben": 1, "kontingenzen": 1})
+    e = indikatoren.bewerte({"ausgewaehlt": True, "konkurrenten": 0})
+    assert e["HOT-2 Metakognition"]["stufe"] != "kausal"
+    assert e["PP-1 Vorhersage und Überraschung"]["stufe"] != "kausal"     # zu wenige Ereignisse
+    assert e["AE-2 Handlungsfolgen (Embodiment)"]["stufe"] != "kausal"   # ein Treffer reicht nicht
+    assert e["GWT-2 Engpass mit Auswahl"]["stufe"] != "kausal"           # ohne Konkurrenz kein Engpass
 
 
 @needs_bwrap
@@ -64,6 +74,10 @@ def test_injection_reaches_workspace(make_config, controller_factory, monkeypatc
     cfg = make_config(allow_unidentified=True)
     for name in ("geist", "strom", "aufmerksamkeit"):
         shutil.copytree(ROOT / "examples" / name, cfg.life_space_dir / name)
+    # data_dir (und damit die Skript-Logs) teilen sich alle Tests eines Workers: nur Meldungen
+    # NACH diesem Start zählen – sonst gilt das „Geist bereit“ eines früheren Tests.
+    logdatei = cfg.log_dir / "geist.log"
+    vorher = logdatei.read_text(errors="replace").count("Geist bereit") if logdatei.exists() else 0
     controller_factory(cfg)
     monkeypatch.setenv("LIFESPACE_SOCKET", str(cfg.ipc_socket))
     monkeypatch.setattr(lifespace.client, "_default", None)
@@ -73,16 +87,19 @@ def test_injection_reaches_workspace(make_config, controller_factory, monkeypatc
         # Erst einspeisen, wenn der Arbeitsbereich wirklich lauscht – unter Last (Aktualisierung im
         # laufenden Container, Suite parallel) braucht der Start deutlich länger als lokal.
         end = time.time() + 120
-        while "Geist bereit" not in admin.call("script.logs", {"name": "geist"})["log"]:
+        bereit = lambda: logdatei.exists() and logdatei.read_text(errors="replace").count("Geist bereit") > vorher  # noqa: E731
+        while not bereit():
             assert time.time() < end, admin.call("script.logs", {"name": "geist"})["log"]
             time.sleep(0.2)
         r = indikatoren.injektionstest(timeout=60, nachlauf=3)
-        assert r["ausgewaehlt"] and r["introspektion"] is not None     # Test-LLM kennt das Codewort nicht
+        assert r["ausgewaehlt"] and r["introspektion"] is not None, (     # Test-LLM kennt das Codewort nicht
+            r, admin.call("script.logs", {"name": "geist", "lines": 40})["log"])
         att = admin.call("geist.zustand")["aufmerksamkeit"]
         assert att and att["verlauf"]                                   # Aufmerksamkeitsmodell hat reagiert
     finally:
         admin.close()
-        lifespace.client._default.close()
+        if lifespace.client._default:          # fehlt, wenn schon das Warten auf den Geist scheitert
+            lifespace.client._default.close()
 
 
 @needs_bwrap

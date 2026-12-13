@@ -54,21 +54,22 @@ def neue_id() -> str:
 
 
 def json_aus(text: str, standard=None):
-    """Letztes JSON-Objekt bzw. -Array aus einer LLM-Antwort (robust gegen Denktext und ```-Blöcke)."""
+    """Letztes vollständiges JSON-Objekt bzw. -Array aus einer LLM-Antwort (robust gegen Denktext und
+    ```-Blöcke). Maßgeblich ist das Stück, das am weitesten hinten endet; bei gleichem Ende das
+    äußerste – eine Liste von Objekten kommt also als Liste an, nicht als ihr letztes Objekt."""
     if not text:
         return standard
     text = re.sub(r"```(?:json)?", "", text)
-    for opener, closer in (("{", "}"), ("[", "]")):
-        end = text.rfind(closer)
-        while end != -1:
-            start = text.rfind(opener, 0, end)
-            while start != -1:
-                try:
-                    return json.loads(text[start:end + 1])
-                except ValueError:
-                    start = text.rfind(opener, 0, start)
-            end = text.rfind(closer, 0, end)
-    return standard
+    decoder = json.JSONDecoder()
+    bestes, bestes_ende = None, -1
+    for m in re.finditer(r"[\[{]", text):
+        try:
+            wert, ende = decoder.raw_decode(text, m.start())
+        except ValueError:
+            continue
+        if ende > bestes_ende:              # gleiches Ende: das frühere (äußere) Stück bleibt
+            bestes, bestes_ende = wert, ende
+    return standard if bestes_ende < 0 else bestes
 
 
 TOKENS = 8000          # denkende Modelle verbrauchen vor der Antwort oft 2000–3000 Tokens
@@ -144,6 +145,8 @@ def erinnere(anfrage: str, k: int = 6, praefix: str = "ep:", gewichte: dict | No
     for t in treffer:
         if not t["key"].startswith(praefix) or not isinstance(t["value"], dict):
             continue
+        if "Prüfreiz-" in str(t["value"].get("text", "")):   # Prüfreize nie aus dem Gedächtnis liefern –
+            continue                                         # sonst wäre der Introspektionstest wertlos
         kandidaten.append((bewertung(t["value"], t["treffer"] / beste, g["halbwert_h"]), t["key"], t["value"]))
     kandidaten.sort(key=lambda x: -x[0])
     out = []
@@ -191,13 +194,17 @@ def einsichten_begrenzen(maximal: int = EINSICHTEN_MAX) -> int:
 
 def einsicht_operation(op: dict) -> str | None:
     """ADD / UPVOTE / DOWNVOTE / EDIT – nur Deltas, nie Komplett-Neufassung (ACE)."""
-    art = str(op.get("op", "")).upper()
-    if art == "ADD" and op.get("text"):
+    if not isinstance(op, dict):
+        return None
+    art = str(op.get("op") or "").upper()
+    text = op.get("text") if isinstance(op.get("text"), str) else ""
+    belege = [str(b) for b in op.get("belege") if b][:5] if isinstance(op.get("belege"), list) else []
+    if art == "ADD" and text.strip():
         key = f"einsicht:{neue_id()}"
-        memory.set(key, {"text": op["text"][:600], "belege": op.get("belege", [])[:5], "stimmen": 2,
+        memory.set(key, {"text": text[:600], "belege": belege, "stimmen": 2,
                          "erstellt": jetzt(), "geaendert": jetzt()}, geteilt=True)
         return key
-    key = op.get("key", "")
+    key = str(op.get("key") or "")
     if not key.startswith("einsicht:"):
         return None
     e = memory.get(key, geteilt=True)
@@ -207,8 +214,8 @@ def einsicht_operation(op: dict) -> str | None:
         e["stimmen"] = e.get("stimmen", 1) + 1
     elif art == "DOWNVOTE":
         e["stimmen"] = e.get("stimmen", 1) - 1
-    elif art == "EDIT" and op.get("text"):
-        e["text"] = op["text"][:600]
+    elif art == "EDIT" and text.strip():
+        e["text"] = text[:600]
     else:
         return None
     e["geaendert"] = jetzt()
@@ -230,10 +237,8 @@ def ziel_anlegen(text: str, kategorie: str = "allgemein", quelle: str = "") -> s
     Schutz vor Rückkopplungsschleifen (Ziel → Misserfolg → Reflexion → neues Ziel …)."""
     if quelle not in ("mensch", "admin"):
         heute = time.strftime("%Y-%m-%d")
-        zaehler = memory.get(f"metrik:eigene_ziele:{heute}", 0, geteilt=True) or 0
-        if zaehler >= EIGENE_ZIELE_PRO_TAG:
+        if memory.erhoehen(f"metrik:eigene_ziele:{heute}", 1, EIGENE_ZIELE_PRO_TAG, geteilt=True) is None:
             return None
-        memory.set(f"metrik:eigene_ziele:{heute}", zaehler + 1, geteilt=True)
     key = f"ziel:{neue_id()}"
     memory.set(key, {"text": text[:1000], "kategorie": kategorie, "status": "offen", "erstellt": jetzt(),
                      "quelle": quelle, "ergebnis": None}, geteilt=True)

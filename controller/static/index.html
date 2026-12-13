@@ -483,14 +483,17 @@
 
 <script>
 const $ = (s, el = document) => el.querySelector(s);
-const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmtTime = ts => ts ? new Date(ts * 1000).toLocaleString("de-DE") : "–";
 let state = null, logName = null;
 
 async function rpc(method, params = {}) {
   const r = await fetch("/api/rpc", {method: "POST", headers: {"Content-Type": "application/json"},
                                      body: JSON.stringify({method, params})});
-  const j = await r.json();
+  const text = await r.text();
+  let j;
+  try { j = JSON.parse(text); }
+  catch { throw new Error(`HTTP ${r.status}: ${text.slice(0, 200) || r.statusText}`); }
   if (j.error) throw new Error(j.error.message);
   return j.result;
 }
@@ -506,11 +509,10 @@ async function act(fn, ok) {
 // Seiten (Menü) – Daten lädt eine Seite beim Öffnen
 const LOADERS = {git: () => loadGit(), config: () => { loadConfig(); loadInternet(); loadPkgs(); loadHardware(); },
                  audit: () => { loadAudit(); loadApprovalHistory(); }, optimierung: () => loadOpt(), ereignisse: () => loadEvents(),
-                 geist: () => loadGeist(), dashboard: () => loadDashboard(),
-                 internet: () => showPage("config"), pakete: () => showPage("config")};
+                 geist: () => loadGeist(), dashboard: () => loadDashboard()};
 let currentTab = "dashboard";
 function showPage(id) {
-  if (id === "hardware") id = "config";                     // alte Lesezeichen: Hardware liegt jetzt unter Konfiguration
+  if (["hardware", "internet", "pakete"].includes(id)) id = "config";   // alte Lesezeichen: jetzt unter Konfiguration
   if (!document.querySelector(`main > section#${CSS.escape(id)}`)) id = "dashboard";
   currentTab = id;
   document.querySelectorAll("main > section").forEach(x => x.classList.toggle("active", x.id === id));
@@ -526,10 +528,13 @@ const foldState = JSON.parse(localStorage.getItem("panelFolds") || "{}");   // S
 function panelKey(panel) {
   if (panel.id) return panel.id;
   const sec = panel.closest("section");
-  return `${sec ? sec.id : "x"}:${[...(sec || document).querySelectorAll(".panel")].indexOf(panel)}`;
+  const mitKopf = [...(sec || document).querySelectorAll(".panel")]
+    .filter(p => p.querySelector(":scope > h2, :scope > .row > h2"));   // Freigabe-Karten u. Ä. zählen nicht
+  return `${sec ? sec.id : "x"}:${mitKopf.indexOf(panel)}`;
 }
 function setCollapsed(panel, c) {
   panel.classList.toggle("collapsed", c);
+  if (!c && currentTab === "dashboard" && dashDaten) zeichneDashboard(dashDaten);   // Breite war im zugeklappten Zustand 0
   foldState[panelKey(panel)] = c;
   localStorage.setItem("panelFolds", JSON.stringify(foldState));
 }
@@ -577,6 +582,7 @@ function connectLive() {
   ws.onclose = () => { verbunden = false; ampel(); setTimeout(connectLive, 2000); };
   ws.onmessage = ev => { state = JSON.parse(ev.data); renderStatus(); };
 }
+let letzteSkriptHtml = "";
 function renderStatus() {
   const s = state;
   $("#version").textContent = "Controller " + s.version;
@@ -599,7 +605,7 @@ function renderStatus() {
   $("#c-mount").innerHTML = !m.aktiv ? '<span class="badge">nicht verwendet</span>'
     : m.eingehaengt ? `<span class="badge ok">eingehängt</span>` : `<span class="badge err">fehlt</span>`;
   $("#sperre").hidden = !s.skripte_gesperrt; $("#sperre").textContent = s.skripte_gesperrt || "";
-  $("#scripts").innerHTML = s.scripts.map(x => {
+  const skriptHtml = s.scripts.map(x => {
     const mf = x.manifest || {};
     let st = x.running ? (x.pausiert ? '<span class="badge warn">pausiert</span>' : '<span class="badge ok">läuft</span>')
       : x.neustart_geplant ? '<span class="badge warn">Neustart geplant</span>'
@@ -621,6 +627,10 @@ function renderStatus() {
         : `<button class="btn primary" onclick="startScript('${esc(x.name)}')" ${s.skripte_gesperrt ? "disabled" : ""}>Starten</button>`}
         <button class="btn" onclick="showLog('${esc(x.name)}')">Ausgabe</button></div></td></tr>`;
   }).join("") || '<tr><td colspan="6" class="muted">Keine Skripte in life-space/</td></tr>';
+  if (skriptHtml !== letzteSkriptHtml) {      // sonst gehen Klicks und Tooltips bei jedem Status (2 s) verloren
+    $("#scripts").innerHTML = skriptHtml;
+    letzteSkriptHtml = skriptHtml;
+  }
   if (logName && currentTab === "skripte") refreshLog();
   renderApprovals(s.freigaben || []);
 }
@@ -667,7 +677,7 @@ async function loadApprovalHistory() {
 }
 $("#fg-reload").onclick = loadApprovalHistory;
 $("#fg-save").onclick = async () => {
-  if (await act(() => rpc("config.set", {freigabe: readForm($("#fg-form"))}), "Freigabe-Einstellungen gespeichert")) loadConfig();
+  if (await act(() => rpc("config.set", {freigabe: readForm($("#fg-form"))}), "Freigabe-Einstellungen gespeichert")) loadConfig("freigabe");
 };
 
 // Aktualisierung
@@ -694,7 +704,7 @@ $("#up-install").onclick = async () => {
   loadUpdate();
 };
 $("#up-save").onclick = async () => {
-  if (await act(() => rpc("config.set", {aktualisierung: readForm($("#up-form"))}), "Gespeichert")) loadConfig();
+  if (await act(() => rpc("config.set", {aktualisierung: readForm($("#up-form"))}), "Gespeichert")) loadConfig("aktualisierung");
 };
 
 function startText(x) {
@@ -799,9 +809,15 @@ const DIAGRAMME = [
    serien: [["llm_tokens_stunde", "Tokens/Std", "var(--series-1)"]], min: 0},
 ];
 
+let dashDaten = null, dashLauf = 0;
 async function loadDashboard() {
+  const lauf = ++dashLauf;
   const d = await rpc("dashboard.daten", {stunden: +$("#d-zeitraum").value}).catch(() => null);
-  if (!d) return;
+  if (!d || lauf !== dashLauf) return;          // eine neuere Anfrage (anderer Zeitraum) ist unterwegs
+  dashDaten = d;
+  zeichneDashboard(d);
+}
+function zeichneDashboard(d) {
   const ind = d.indikatoren || {};
   const st = {kausal: ind.kausal || 0, nominell: ind.nominell || 0, fehlt: ind.fehlt || 0};
   const gesamt = ind.gesamt || 14;
@@ -837,7 +853,11 @@ async function loadDashboard() {
 }
 $("#d-zeitraum").onchange = loadDashboard;
 setInterval(() => { if (currentTab === "dashboard") loadDashboard(); }, 60000);
-addEventListener("resize", () => { if (currentTab === "dashboard") loadDashboard(); });
+let resizeTimer = null;
+addEventListener("resize", () => {         // nur neu zeichnen (keine Anfrage), entprellt
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => { if (currentTab === "dashboard" && dashDaten) zeichneDashboard(dashDaten); }, 200);
+});
 
 async function rpcAct(method, name, word) { await act(() => rpc(method, {name}), `${name} ${word}`); }
 async function startScript(n) { await act(() => rpc("script.start", {name: n}), `${n} gestartet`); showLog(n); }
@@ -966,7 +986,7 @@ function llmPanel(sec, data) {
   $("[data-act=save]", panel).onclick = async () => {
     const v = readForm(f);
     if (lim) { v.limits = {}; document.querySelectorAll(`#llm-panel-${sec} [data-limit]`).forEach(i => v.limits[i.dataset.limit] = Number(i.value || 0)); }
-    if (await act(() => rpc("config.set", {[sec]: v}), `${fb ? "Fallback" : "Default"}-LLM gespeichert`)) loadConfig();
+    if (await act(() => rpc("config.set", {[sec]: v}), `${fb ? "Fallback" : "Default"}-LLM gespeichert`)) loadConfig(sec);
   };
   $("[data-act=models]", panel).onclick = async () => {
     const r = await act(() => rpc("llm.models", {rolle: fb ? "fallback" : "default"}));
@@ -983,23 +1003,22 @@ function llmPanel(sec, data) {
     t.disabled = false;
   };
 }
-async function loadConfig() {
+async function loadConfig(nur = null) {   // nur = Abschnitt: andere ungespeicherte Eingaben bleiben stehen
   const c = cfgCache = await act(() => rpc("config.get"));
   if (!c) return;
-  llmPanel("llm", c.llm);
-  llmPanel("llm_fallback", c.llm_fallback);
-  fillForm($("#fg-form"), c.freigabe || {});
-  fillForm($("#up-form"), c.aktualisierung || {});
-  loadUpdate();
+  const teil = k => !nur || nur === k;
+  if (teil("llm")) llmPanel("llm", c.llm);
+  if (teil("llm_fallback")) llmPanel("llm_fallback", c.llm_fallback);
+  if (teil("freigabe")) fillForm($("#fg-form"), c.freigabe || {});
+  if (teil("aktualisierung")) { fillForm($("#up-form"), c.aktualisierung || {}); loadUpdate(); }
   const nf = $("#nl-form");
-  fillSelect(nf.typ, c.auswahl.netzlaufwerk_typ);
-  fillForm(nf, c.netzlaufwerk);
+  if (teil("netzlaufwerk")) { fillSelect(nf.typ, c.auswahl.netzlaufwerk_typ); fillForm(nf, c.netzlaufwerk); }
   $("#nl-state").textContent = c.netzlaufwerk.passwort_gesetzt ? "Passwort ist gesetzt" : "";
   $("#config-file").textContent = "Gespeichert in " + c.datei + " und config/secrets.toml (beide gitignored)";
 }
 $("#nl-save").onclick = async () => {
   if (await act(() => rpc("config.set", {netzlaufwerk: readForm($("#nl-form"))}), "Netzlaufwerk-Konfiguration gespeichert")) {
-    $("#nl-form").passwort.value = ""; loadConfig();
+    $("#nl-form").passwort.value = ""; loadConfig("netzlaufwerk");
   }
 };
 $("#nl-mount").onclick = () => act(() => rpc("mount.mount"), "Netzlaufwerk eingehängt");
@@ -1076,8 +1095,8 @@ async function loadInternet() {
   if (vs) $("#in-verdicts").innerHTML = vs.map(v => `<tr><td class="mono">${esc(v.domain)}</td>
       <td><span class="badge ${v.urteil === "erlaubt" ? "ok" : "err"}">${esc(v.urteil)}</span></td><td>${esc(v.quelle)}</td>
       <td>${esc(v.begruendung || "")}</td><td>${fmtTime(v.ts)}</td>
-      <td><div class="row"><button class="btn" onclick="setVerdict('${esc(v.domain)}', '${v.urteil === "erlaubt" ? "blockiert" : "erlaubt"}')">${v.urteil === "erlaubt" ? "Blockieren" : "Erlauben"}</button>
-        <button class="btn" onclick="setVerdict('${esc(v.domain)}', '')">Entfernen</button></div></td></tr>`).join("")
+      <td><div class="row"><button class="btn" data-domain="${esc(v.domain)}" data-urteil="${v.urteil === "erlaubt" ? "blockiert" : "erlaubt"}">${v.urteil === "erlaubt" ? "Blockieren" : "Erlauben"}</button>
+        <button class="btn" data-domain="${esc(v.domain)}" data-urteil="">Entfernen</button></div></td></tr>`).join("")
     || '<tr><td colspan="6" class="muted">Noch keine Urteile</td></tr>';
   const c = await act(() => rpc("config.get"));
   if (c) {
@@ -1092,8 +1111,14 @@ async function setVerdict(domain, urteil) {
   if (await act(() => rpc("internet.urteil_setzen", {domain, urteil}),
                 urteil ? `${domain}: ${urteil}` : `${domain}: Urteil entfernt`)) loadInternet();
 }
+$("#in-verdicts").addEventListener("click", e => {   // Domains nie in onclick-Code einsetzen
+  const b = e.target.closest("button[data-domain]");
+  if (b) setVerdict(b.dataset.domain, b.dataset.urteil);
+});
 $("#in-check").onclick = async () => {
+  $("#in-check").disabled = true;
   const r = await act(() => rpc("internet.pruefen", {url: $("#in-url").value.trim()}));
+  $("#in-check").disabled = false;
   if (r) $("#in-check-res").innerHTML = `<span class="badge ${r.urteil === "erlaubt" ? "ok" : "err"}">${esc(r.urteil)}</span> ${esc(r.quelle)} – ${esc(r.begruendung)}`;
 };
 $("#in-update").onclick = async () => {
@@ -1111,9 +1136,9 @@ $("#in-filter").onkeydown = e => { if (e.key === "Enter") loadInternet(); };
 
 // Geist
 async function loadChat() {
-  const evs = await rpc("events.recent", {limit: 500}).catch(() => null);
+  const evs = await rpc("dialog.verlauf", {limit: 60}).catch(() => null);
   if (!evs) return;
-  const msgs = evs.filter(e => e.topic === "dialog.eingabe" || e.topic === "dialog.antwort").reverse().slice(-60);
+  const msgs = evs.filter(e => e.topic === "dialog.eingabe" || e.topic === "dialog.antwort");
   const box = $("#chat"), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 10;
   box.innerHTML = msgs.map(e => {
     const mine = e.topic === "dialog.eingabe";
@@ -1141,18 +1166,18 @@ async function loadGeist() {
       <td><span class="badge ${ST[e.stufe] || ""}">${esc(e.stufe)}</span></td><td class="muted">${esc(e.beleg)}</td></tr>`).join("") : "";
   $("#g-ws").innerHTML = (g.arbeitsbereich || []).slice().reverse().map(w => `<tr><td style="width:150px">${fmtTime(w.zeit)}</td>
       <td style="width:160px"><span class="badge">${esc(w.typ)}</span> <span class="muted">${esc(w.quelle)}</span></td>
-      <td>${esc(w.inhalt)}</td><td class="muted" style="width:70px">${w.salienz}</td></tr>`).join("") || '<tr><td class="muted">leer</td></tr>';
+      <td>${esc(w.inhalt)}</td><td class="muted" style="width:70px">${esc(w.salienz)}</td></tr>`).join("") || '<tr><td class="muted">leer</td></tr>';
   $("#g-strom").innerHTML = (g.gedankenstrom || []).slice().reverse().slice(0, 15).map(t => `<tr><td style="width:150px">${fmtTime(t.zeit)}</td>
       <td style="width:110px"><span class="badge">${esc(t.art)}</span></td><td>${esc(t.gedanke)}</td></tr>`).join("") || '<tr><td class="muted">noch keine Gedanken</td></tr>';
   const a = g.antrieb;
   $("#g-antrieb").innerHTML = a ? `<table>${Object.entries(a.bedarf || {}).map(([k, v]) =>
       `<tr><td style="width:140px">Bedarf: ${esc(k)}</td><td>${balken(v)}</td></tr>`).join("")}
-      <tr><td>Stimmung</td><td>Valenz ${a.stimmung?.valenz ?? "–"} · Erregung ${a.stimmung?.erregung ?? "–"} · stärkstes Bedürfnis: <b>${esc(a.dominant || "–")}</b></td></tr></table>`
+      <tr><td>Stimmung</td><td>Valenz ${esc(a.stimmung?.valenz ?? "–")} · Erregung ${esc(a.stimmung?.erregung ?? "–")} · stärkstes Bedürfnis: <b>${esc(a.dominant || "–")}</b></td></tr></table>`
     : '<span class="muted">Noch kein Zustand – das Skript antrieb läuft minütlich.</span>';
   const att = g.aufmerksamkeit || {}, mk = g.metakognition || {}, vh = g.vorhersage || {};
   $("#g-antrieb").innerHTML += `<div style="margin-top:8px">Aufmerksamkeit: Fokus <b>${esc(att.fokus || "–")}</b>, erwartet ${esc(att.erwartet || "–")},
-    Trefferquote ${att.trefferquote ?? "–"} · Metakognition: Gewissheit ${mk.gewissheit ?? "–"}, Brier ${mk.brier ?? "–"}, Inhalt gilt als ${esc(mk.realitaet || "–")}
-    · Vorhersage: Überraschung ${vh.ueberraschung_mittel ?? "–"} (Trend ${vh.trend ?? "–"}), Handlungsfolgen ${vh.kontingenzen ?? 0}</div>`;
+    Trefferquote ${esc(att.trefferquote ?? "–")} · Metakognition: Gewissheit ${esc(mk.gewissheit ?? "–")}, Brier ${esc(mk.brier ?? "–")}, Inhalt gilt als ${esc(mk.realitaet || "–")}
+    · Vorhersage: Überraschung ${esc(vh.ueberraschung_mittel ?? "–")} (Trend ${esc(vh.trend ?? "–")}), Handlungsfolgen ${esc(vh.kontingenzen ?? 0)}</div>`;
   $("#g-zahlen").textContent = `Erinnerungen ${g.zahlen.episoden} · Einsichten ${g.zahlen.einsichten} · Ziele ${g.zahlen.ziele} · Personen ${g.zahlen.personen}`
     + (g.kalibrierung ? ` · Kalibrierung (Brier) ${g.kalibrierung.brier}` : "");
   $("#g-bio").innerHTML = g.biografie ? `<div>${esc(g.biografie)}</div>` + ((g.offene_fragen || []).length
@@ -1167,7 +1192,7 @@ async function loadGeist() {
   $("#g-faehigkeiten").innerHTML = (g.faehigkeiten || []).map(f => `<tr><td class="mono" style="width:200px">${esc(f.name)}</td><td>${esc(f.beschreibung)}</td></tr>`).join("")
     || '<tr><td class="muted">Noch keine Fähigkeiten</td></tr>';
   $("#g-evo").innerHTML = g.evolution.map(e => `<tr><td>${fmtTime(e.erstellt)}</td><td class="mono">${esc(e.key.split(":").pop())}</td>
-    <td class="mono">${esc(e.eltern || "–")}</td><td>${e.messwert ?? "–"}</td><td>${esc(e.status || (e.aktiv ? "aktiv" : ""))}</td>
+    <td class="mono">${esc(e.eltern || "–")}</td><td>${esc(e.messwert ?? "–")}</td><td>${esc(e.status || (e.aktiv ? "aktiv" : ""))}</td>
     <td>${esc(String(e.strategie?.stil || "").slice(0, 160))}</td></tr>`).join("") || '<tr><td colspan="6" class="muted">Noch keine Evolution – läuft nachts</td></tr>';
 }
 $("#g-pruefen").onclick = async () => {
@@ -1223,10 +1248,11 @@ $("#hw-mic-test").onclick = async () => {
   $("#hw-mic-res").innerHTML = `Pegel ${r.pegel}` + (r.text !== undefined ? ` · erkannt: <b>${esc(r.text || "(nichts)")}</b>` : " · kein STT eingerichtet");
 };
 $("#hw-stt-cert").onclick = async () => {
-  const r = await act(() => rpc("stt.zertifikat_holen"));
+  const url = ($("#hw-stt-cert").closest("form")?.url?.value || "").trim();
+  const r = await act(() => rpc("stt.zertifikat_holen", url ? {url} : {}));
   if (!r) return;
   if (!confirm(`Zertifikat von ${r.host}:${r.port}\nFingerabdruck ${r.fingerprint}\n\nAls Anker übernehmen? Danach wird nur noch genau dieses Zertifikat akzeptiert.`)) return;
-  if (await act(() => rpc("stt.zertifikat_holen", {bestaetigen: r.fingerprint}), "Zertifikat übernommen")) loadHardware();
+  if (await act(() => rpc("stt.zertifikat_holen", {bestaetigen: r.fingerprint, ...(url ? {url} : {})}), "Zertifikat übernommen")) loadHardware();
 };
 $("#hw-ton").onclick = () => act(() => rpc("lautsprecher.testton"), "Testton eingereiht");
 $("#hw-ton-stopp").onclick = () => act(() => rpc("lautsprecher.stopp"), r => r.gestoppt ? "gestoppt" : "nichts zu stoppen");

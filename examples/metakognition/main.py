@@ -127,10 +127,12 @@ def main():
             if ev is not None:
                 verarbeite(ev)
             if time.time() >= naechste:
+                naechste = time.time() + SELBSTPRUEFUNG_S   # vorher setzen: ein Fehler darf kein Dauerfeuer auslösen
                 selbstpruefung()
-                naechste = time.time() + SELBSTPRUEFUNG_S
         except lifespace.LifespaceError as exc:
             print(f"Fehler: {exc}", flush=True)
+        except Exception as exc:  # noqa: BLE001 – ein kaputtes Ereignis darf die Metakognition nicht beenden
+            print(f"Fehler ({type(exc).__name__}): {exc}", flush=True)
 
 
 if __name__ == "__main__":

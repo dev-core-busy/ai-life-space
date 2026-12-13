@@ -70,14 +70,26 @@ def write_state(home: Path, state: dict):
     tmp.replace(d / "status.json")
 
 
+def _version(code: Path) -> tuple[int, ...]:
+    try:
+        return tuple(int(x) for x in (code / "VERSION").read_text().strip().split("."))
+    except (OSError, ValueError):
+        return ()
+
+
 def active_code_dir(home: Path, fallback: Path) -> Path:
-    """Verzeichnis, aus dem der Controller starten soll (Supervisor)."""
+    """Verzeichnis, aus dem der Controller starten soll (Supervisor). Ein neu gebautes Image mit
+    höherer Version als der aktualisierte Stand hat Vorrang (sonst liefe es nie)."""
     link = update_dir(home) / "aktiv"
     try:
         target = link.resolve(strict=True)
     except OSError:
         return fallback
-    return target if (target / "controller" / "__init__.py").is_file() else fallback
+    if not (target / "controller" / "__init__.py").is_file():
+        return fallback
+    if _version(fallback) > _version(target):
+        return fallback
+    return target
 
 
 def switch_link(home: Path, target: Path | None):
@@ -181,7 +193,11 @@ class Updater:
         req_new = (tmp / "requirements-dev.txt").read_bytes() + (tmp / "requirements.txt").read_bytes()
         req_cur = b"".join((self.code_root / f).read_bytes() for f in ("requirements-dev.txt", "requirements.txt")
                            if (self.code_root / f).exists())
-        if req_new != req_cur:
+        if req_new == req_cur and (self.code_root / ".venv").exists():
+            # Gleiche Abhängigkeiten wie der laufende Stand, der eine eigene venv hat: dieselbe nutzen –
+            # sonst startete der Supervisor den neuen Stand mit der Image-venv (ohne die neuen Pakete).
+            (tmp / ".venv").symlink_to((self.code_root / ".venv").resolve(), target_is_directory=True)
+        elif req_new != req_cur:
             proc = await asyncio.create_subprocess_exec(
                 sys.executable, "-m", "venv", str(tmp / ".venv"))
             await proc.wait()

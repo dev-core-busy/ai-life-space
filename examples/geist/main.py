@@ -42,15 +42,28 @@ def strategie() -> dict:
         return {"stil": "", "max_schritte": 5, "gedaechtnis_k": 5}
 
 
+def wahr(v) -> bool:
+    """Wahrheitswert aus einer LLM-Antwort ("false", "nein", 0 … sind falsch)."""
+    if isinstance(v, str):
+        return v.strip().lower() in ("true", "ja", "yes", "1", "wahr")
+    return bool(v)
+
+
+def zahl(v, standard: float) -> float:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return standard
+
+
 def kandidat(ev: dict) -> dict:
     """Einheitliche Darstellung: Wahrnehmung vom Bus oder Kandidat eines Moduls."""
+    d = ev.get("data") if isinstance(ev.get("data"), dict) else {}
     if ev["topic"] == "ws.kandidat":
-        d = ev.get("data") or {}
         return {"typ": str(d.get("typ") or "gedanke"), "quelle": str(ev.get("von") or d.get("quelle") or "?"),
-                "inhalt": str(d.get("inhalt") or "")[:1500], "basis": float(d.get("salienz", 0.4) or 0.4),
-                "daten": d, "topic": "ws.kandidat"}
+                "inhalt": str(d.get("inhalt") or "")[:1500], "basis": max(0.0, min(1.0, zahl(d.get("salienz"), 0.4))),
+                "daten": d, "topic": "ws.kandidat", "eingang": time.time()}
     typ, basis = WAHRNEHMUNG.get(ev["topic"], ("wahrnehmung", 0.3))
-    d = ev.get("data") or {}
     if ev["topic"] == "ziel.neu" and not d.get("text") and d.get("key"):
         d = {**d, "text": ((lifespace.memory.get(str(d["key"]), {}, geteilt=True) or {}).get("text") or "")}
     inhalt = d.get("text") or d.get("beschreibung") or json.dumps(d, ensure_ascii=False)[:500]
@@ -65,9 +78,8 @@ def nimm(ev: dict) -> dict:
     return ev["_k"] if "_k" in ev else kandidat(ev)
 
 
-def salienz(k: dict) -> float:
-    antrieb = kg.selbst("antrieb", {}) or {}
-    bedarf = float((antrieb.get("bedarf") or {}).get(BEDARF.get(k["typ"], ""), 0))
+def salienz(k: dict, bedarfe: dict) -> float:
+    bedarf = zahl(bedarfe.get(BEDARF.get(k["typ"], "")), 0.0)
     aufm = float(steuerung["gewichte"].get(k["typ"], 1.0))
     ueber = float(ueberraschung.pop(k.get("quelle"), 0)) if k.get("quelle") in ueberraschung else 0.0
     alter = max(0.0, time.time() - k.get("eingang", time.time()))
@@ -133,9 +145,24 @@ def werkzeug(aktion: str, eingabe) -> str:
             return "gespeichert"
         if aktion == "faehigkeit":
             e = eingabe if isinstance(eingabe, dict) else json.loads(str(eingabe))
-            lifespace.events.publish("faehigkeit.ausfuehren", {"name": e.get("name"), "argumente": e.get("argumente", {})})
-            ev = lifespace.events.wait("faehigkeit.ergebnis", timeout=60)
-            return json.dumps((ev or {}).get("data"), ensure_ascii=False)[:2000] if ev else "keine Antwort"
+            # Ergebnis über die Auftragskennung zuordnen – ein verspätetes Ergebnis eines früheren
+            # Auftrags darf nicht als Antwort auf diesen gelten.
+            auftrag = kg.neue_id()
+            ergebnisse: queue.Queue = queue.Queue()
+
+            def passend(ev):
+                if (ev.get("data") or {}).get("auftrag") == auftrag:
+                    ergebnisse.put(ev)
+            lifespace.events.subscribe("faehigkeit.ergebnis", passend)
+            try:
+                lifespace.events.publish("faehigkeit.ausfuehren", {"name": e.get("name"), "auftrag": auftrag,
+                                                                   "argumente": e.get("argumente", {})})
+                ev = ergebnisse.get(timeout=60)
+            except queue.Empty:
+                return "keine Antwort"
+            finally:
+                lifespace.events.remove_handler(passend)
+            return json.dumps(ev.get("data"), ensure_ascii=False)[:2000]
         if aktion == "skript_anlegen":
             return skript_anlegen(eingabe if isinstance(eingabe, dict) else json.loads(str(eingabe)))
         if aktion == "faehigkeit_lernen":
@@ -154,12 +181,28 @@ kg.erinnere(anfrage), kg.frage_json(prompt, standard)). Kein Netz, keine Dateien
 Fehler abfangen, kurz ausgeben (print), sparsam mit dem LLM umgehen."""
 
 
+# Hochfrequente oder interne Ereignisse als Auslöser würden Ereignisketten ohne Limit erzeugen
+VERBOTENE_AUSLOESER = ("ws.", "antrieb.", "aufmerksamkeit.", "vorhersage.", "kamera.", "mikrofon.", "skript.",
+                       "metakognition.", "strom.", "selbstoptimierung.")
+
+
+def auslöser_erlaubt(a: str) -> bool:
+    a = a.strip()
+    return bool(a) and a.replace("*", "").strip(".") != "" and not a.startswith(VERBOTENE_AUSLOESER)
+
+
+SKRIPTE_PRO_TAG = 3
+
+
 def skript_anlegen(e: dict) -> str:
     import ast
     import re
     name = str(e.get("name") or "").strip().lower()
     if not re.fullmatch(r"[a-z][a-z0-9_]{2,30}", name):
         return "Fehler: Name muss aus 3–31 Kleinbuchstaben, Ziffern oder _ bestehen"
+    if lifespace.memory.erhoehen(f"metrik:skripte_angelegt:{time.strftime('%Y-%m-%d')}", 1, SKRIPTE_PRO_TAG,
+                                 geteilt=True) is None:
+        return f"Fehler: heute schon {SKRIPTE_PRO_TAG} Skripte entwickelt – morgen wieder"
     plan = kg.frage_json(
         f"Entwickle ein neues Python-Skript namens {name}. Zweck: {e.get('zweck')}\n\n{SKRIPT_VORLAGE}\n\n"
         "Lege fest, wann es laufen soll: dauerhaft (autostart), per Zeitplan (Cron, z. B. '0 * * * *') oder bei "
@@ -176,7 +219,9 @@ def skript_anlegen(e: dict) -> str:
     if plan.get("zeitplan"):
         manifest["zeitplan"] = str(plan["zeitplan"])
     if isinstance(plan.get("ausloeser"), list) and plan["ausloeser"]:
-        manifest["ausloeser"] = [str(a) for a in plan["ausloeser"]][:5]
+        erlaubt = [str(a) for a in plan["ausloeser"] if auslöser_erlaubt(str(a))][:5]
+        if erlaubt:
+            manifest["ausloeser"] = erlaubt
     if plan.get("autostart"):
         manifest["autostart"] = True
     try:
@@ -195,7 +240,7 @@ def ziel_verfolgen(k: dict, st: dict):
         return
     energie = float(((kg.selbst("antrieb", {}) or {}).get("bedarf") or {}).get("energie", 0))
     if energie >= 0.9 and z.get("quelle") not in ("mensch", "admin"):
-        return                                   # eigene Ziele warten, bis wieder Energie da ist
+        return                                   # eigene Ziele warten – main() reiht offene Ziele regelmäßig neu ein
     z["status"] = "in_arbeit"
     lifespace.memory.set(key, z, geteilt=True)
     faehigkeiten = kg.selbst("faehigkeiten", []) or []
@@ -212,11 +257,11 @@ def ziel_verfolgen(k: dict, st: dict):
             protokoll.append("(kein verwertbarer Plan)")
             continue
         if plan["aktion"] == "fertig":
-            ergebnis, erreicht = str(plan.get("eingabe", ""))[:2000], bool(plan.get("erreicht", True))
+            ergebnis, erreicht = str(plan.get("eingabe", ""))[:2000], wahr(plan.get("erreicht", True))
             z["gewissheit"] = plan.get("gewissheit")
             break
-        beobachtung = werkzeug(plan["aktion"], plan.get("eingabe"))
-        protokoll.append(f"{schritt + 1}. {plan.get('gedanke', '')[:200]} → {plan['aktion']}"
+        beobachtung = werkzeug(str(plan["aktion"]), plan.get("eingabe"))
+        protokoll.append(f"{schritt + 1}. {str(plan.get('gedanke') or '')[:200]} → {plan['aktion']}"
                          f"({str(plan.get('eingabe'))[:150]}) = {beobachtung[:400]}")
     z.update({"status": "erreicht" if erreicht else "gescheitert", "ergebnis": ergebnis or "\n".join(protokoll)[-1500:],
               "erledigt": kg.jetzt()})
@@ -236,28 +281,47 @@ def gedanke_umsetzen(k: dict):
     d = k["daten"]
     if d.get("absicht"):
         lifespace.events.publish("neugier.anregung", {"text": str(d["absicht"])[:400], "quelle": k["quelle"]})
-    if k["basis"] >= 0.6:
+    if k["basis"] >= 0.6 and k["typ"] != "test" and "Prüfreiz-" not in k["inhalt"]:
         kg.merke(k["inhalt"], typ="gedanke", quelle=k["quelle"])
 
 
 # --------------------------------------------------------------------------- Zyklus
+VERFALL_S = {"ws.kandidat": 120}            # Gedanken nach 2 min, Wahrnehmungen nach 10 min; Dialog nie
+VERFALL_WAHRNEHMUNG_S = 600
+
+
+def verfallen(k: dict) -> bool:
+    if k["typ"] == "dialog":
+        return False
+    return time.time() - k.get("eingang", time.time()) > VERFALL_S.get(k["topic"], VERFALL_WAHRNEHMUNG_S)
+
+
 def zyklus():
-    kandidaten = [nimm(eingang.get())]
+    try:
+        kandidaten = [nimm(eingang.get(timeout=30))]
+    except queue.Empty:
+        return
     ende = time.time() + FENSTER_S
     while time.time() < ende:
         try:
             kandidaten.append(nimm(eingang.get(timeout=max(0.05, ende - time.time()))))
         except queue.Empty:
             break
-    kandidaten = [k for k in kandidaten if k["inhalt"].strip()]       # nichts Inhaltsleeres verbreiten
-    if not kandidaten:
+    eindeutig, ziele_gesehen = [], set()
+    for k in kandidaten:                     # nichts Inhaltsleeres, nichts Verfallenes, jedes Ziel nur einmal
+        zkey = k["daten"].get("key") if k["topic"] == "ziel.neu" else None
+        if not k["inhalt"].strip() or verfallen(k) or (zkey and zkey in ziele_gesehen):
+            continue
+        if zkey:
+            ziele_gesehen.add(zkey)
+        eindeutig.append(k)
+    if not eindeutig:
         return
-    bewertet = sorted(((salienz(k), k) for k in kandidaten), key=lambda x: -x[0])
+    bedarfe = ((kg.selbst("antrieb", {}) or {}).get("bedarf") or {})
+    bewertet = sorted(((salienz(k, bedarfe), k) for k in eindeutig), key=lambda x: -x[0])
     sal, sieger = bewertet[0]
-    for _, r in bewertet[1:]:                # Verlierer bleiben im Wettbewerb (Gedanken verfallen nach 2 min)
-        if r["topic"] != "ws.kandidat" or time.time() - r.get("eingang", time.time()) < 120:
-            r.setdefault("eingang", time.time())
-            eingang.put({"_k": r})
+    for _, r in bewertet[1:]:                # Verlierer bleiben im Wettbewerb, bis sie verfallen
+        eingang.put({"_k": r})
     arbeitsbereich.append({"typ": sieger["typ"], "quelle": sieger["quelle"], "inhalt": sieger["inhalt"][:400],
                            "salienz": round(sal, 3), "zeit": time.time()})
     kg.setze_selbst("arbeitsbereich", list(arbeitsbereich))
@@ -267,8 +331,10 @@ def zyklus():
                                               "arbeitsbereich": list(arbeitsbereich)})
     kg.zaehle("workspace", "broadcasts")
     st = strategie()
-    if sieger["typ"] in ("dialog", "sprache"):
+    if sieger["typ"] == "dialog":             # Weckwort oder Eingabe – direkt angesprochen
         dialog(sieger, st)
+    elif sieger["typ"] == "sprache":         # mitgehört (ohne Weckwort): wahrnehmen, nicht antworten
+        kg.merke(f"Gehört: {sieger['inhalt'][:600]}", typ="wahrnehmung", quelle="mikrofon", wichtigkeit=3)
     elif sieger["typ"] == "ziel":
         ziel_verfolgen(sieger, st)
     elif sieger["typ"] == "bild":
@@ -287,20 +353,25 @@ def main():
     lifespace.events.subscribe("vorhersage.ueberraschung",
                                lambda ev: ueberraschung.update({(ev.get("data") or {}).get("quelle"):
                                                                 (ev.get("data") or {}).get("staerke", 0)}))
-    for z in kg.ziele("in_arbeit", 100):          # beim letzten Lauf hängengeblieben
-        if kg.jetzt() - z.get("erstellt", 0) > 1800:
-            wert = {k: v for k, v in z.items() if k != "key"}
-            wert.update({"status": "gescheitert", "ergebnis": "abgebrochen (Neustart)", "erledigt": kg.jetzt()})
-            lifespace.memory.set(z["key"], wert, geteilt=True)
-    for z in kg.ziele("offen", 3):
-        eingang.put({"topic": "ziel.neu", "data": {"key": z["key"], "text": z.get("text", "")}})
+    for z in kg.ziele("in_arbeit", 100):          # es gibt nur einen Geist: alles „in Arbeit“ ist hängengeblieben
+        wert = {k: v for k, v in z.items() if k != "key"}
+        wert.update({"status": "gescheitert", "ergebnis": "abgebrochen (Neustart)", "erledigt": kg.jetzt()})
+        lifespace.memory.set(z["key"], wert, geteilt=True)
     arbeitsbereich.extend((kg.selbst("arbeitsbereich", []) or [])[-PLAETZE:])
     print("Geist bereit.", flush=True)
+    naechste_zielrunde = 0.0
     while True:
         try:
+            if time.time() >= naechste_zielrunde:      # offene (auch zurückgestellte) Ziele erneut einreihen
+                for z in kg.ziele("offen", 3):
+                    eingang.put({"topic": "ziel.neu", "data": {"key": z["key"], "text": z.get("text", "")}})
+                naechste_zielrunde = time.time() + 600
             zyklus()
         except lifespace.LifespaceError as exc:
             print(f"Zyklus-Fehler: {exc}", flush=True)
+            time.sleep(2)
+        except Exception as exc:  # noqa: BLE001 – ein einzelner kaputter Inhalt darf den Geist nicht beenden
+            print(f"Zyklus-Fehler ({type(exc).__name__}): {exc}", flush=True)
             time.sleep(2)
 
 

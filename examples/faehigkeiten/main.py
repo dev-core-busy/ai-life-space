@@ -52,7 +52,8 @@ def ausfuehren(daten: dict):
 
     def lauf():
         try:
-            ergebnis["ergebnis"] = laden(name).ausfuehren(**(daten.get("argumente") or {}))
+            argumente = daten.get("argumente") if isinstance(daten.get("argumente"), dict) else {}
+            ergebnis["ergebnis"] = laden(name).ausfuehren(**argumente)
         except Exception as exc:  # noqa: BLE001
             ergebnis["fehler"] = f"{type(exc).__name__}: {exc}"[:300]
 
@@ -62,7 +63,7 @@ def ausfuehren(daten: dict):
     if t.is_alive():
         ergebnis = {"fehler": "Zeitüberschreitung (15 s)"}
     kg.zaehle("faehigkeiten", "ausgefuehrt")
-    lifespace.events.publish("faehigkeit.ergebnis", {"name": name, **ergebnis})
+    lifespace.events.publish("faehigkeit.ergebnis", {"name": name, "auftrag": daten.get("auftrag"), **ergebnis})
 
 
 VORLAGE = '''BESCHREIBUNG = "…"
@@ -110,15 +111,23 @@ def lernen(daten: dict):
 
 def main():
     verzeichnis()
-    lifespace.events.subscribe("faehigkeit.ausfuehren", lambda ev: auftraege.put(("ausfuehren", ev["data"] or {})))
-    lifespace.events.subscribe("faehigkeit.lernen", lambda ev: auftraege.put(("lernen", ev["data"] or {})))
+    daten_von = lambda ev: ev.get("data") if isinstance(ev.get("data"), dict) else {}  # noqa: E731
+    lernauftraege: queue.Queue = queue.Queue()
+    lifespace.events.subscribe("faehigkeit.ausfuehren", lambda ev: auftraege.put(daten_von(ev)))
+    lifespace.events.subscribe("faehigkeit.lernen", lambda ev: lernauftraege.put(daten_von(ev)))
+
+    def arbeite(q: queue.Queue, fn, art: str):
+        while True:
+            daten = q.get()
+            try:
+                fn(daten)
+            except Exception as exc:  # noqa: BLE001 – ein Auftrag darf die Fähigkeiten nicht beenden
+                print(f"Fehler bei {art}: {exc}", flush=True)
+
+    # Lernen (Selbstoptimierung mit Test und ggf. Freigabe, Minuten) blockiert das Ausführen nicht
+    threading.Thread(target=arbeite, args=(lernauftraege, lernen, "lernen"), daemon=True).start()
     print(f"Fähigkeiten bereit: {[f['name'] for f in kg.selbst('faehigkeiten', [])]}", flush=True)
-    while True:
-        art, daten = auftraege.get()
-        try:
-            ausfuehren(daten) if art == "ausfuehren" else lernen(daten)
-        except lifespace.LifespaceError as exc:
-            print(f"Fehler bei {art}: {exc}", flush=True)
+    arbeite(auftraege, ausfuehren, "ausfuehren")
 
 
 if __name__ == "__main__":

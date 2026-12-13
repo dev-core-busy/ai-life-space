@@ -18,12 +18,15 @@ import fnmatch
 import json
 import os
 import queue
+import threading
 from typing import Callable
 
+from . import client as _client
 from .client import default_client
 
 _registered_on: object | None = None
 _handlers: list[tuple[str, Callable[[dict], None]]] = []
+_lock = threading.RLock()
 
 
 def _dispatch(event: dict):
@@ -40,24 +43,55 @@ def publish(topic: str, data=None) -> int:
     return default_client().call("events.publish", {"topic": topic, "data": data})["zugestellt"]
 
 
-def subscribe(pattern: str, handler: Callable[[dict], None]) -> None:
+def _registrieren(client) -> None:
     global _registered_on
+    with _lock:
+        if _registered_on is not client:
+            client.on_event("event", _dispatch)
+            _registered_on = client
+
+
+def _abos_erneuern(client) -> None:
+    """Nach einem Neuverbinden: Zustellung und alle bisherigen Abos auf der neuen Verbindung."""
+    _registrieren(client)
+    with _lock:
+        muster = sorted({p for p, _ in _handlers})
+    for p in muster:
+        client.call("events.subscribe", {"pattern": p})
+
+
+_client.nach_neuverbindung.append(_abos_erneuern)
+
+
+def subscribe(pattern: str, handler: Callable[[dict], None]) -> None:
     client = default_client()
-    if _registered_on is not client:
-        client.on_event("event", _dispatch)
-        _registered_on = client
-    _handlers.append((pattern, handler))
+    _registrieren(client)
+    with _lock:
+        _handlers.append((pattern, handler))
     client.call("events.subscribe", {"pattern": pattern})
 
 
 def unsubscribe(pattern: str) -> None:
-    _handlers[:] = [(p, h) for p, h in _handlers if p != pattern]
-    if not any(p == pattern for p, _ in _handlers):
+    with _lock:
+        _handlers[:] = [(p, h) for p, h in _handlers if p != pattern]
+        noch = any(p == pattern for p, _ in _handlers)
+    if not noch:
         default_client().call("events.unsubscribe", {"pattern": pattern})
 
 
+def remove_handler(handler: Callable[[dict], None]) -> None:
+    """Einen einzelnen Handler entfernen (das Abo beim Controller bleibt für andere Handler bestehen)."""
+    with _lock:
+        _handlers[:] = [(p, h) for p, h in _handlers if h is not handler]
+
+
 def wait(pattern: str, timeout: float | None = None) -> dict | None:
-    """Wartet auf das nächste passende Ereignis (None bei Zeitüberschreitung)."""
+    """Wartet auf das nächste passende Ereignis (None bei Zeitüberschreitung).
+    Nicht aus einem Ereignis-Handler aufrufen: der Zustell-Thread würde auf sich selbst warten."""
+    c = default_client()
+    if c._event_thread is not None and threading.current_thread() is c._event_thread:
+        raise RuntimeError("events.wait() ist in einem Ereignis-Handler nicht möglich (würde die Zustellung "
+                           "blockieren) – stattdessen subscribe() mit eigenem Handler verwenden")
     q: queue.Queue = queue.Queue()
     handler = q.put
     subscribe(pattern, handler)
@@ -66,7 +100,8 @@ def wait(pattern: str, timeout: float | None = None) -> dict | None:
     except queue.Empty:
         return None
     finally:
-        _handlers[:] = [(p, h) for p, h in _handlers if h is not handler]
+        with _lock:
+            _handlers[:] = [(p, h) for p, h in _handlers if h is not handler]
 
 
 def trigger() -> dict | None:

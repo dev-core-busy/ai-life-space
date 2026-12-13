@@ -248,17 +248,17 @@ class Optimizer:
             await asyncio.sleep(delay)
             try:
                 if self.sandbox.runs.get(script) and self.sandbox.runs[script].running:
-                    await self.sandbox.stop(script)
+                    await self.sandbox.stop(script, manuell=False)
                 await self.sandbox.start(script)
             except SandboxError as exc:
                 log.warning("Neustart von %s: %s", script, exc)
-        asyncio.ensure_future(later())
+        self.sandbox._spawn(later())          # Referenz halten (sonst kann der Task verschwinden)
 
     def _reject(self, script, beschreibung, dateien, grund, ausgabe="", vorher=None, nachher=None) -> dict:
         opt_id = self.store.opt_add(script, beschreibung, "abgelehnt", grund=grund, dateien=dateien,
                                     messwert_vorher=vorher, messwert_nachher=nachher,
                                     test_ausgabe=(ausgabe or "")[-8000:])
-        asyncio.ensure_future(self._event("abgelehnt", {"skript": script, "id": opt_id, "grund": grund}))
+        self.sandbox._spawn(self._event("abgelehnt", {"skript": script, "id": opt_id, "grund": grund}))
         return {"id": opt_id, "status": "abgelehnt", "grund": grund, "messwert_vorher": vorher,
                 "messwert_nachher": nachher, "dateien": dateien,
                 "test_ausgabe": (ausgabe or "")[-4000:]}
@@ -295,7 +295,7 @@ class Optimizer:
         folder = self.sandbox.cfg.life_space_dir / script
         was_running = bool(self.sandbox.runs.get(script) and self.sandbox.runs[script].running)
         if was_running:
-            await self.sandbox.stop(script)
+            await self.sandbox.stop(script, manuell=False)
         for rel in index["vorhanden"]:
             dst = folder / rel
             dst.parent.mkdir(parents=True, exist_ok=True)

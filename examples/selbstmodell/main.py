@@ -43,7 +43,9 @@ def main():
         '{"biografie": "…", "offene_fragen": ["…"]}', {})
     if isinstance(bio, dict) and bio.get("biografie"):
         kg.setze_selbst("biografie", str(bio["biografie"])[:1500])
-        kg.setze_selbst("offene_fragen", [str(f)[:200] for f in bio.get("offene_fragen", [])][:5])
+        fragen = bio.get("offene_fragen")
+        kg.setze_selbst("offene_fragen", [str(f)[:200] for f in fragen if isinstance(f, str) and f.strip()][:5]
+                        if isinstance(fragen, list) else [])
         kg.merke("Selbstbild aktualisiert: " + str(bio["biografie"])[:500], typ="selbst", quelle="selbstmodell",
                  wichtigkeit=4)
 

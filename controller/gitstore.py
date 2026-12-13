@@ -106,10 +106,11 @@ class LifeSpaceGit:
         if commit:
             h = await self._resolve(commit)
             return await self._git("show", "--stat", "--patch", "--format=%H%n%ad%n%n    %s%n", h)
-        await self._git("add", "-A", "--intent-to-add")
-        if await self._has_head():
-            return await self._git("diff", "HEAD", "--stat", "--patch")
-        return await self._git("diff", "--stat", "--patch")
+        async with self._lock:                   # ändert den Index – nicht gleichzeitig mit Commit/Rollback
+            await self._git("add", "-A", "--intent-to-add")
+            if await self._has_head():
+                return await self._git("diff", "HEAD", "--stat", "--patch")
+            return await self._git("diff", "--stat", "--patch")
 
     async def rollback(self, commit: str, verwerfen: bool = False) -> dict:
         h = await self._resolve(commit)

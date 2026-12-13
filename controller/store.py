@@ -62,7 +62,7 @@ class Store:
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()     # reentrant: mem_incr liest und schreibt unter einer Sperre
 
     def _q(self, sql: str, args: tuple = ()) -> list[tuple]:
         with self._lock:
@@ -86,6 +86,16 @@ class Store:
         self._q("INSERT INTO memory (script, key, value, updated) VALUES (?,?,?,?) "
                 "ON CONFLICT(script, key) DO UPDATE SET value=excluded.value, updated=excluded.updated",
                 (ns, self._key(key), raw, time.time()))
+
+    def mem_incr(self, ns: str, key: str, n: int = 1, maximum: int | None = None) -> int | None:
+        """Zähler atomar erhöhen; None, wenn ``maximum`` dadurch überschritten würde (dann unverändert)."""
+        with self._lock:
+            alt = self.mem_get(ns, key, 0)
+            alt = alt if isinstance(alt, int) and not isinstance(alt, bool) else 0
+            if maximum is not None and alt + n > maximum:
+                return None
+            self.mem_set(ns, key, alt + n)
+            return alt + n
 
     def mem_get(self, ns: str, key: str, default=None):
         rows = self._q("SELECT value FROM memory WHERE script=? AND key=?", (ns, self._key(key)))

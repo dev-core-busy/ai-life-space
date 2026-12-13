@@ -18,7 +18,7 @@ from lifespace import kognition as kg
 
 BEOBACHTET = ["dialog.*", "mikrofon.*", "kamera.*", "wahrnehmung.*", "ziel.*", "faehigkeit.*", "skript.*",
               "selbstoptimierung.*", "freigabe.*"]
-HANDLUNGEN = {"dialog.antwort", "ziel.neu", "faehigkeit.ausfuehren", "faehigkeit.lernen", "lautsprecher.spielt"}
+HANDLUNGEN = {"dialog.antwort", "ziel.neu", "faehigkeit.ausfuehren", "faehigkeit.lernen"}
 FOLGE_S = 120
 eingang: queue.Queue = queue.Queue()
 modell = {"raten": {}, "kontingenzen": {}, "treffer": [], "ueberraschungen": []}
@@ -35,8 +35,9 @@ def speichere():
     mittel = lambda xs: round(sum(xs) / len(xs), 3) if xs else None  # noqa: E731
     trend = round(mittel(neu) - mittel(alt), 3) if alt and neu else None
     tr = modell["treffer"][-100:]
-    kg.setze_selbst("vorhersage", {"ueberraschung_mittel": mittel(u), "trend": trend,
-                                   "kontingenz_trefferquote": mittel(tr), "kontingenzen": len(modell["kontingenzen"])})
+    kg.setze_selbst("vorhersage", {"ueberraschung_mittel": mittel(u), "trend": trend, "proben": len(u),
+                                   "kontingenz_trefferquote": mittel(tr), "kontingenz_proben": len(tr),
+                                   "kontingenzen": len(modell["kontingenzen"])})
     modell["ueberraschungen"], modell["treffer"] = u, tr
     kg.setze_selbst("vorhersage_modell", modell)
 

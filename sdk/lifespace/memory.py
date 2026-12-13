@@ -19,6 +19,13 @@ def set(key: str, value: Any, *, geteilt: bool = False) -> None:  # noqa: A001 �
     default_client().call("memory.set", {"key": key, "value": value, "geteilt": geteilt})
 
 
+def erhoehen(key: str, n: int = 1, maximum: int | None = None, *, geteilt: bool = False) -> int | None:
+    """Zähler atomar erhöhen (auch bei gleichzeitigen Skripten); None, wenn ``maximum`` überschritten
+    würde – dann bleibt der Zähler unverändert."""
+    return default_client().call("memory.erhoehen", {"key": key, "n": n, "maximum": maximum,
+                                                    "geteilt": geteilt})["wert"]
+
+
 def delete(key: str, *, geteilt: bool = False) -> bool:
     return default_client().call("memory.delete", {"key": key, "geteilt": geteilt})["geloescht"]
 

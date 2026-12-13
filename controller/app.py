@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import base64
 import json
 import time
@@ -43,6 +44,8 @@ def _err(exc: Exception, code: int = protocol.CONTROLLER_ERROR) -> RpcError:
 class Controller:
     def __init__(self, cfg: Config, *, web: bool = False):
         self.cfg = cfg
+        self._stopping = False
+        self._ereignisstarts: dict[str, deque] = {}
         self.audit = Audit(cfg.db_path)
         self.llm = LLMService(cfg.llm, cfg.llm_fallback)
         self.packages = Packages(cfg.venv_dir)
@@ -107,8 +110,7 @@ class Controller:
         self.internet.load_lists()
         if not self.pause:
             await self.hardware.start()
-        if self.cfg.internet.aktiv and self.cfg.internet.blocklisten:
-            self._tasks.append(asyncio.create_task(self.internet.update_loop(), name="blocklisten"))
+        self._tasks.append(asyncio.create_task(self.internet.update_loop(), name="blocklisten"))
         if self.web_enabled:
             await self._start_web()
         started = [] if self.pause else await self.sandbox.autostart()
@@ -116,6 +118,7 @@ class Controller:
                  self.cfg.admin_socket, f"  Autostart: {', '.join(started)}" if started else "")
 
     async def stop(self):
+        self._stopping = True                    # keine neuen Starts mehr (Auslöser, Zeitplan, Wiederbelebung)
         for t in self._tasks:
             t.cancel()
         if self._web_server:
@@ -166,9 +169,12 @@ class Controller:
         """Fehlt das Netzlaufwerk, werden laufende Skripte gestoppt."""
         while True:
             await asyncio.sleep(MOUNT_CHECK_INTERVAL)
-            if self.mount.start_block_reason() and self.sandbox.any_running():
-                log.error("Netzlaufwerk fehlt – alle Skripte werden gestoppt")
-                await self.sandbox.stop_all()
+            try:
+                if self.mount.start_block_reason() and self.sandbox.any_running():
+                    log.error("Netzlaufwerk fehlt – alle Skripte werden gestoppt")
+                    await self.sandbox.stop_all()
+            except Exception:  # noqa: BLE001 – die Überwachung darf nie enden
+                log.exception("Netzlaufwerk-Überwachung")
 
     # -- Ereignisse, Auslöser, Zeitplan -------------------------------------
     async def _on_script_start(self, name: str):
@@ -179,22 +185,36 @@ class Controller:
         await self.events.publish("skript.beendet", {"name": name, "returncode": returncode,
                                                      "manuell": manuell}, von="controller")
 
+    EREIGNISSTARTS_MAX = 20            # je Skript in EREIGNISSTARTS_FENSTER_S – Schutz vor Ereignisketten
+    EREIGNISSTARTS_FENSTER_S = 600
+
     async def _on_event(self, event: dict):
         """Startet Skripte, deren Manifest-``ausloeser`` auf das Ereignis passt."""
         if self._start_block():
             return
         quelle = (event.get("von") or "").split("@")[0]
+        daten = event.get("data") if isinstance(event.get("data"), dict) else {}
         for name in self.sandbox.discover():
             if name == quelle:
                 continue            # ein Skript startet sich nicht selbst über eigene Ereignisse
-            run = self.sandbox.runs.get(name)
-            if run and run.running:
+            if event["topic"].startswith("skript.") and daten.get("name") == name:
+                continue            # … auch nicht über Controller-Meldungen über sich selbst (Ende → Neustart)
+            run, st = self.sandbox.runs.get(name), self.sandbox.states.get(name)
+            if (run and run.running) or (st and st.manually_stopped):
                 continue
             try:
                 mf = self.sandbox.manifest(name)
             except SandboxError:
                 continue
             if any(topic_matches(p, event["topic"]) for p in mf.ausloeser):
+                starts = self._ereignisstarts.setdefault(name, deque())
+                while starts and time.time() - starts[0] > self.EREIGNISSTARTS_FENSTER_S:
+                    starts.popleft()
+                if len(starts) >= self.EREIGNISSTARTS_MAX:
+                    log.warning("Auslöser %s für %s: mehr als %d Starts in %d s – ausgelassen", event["topic"], name,
+                                self.EREIGNISSTARTS_MAX, self.EREIGNISSTARTS_FENSTER_S)
+                    continue
+                starts.append(time.time())
                 try:
                     await self.sandbox.start(name, env={
                         "LIFESPACE_ANLASS": "ereignis",
@@ -208,7 +228,10 @@ class Controller:
         while True:
             now = datetime.now()
             await asyncio.sleep(60 - now.second - now.microsecond / 1e6 + 0.05)
-            await self.run_schedule(datetime.now().replace(second=0, microsecond=0))
+            try:
+                await self.run_schedule(datetime.now().replace(second=0, microsecond=0))
+            except Exception:  # noqa: BLE001 – der Zeitplan darf nie enden
+                log.exception("Zeitplan")
 
     # -- Globale Pause --------------------------------------------------------
     def _lade_pause(self) -> dict | None:
@@ -218,6 +241,8 @@ class Controller:
             return None
 
     def _start_block(self) -> str | None:
+        if self._stopping:
+            return "Der Controller fährt herunter"
         if self.pause:
             return "Das System ist pausiert"
         return self.mount.start_block_reason()
@@ -271,15 +296,21 @@ class Controller:
 
     def messwerte(self) -> dict[str, float]:
         """Aktuelle Messgrößen der Indikatoren – gelesen vom Controller, nicht von Skripten gemeldet."""
-        g = lambda k, d=None: self.store.mem_get(SHARED, k, d)  # noqa: E731
-        ind = g("selbst:indikatoren") or {}
-        att = g("selbst:aufmerksamkeit") or {}
-        vh = g("selbst:vorhersage") or {}
-        an = g("selbst:antrieb") or {}
-        ws = g("metrik:workspace") or {}
-        meta = g("metrik:metakognition") or {}
-        verlauf = att.get("verlauf") or []
+        # Alle Werte stammen aus dem geteilten Gedächtnis, das jedes Skript beschreiben kann:
+        # Unerwartetes (Text statt Zahl, Liste statt Objekt) wird zu „kein Wert“, nie zu einem Fehler.
+        def obj(k: str) -> dict:
+            v = self.store.mem_get(SHARED, k)
+            return v if isinstance(v, dict) else {}
+
+        def zahl(v) -> float | None:
+            return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+        ind, att, vh = obj("selbst:indikatoren"), obj("selbst:aufmerksamkeit"), obj("selbst:vorhersage")
+        an, ws, meta = obj("selbst:antrieb"), obj("metrik:workspace"), obj("metrik:metakognition")
+        verlauf = [t for t in (att.get("verlauf") if isinstance(att.get("verlauf"), list) else []) if isinstance(t, str)]
         grundrate = (max(verlauf.count(t) for t in set(verlauf)) / len(verlauf)) if verlauf else None
+        stimmung = an.get("stimmung") if isinstance(an.get("stimmung"), dict) else {}
+        bc, rek = zahl(ws.get("broadcasts")), zahl(ws.get("rekurrent")) or 0.0
         werte = {
             "indikatoren_kausal": ind.get("kausal"),
             "metakognition_brier": meta.get("brier"),
@@ -287,17 +318,18 @@ class Controller:
             "aufmerksamkeit_treffer": att.get("trefferquote"),
             "aufmerksamkeit_grundrate": grundrate,
             "vorhersage_ueberraschung": vh.get("ueberraschung_mittel"),
-            "rekurrenz_quote": (ws.get("rekurrent", 0) / ws["broadcasts"]) if ws.get("broadcasts") else None,
-            "stimmung_valenz": (an.get("stimmung") or {}).get("valenz"),
-            "stimmung_erregung": (an.get("stimmung") or {}).get("erregung"),
+            "rekurrenz_quote": rek / bc if bc else None,
+            "stimmung_valenz": stimmung.get("valenz"),
+            "stimmung_erregung": stimmung.get("erregung"),
             "llm_tokens_stunde": self.llm.limiter.usage()["hour"]["tokens"],
             "einsichten": len(self.store.mem_keys(SHARED, "einsicht:")),
             "ziele_erreicht": sum(1 for k in self.store.mem_keys(SHARED, "ziel:")
-                                  if (self.store.mem_get(SHARED, k) or {}).get("status") == "erreicht"),
+                                  if isinstance(z := self.store.mem_get(SHARED, k), dict) and z.get("status") == "erreicht"),
         }
-        for k, v in (an.get("bedarf") or {}).items():
-            werte[f"bedarf_{k}"] = v
-        return werte
+        bedarf = an.get("bedarf") if isinstance(an.get("bedarf"), dict) else {}
+        for k, v in bedarf.items():
+            werte[f"bedarf_{str(k)[:30]}"] = v
+        return {k: zahl(v) for k, v in werte.items()}
 
     async def _messreihen(self):
         while True:
@@ -311,10 +343,13 @@ class Controller:
         """Hält Dauerläufer (autostart) am Leben – auch nach ausgeschöpften Neustarts."""
         while True:
             await asyncio.sleep(300)
-            if self._start_block() is None:
-                belebt = await self.sandbox.revive()
-                if belebt:
-                    log.info("Wiederbelebt: %s", ", ".join(belebt))
+            try:
+                if self._start_block() is None:
+                    belebt = await self.sandbox.revive()
+                    if belebt:
+                        log.info("Wiederbelebt: %s", ", ".join(belebt))
+            except Exception:  # noqa: BLE001 – der Dauerbetrieb darf nie enden
+                log.exception("Dauerbetrieb")
 
     async def run_schedule(self, when: datetime) -> list[str]:
         started = []
@@ -349,6 +384,7 @@ class Controller:
             "memory.get": self._mem_get,
             "memory.set": self._mem_set,
             "memory.delete": self._mem_delete,
+            "memory.erhoehen": self._mem_incr,
             "memory.keys": self._mem_keys,
             "memory.search": self._mem_search,
             "events.publish": self._ev_publish,
@@ -500,6 +536,14 @@ class Controller:
     async def _mem_set(self, ctx, params):
         await self._mem_call(self.store.mem_set, self._ns(ctx, params), params.get("key"), params.get("value"))
         return {"ok": True}
+
+    async def _mem_incr(self, ctx, params):
+        try:
+            n = int(params.get("n", 1))
+            maximum = None if params.get("maximum") is None else int(params["maximum"])
+        except (TypeError, ValueError) as exc:
+            raise RpcError(protocol.INVALID_PARAMS, "n und maximum müssen ganze Zahlen sein") from exc
+        return {"wert": await self._mem_call(self.store.mem_incr, self._ns(ctx, params), params.get("key"), n, maximum)}
 
     async def _mem_delete(self, ctx, params):
         return {"geloescht": await self._mem_call(self.store.mem_delete, self._ns(ctx, params), params.get("key"))}
@@ -697,6 +741,7 @@ class Controller:
             "optimierung.list": self._a_opt_list,
             "optimierung.zuruecknehmen": self._a_opt_restore,
             "events.recent": self._a_events_recent,
+            "dialog.verlauf": self._a_dialog_verlauf,
             "events.publish": self._a_events_publish,
             "memory.overview": self._a_mem_overview,
             "zeitplan.ausfuehren": self._a_run_schedule,
@@ -723,7 +768,7 @@ class Controller:
         import ssl
         from urllib.parse import urlsplit
 
-        u = urlsplit(self.cfg.hardware.stt.url or "")
+        u = urlsplit(str(params.get("url") or self.cfg.hardware.stt.url or ""))   # Formularwert vor gespeichertem
         if u.scheme not in ("wss", "https") or not u.hostname:
             raise RpcError(protocol.INVALID_PARAMS, "STT-Adresse muss mit wss:// oder https:// beginnen")
         port = u.port or 443
@@ -768,6 +813,9 @@ class Controller:
     async def _a_speaker_stop(self, ctx, params):
         return {"gestoppt": await self.hardware.lautsprecher.stop_current()}
 
+    WEB_ABFRAGEN = frozenset({"controller.status", "events.recent", "script.logs", "geist.zustand", "dashboard.daten",
+                              "dialog.verlauf", "freigabe.offen", "update.status", "audit.tail", "llm.verbrauch"})
+
     async def call_admin(self, method: str, params: dict | None = None):
         """Direkter Aufruf (Weboberfläche) mit Audit."""
         import time
@@ -784,8 +832,14 @@ class Controller:
         except RpcError as exc:
             status, detail = "error", exc.message
             raise
+        except Exception as exc:  # noqa: BLE001 – als verständlicher RPC-Fehler statt HTTP 500
+            status, detail = "error", f"{type(exc).__name__}: {exc}"
+            log.exception("Web-Aufruf %s", method)
+            raise RpcError(protocol.CONTROLLER_ERROR, detail) from exc
         finally:
-            self.audit.ipc("web", method, status, int((time.monotonic() - started) * 1000), detail)
+            # Reine Abfragen der Oberfläche (alle paar Sekunden) würden das Audit-Log überfluten
+            if status != "ok" or method not in self.WEB_ABFRAGEN:
+                self.audit.ipc("web", method, status, int((time.monotonic() - started) * 1000), detail)
 
     async def _a_status(self, ctx, params):
         return {
@@ -1077,6 +1131,9 @@ class Controller:
         except (OptimizerError, ValueError) as exc:
             raise _err(exc) from exc
 
+    async def _a_dialog_verlauf(self, ctx, params):
+        return list(self.events.dialog)[-int(params.get("limit", 100)):]
+
     async def _a_events_recent(self, ctx, params):
         return list(self.events.recent)[-int(params.get("limit", 100)):][::-1]
 
@@ -1119,8 +1176,8 @@ class Controller:
 
     async def _a_inet_check(self, ctx, params):
         from .internet import domain_of
-        try:
-            return await self.internet.check(domain_of(str(params.get("url") or "")))
+        try:      # Prüfung aus der Oberfläche: nur nachsehen, keine Freigabe-Anfrage auslösen
+            return await self.internet._check(domain_of(str(params.get("url") or "")))
         except InternetError as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
 
@@ -1136,15 +1193,27 @@ class Controller:
             new_llm, new_fb, new_nl, new_inet, new_hw, new_fg, new_up = settings.save(self.cfg, params)
         except (ValueError, TypeError) as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
-        old_llm = self.llm
+        if (new_llm, new_fb) != (self.cfg.llm, self.cfg.llm_fallback):
+            # Nur bei geänderter LLM-Konfiguration neu aufbauen – und den alten Dienst erst schließen,
+            # wenn laufende (oft minutenlange) Aufrufe fertig sein können.
+            old_llm = self.llm
+            self.llm = LLMService(new_llm, new_fb)
+            self.llm.limiter._events = old_llm.limiter._events  # Verbrauch bleibt erhalten
+
+            async def spaeter_schliessen():
+                await asyncio.sleep(900)
+                await old_llm.close()
+            self.sandbox._spawn(spaeter_schliessen())
         self.cfg.llm = new_llm
         self.cfg.llm_fallback = new_fb
-        self.llm = LLMService(new_llm, new_fb)
-        self.llm.limiter._events = old_llm.limiter._events  # Verbrauch bleibt erhalten
-        await old_llm.close()
         self.internet.llm = self.llm
+        listen_neu = (new_inet.aktiv, list(new_inet.blocklisten)) != (self.cfg.internet.aktiv,
+                                                                      list(self.cfg.internet.blocklisten))
         self.cfg.internet = new_inet
         self.internet.cfg = new_inet
+        if listen_neu:                       # geänderte Blocklisten sofort wirksam, nicht erst nach Stunden
+            self.internet.load_lists()
+            self.internet.listen_geaendert.set()
         self.cfg.aktualisierung = new_up
         self.updater.cfg = new_up
         self.cfg.freigabe = new_fg

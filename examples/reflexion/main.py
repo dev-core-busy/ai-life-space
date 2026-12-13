@@ -87,18 +87,20 @@ def lerne_aus_misserfolg(key: str):
 
 
 def konsolidiere():
-    """Vergessen: Episoden älter als 30 Tage, Wichtigkeit ≤ 3, nie abgerufen."""
+    """Vergessen: Episoden älter als 30 Tage, Wichtigkeit ≤ 3, nie abgerufen – und abgewählte Einsichten.
+    Nie löschen, nur archivieren (Präfix ``archiv:``)."""
     grenze = kg.jetzt() - 30 * 86400
     weg = 0
     for k in lifespace.memory.keys("ep:", geteilt=True):
         e = lifespace.memory.get(k, None, geteilt=True)
         if isinstance(e, dict) and e.get("erstellt", 0) < grenze and (e.get("wichtigkeit") or 5) <= 3 \
                 and not e.get("zugriffe"):
-            lifespace.memory.delete(k, geteilt=True)
+            kg.archiviere(k)
             weg += 1
-    for e in kg.einsichten(200):
-        if e.get("stimmen", 1) <= 0:
-            lifespace.memory.delete(e["key"], geteilt=True)
+    for k in lifespace.memory.keys("einsicht:", geteilt=True):   # kg.einsichten() filtert stimmen <= 0 schon aus
+        e = lifespace.memory.get(k, None, geteilt=True)
+        if isinstance(e, dict) and (e.get("stimmen", 1) or 0) <= 0:
+            kg.archiviere(k)
     return weg
 
 

@@ -53,6 +53,7 @@ def injektionstest(timeout: float = 240, nachlauf: float = 90) -> dict:
                 befunde["rekurrent"] = True
             else:
                 befunde["ausgewaehlt"] = True
+                befunde["konkurrenten"] = max(befunde.get("konkurrenten", 0), int(d.get("konkurrenten") or 0))
                 if not gefragt:
                     gefragt = True
                     events.publish("dialog.eingabe", {"von": "pruefstand", "text":
@@ -77,12 +78,17 @@ def bewerte(injektion: dict | None = None) -> dict:
     out = {}
 
     aktive = MODULE & laufend
+    # kausal nur mit Eingriff: der Prüfreiz lief über den Arbeitsbereich in ein anderes Modul
+    zusammenspiel = bool(inj.get("ausgewaehlt") and inj.get("aufgegriffen"))
     out["GWT-1 parallele Module"] = _ergebnis(
-        "kausal" if DAUERLAEUFER <= laufend else ("nominell" if aktive else "fehlt"),
-        f"laufend: {', '.join(sorted(aktive)) or 'keine'}", len(aktive))
+        "kausal" if DAUERLAEUFER <= laufend and zusammenspiel else ("nominell" if aktive else "fehlt"),
+        f"laufend: {', '.join(sorted(aktive)) or 'keine'}"
+        + ("; Prüfreiz vom Arbeitsbereich an den Gedankenstrom weitergegeben" if zusammenspiel else ""), len(aktive))
+    konk = int(inj.get("konkurrenten") or 0)
     out["GWT-2 Engpass mit Auswahl"] = _ergebnis(
-        "kausal" if inj.get("ausgewaehlt") else ("nominell" if "geist" in laufend else "fehlt"),
-        "Prüfreiz hat gegen Konkurrenten gewonnen" if inj.get("ausgewaehlt") else "7 Plätze, 1 Gewinner je Zyklus")
+        "kausal" if inj.get("ausgewaehlt") and konk > 0 else ("nominell" if "geist" in laufend else "fehlt"),
+        f"Prüfreiz hat gegen {konk} Konkurrenten gewonnen" if inj.get("ausgewaehlt") and konk
+        else ("Prüfreiz ohne Konkurrenz verbreitet" if inj.get("ausgewaehlt") else "7 Plätze, 1 Gewinner je Zyklus"))
     out["GWT-3 globale Verbreitung"] = _ergebnis(
         "kausal" if inj.get("aufgegriffen") else ("nominell" if ws_m.get("broadcasts") else "fehlt"),
         "verbreiteter Prüfreiz hat den Gedankenstrom verändert" if inj.get("aufgegriffen")
@@ -101,23 +107,30 @@ def bewerte(injektion: dict | None = None) -> dict:
         "kausal" if tq is not None and grundrate is not None and len(verlauf) >= 10 and tq > grundrate
         else ("nominell" if att else "fehlt"),
         f"Trefferquote {tq} gegen Grundrate {round(grundrate, 3) if grundrate else None}", tq)
-    n_meta, brier = meta_m.get("anzahl", 0), meta_m.get("brier")
+    # Vergleichsgröße: wer immer nur die eigene Trefferquote p̄ als Gewissheit nennt, erreicht p̄(1−p̄).
+    # Kausal erst, wenn die Gewissheit wirklich zwischen richtig und falsch unterscheidet.
+    n_meta, brier, p_q = meta_m.get("anzahl", 0), meta_m.get("brier"), meta_m.get("trefferquote")
+    basis = round(p_q * (1 - p_q), 4) if isinstance(p_q, (int, float)) else 0.25
     out["HOT-2 Metakognition"] = _ergebnis(
-        "kausal" if n_meta >= 10 and brier is not None and brier < 0.25
+        "kausal" if n_meta >= 10 and brier is not None and brier < basis - 0.01
         else ("nominell" if kg.selbst("metakognition") else "fehlt"),
-        f"Brier {brier} (roh {meta_m.get('brier_roh')}) über die letzten {n_meta} Prüfungen (Zufall: 0,25)", brier)
+        f"Brier {brier} (roh {meta_m.get('brier_roh')}) über die letzten {n_meta} Prüfungen; "
+        f"Vergleich ohne Unterscheidungsvermögen {basis}", brier)
     out["Introspektion mit Ground Truth"] = _ergebnis(
         "kausal" if inj.get("introspektion") else ("nominell" if kg.selbst("arbeitsbereich") else "fehlt"),
         "Codewort des Prüfreizes korrekt berichtet" if inj.get("introspektion")
         else ("falsch oder nicht berichtet" if inj.get("introspektion") is False else "nicht geprüft"))
-    trend = vh.get("trend")
+    trend, n_u = vh.get("trend"), int(vh.get("proben") or 0)
     out["PP-1 Vorhersage und Überraschung"] = _ergebnis(
-        "kausal" if trend is not None and trend < 0 else ("nominell" if vh else "fehlt"),
-        f"mittlere Überraschung {vh.get('ueberraschung_mittel')}, Trend {trend} (negativ = lernt)", trend)
-    kq = vh.get("kontingenz_trefferquote")
+        "kausal" if trend is not None and n_u >= 20 and trend < -0.1 * float(vh.get("ueberraschung_mittel") or 0)
+        and trend < 0 else ("nominell" if vh else "fehlt"),
+        f"mittlere Überraschung {vh.get('ueberraschung_mittel')}, Trend {trend} über {n_u} Ereignisse "
+        "(lernt = Rückgang um mind. 10 %, mind. 20 Ereignisse)", trend)
+    kq, n_k = vh.get("kontingenz_trefferquote"), int(vh.get("kontingenz_proben") or 0)
     out["AE-2 Handlungsfolgen (Embodiment)"] = _ergebnis(
-        "kausal" if kq is not None and kq > 0.3 else ("nominell" if vh.get("kontingenzen") else "fehlt"),
-        f"{vh.get('kontingenzen', 0)} gelernte Handlungsfolgen, Trefferquote {kq}", kq)
+        "kausal" if kq is not None and kq > 0.5 and n_k >= 10 else ("nominell" if vh.get("kontingenzen") else "fehlt"),
+        f"{vh.get('kontingenzen', 0)} gelernte Handlungsfolgen, Trefferquote {kq} bei {n_k} Vorhersagen "
+        "(mind. 10, über 0,5)", kq)
     eigen = [z for z in kg.ziele(None, 300) if z.get("quelle") in ("neugier", "strom") and z.get("status") == "erreicht"]
     out["AE-1 Handeln aus eigenem Antrieb"] = _ergebnis(
         "kausal" if eigen else ("nominell" if kg.selbst("antrieb") else "fehlt"),

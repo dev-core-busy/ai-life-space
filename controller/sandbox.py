@@ -67,6 +67,7 @@ class ScriptState:
 class SandboxManager:
     def __init__(self, cfg: Config, start_guard: Callable[[], str | None] | None = None):
         self.cfg = cfg
+        self._starting: set[str] = set()
         self.runs: dict[str, ScriptRun] = {}
         self.states: dict[str, ScriptState] = {}
         self.probes: dict[int, str] = {}          # bwrap-PID -> Kennung "<name>@probe"
@@ -203,6 +204,8 @@ class SandboxManager:
             return manifest_mod.load(folder)
         except ManifestError as exc:
             raise SandboxError(str(exc)) from exc
+        except (OSError, ValueError) as exc:     # z. B. skript.yaml nicht in UTF-8 – ein Skript darf nie den Controller stören
+            raise SandboxError(f"skript.yaml von {name!r} nicht lesbar: {exc}") from exc
 
     def discover(self) -> list[str]:
         ls = self.cfg.life_space_dir
@@ -302,8 +305,17 @@ class SandboxManager:
         return self.states.setdefault(name, ScriptState())
 
     async def start(self, name: str, *, _restart: bool = False, env: dict[str, str] | None = None) -> ScriptRun:
-        if name in self.runs and self.runs[name].running:
+        # Zwischen Prüfung und Eintrag in runs liegt ein await – zwei gleichzeitige Starts
+        # (Zeitplan + Ereignis, zwei Ereignisse …) dürfen nicht beide durchkommen.
+        if (name in self.runs and self.runs[name].running) or name in self._starting:
             raise SandboxError(f"Skript {name!r} läuft bereits")
+        self._starting.add(name)
+        try:
+            return await self._start(name, _restart=_restart, env=env)
+        finally:
+            self._starting.discard(name)
+
+    async def _start(self, name: str, *, _restart: bool, env: dict[str, str] | None) -> ScriptRun:
         if self.start_guard and (grund := self.start_guard()):
             raise SandboxError(grund)
         if shutil.which("bwrap") is None:
@@ -390,7 +402,10 @@ class SandboxManager:
         return out
 
     def _signal_tree(self, run: ScriptRun, sig: int):
-        pids = self._descendants(run.proc.pid)
+        self._signal_pids(run.proc.pid, sig)
+
+    def _signal_pids(self, root_pid: int, sig: int):
+        pids = self._descendants(root_pid)
         if self.cfg.sandbox.benutzer:
             # Prozesse des Skript-Benutzers darf nur das Root-Hilfsskript signalisieren
             import subprocess
@@ -423,15 +438,22 @@ class SandboxManager:
             self._log(name, "Fortgesetzt")
         return run
 
-    async def stop(self, name: str) -> ScriptRun:
+    async def stop(self, name: str, manuell: bool = True) -> ScriptRun:
+        """Beenden. ``manuell`` = vom Menschen gestoppt: dann belebt der Dauerbetrieb es nicht wieder.
+        Interne Stopps (Netzlaufwerk weg, Neustart nach Selbständerung, Rücknahme) setzen das nicht."""
         run = self.runs.get(name)
         st = self.state(name)
+        neustart_abgebrochen = False
         if st.restart_pending and not st.restart_pending.done():
             st.restart_pending.cancel()
+            neustart_abgebrochen = True
+        if manuell:
+            st.manually_stopped = True
         if run is None or not run.running:
+            if neustart_abgebrochen and run is not None:
+                return run                       # wartete auf Neustart – der ist jetzt abgebrochen
             raise SandboxError(f"Skript {name!r} läuft nicht")
         run.stopped_manually = True
-        st.manually_stopped = True
         # SIGKILL an bwrap (bzw. sudo); --die-with-parent beendet alles in der Sandbox.
         if run.paused:
             self._signal_tree(run, signal.SIGCONT)
@@ -452,7 +474,7 @@ class SandboxManager:
                 st.restart_pending.cancel()
         for name, run in list(self.runs.items()):
             if run.running:
-                await self.stop(name)
+                await self.stop(name, manuell=False)
 
     def any_running(self) -> bool:
         return any(r.running for r in self.runs.values())
@@ -523,8 +545,10 @@ class SandboxManager:
         except asyncio.TimeoutError:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 pass
+            if self.cfg.sandbox.benutzer:          # Prozesse des Skript-Benutzers: über das Root-Hilfsskript
+                self._signal_pids(proc.pid, signal.SIGKILL)
             await proc.wait()
             rc = None
         finally:

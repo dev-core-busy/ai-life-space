@@ -24,9 +24,18 @@ class LifespaceError(Exception):
         self.data = data
 
 
+class LifespaceTimeout(LifespaceError, TimeoutError):
+    """Keine Antwort innerhalb der Wartezeit – ist zugleich ein ``LifespaceError``, damit übliche
+    ``except lifespace.LifespaceError``-Schleifen in Skripten sie abfangen."""
+
+    def __init__(self, message: str = "Keine Antwort vom Controller"):
+        super().__init__(protocol.CONTROLLER_ERROR, message)
+
+
 class PendingCall:
-    def __init__(self, on_notify: Callable[[dict], None] | None):
+    def __init__(self, on_notify: Callable[[dict], None] | None, abbrechen: Callable[[], None] | None = None):
         self.on_notify = on_notify
+        self._abbrechen = abbrechen
         self.on_done: Callable[[], None] | None = None
         self._event = threading.Event()
         self._result: Any = None
@@ -44,7 +53,9 @@ class PendingCall:
 
     def wait(self, timeout: float | None = None) -> Any:
         if not self._event.wait(timeout):
-            raise TimeoutError("Keine Antwort vom Controller")
+            if self._abbrechen:
+                self._abbrechen()            # späte Antwort wird verworfen, kein verwaister Eintrag
+            raise LifespaceTimeout()
         if self._error:
             raise self._error
         return self._result
@@ -80,16 +91,23 @@ class Client:
                     self._dispatch(frame[1])
                 else:
                     self._dispatch_binary(frame[1], frame[2])
-        except (ConnectionError, OSError, protocol.ProtocolError):
-            pass
+        except Exception as exc:  # noqa: BLE001 – auch kaputte Frames beenden die Verbindung sauber
+            if not isinstance(exc, (ConnectionError, OSError, protocol.ProtocolError)):
+                print(f"[lifespace] Verbindung wegen fehlerhafter Nachricht beendet: {exc!r}", flush=True)
         finally:
             self._closed = True
+            try:                              # Socket schließen, damit der Controller die Trennung bemerkt
+                self._sock.close()
+            except OSError:
+                pass
             with self._lock:
                 pending, self._pending = self._pending, {}
             for call in pending.values():
                 call._finish(error=error)
 
     def _dispatch(self, msg: dict):
+        if not isinstance(msg, dict):
+            raise protocol.ProtocolError("JSON-Nachricht ist kein Objekt")
         if "id" in msg and ("result" in msg or "error" in msg):
             with self._lock:
                 call = self._pending.pop(msg["id"], None)
@@ -131,8 +149,8 @@ class Client:
         if call and call.on_notify:
             call.on_notify({"method": "binary", "header": header, "data": data})
 
-    def _send(self, obj: dict):
-        frame = protocol.encode_json(obj)
+    def _send(self, obj: dict | bytes):
+        frame = obj if isinstance(obj, bytes) else protocol.encode_json(obj)
         try:
             with self._send_lock:
                 self._sock.sendall(frame)
@@ -146,11 +164,19 @@ class Client:
         if self._closed:
             raise LifespaceError(protocol.CONTROLLER_ERROR, "Verbindung zum Controller getrennt")
         rid = next(self._ids)
-        call = PendingCall(on_notify)
+        try:                                   # erst codieren, dann registrieren: kein verwaister Eintrag
+            frame = protocol.encode_json({"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}})
+        except (TypeError, ValueError, protocol.ProtocolError) as exc:
+            raise LifespaceError(protocol.INVALID_PARAMS, f"Parameter nicht übertragbar: {exc}") from exc
+
+        def abbrechen():
+            with self._lock:
+                self._pending.pop(rid, None)
+        call = PendingCall(on_notify, abbrechen)
         with self._lock:
             self._pending[rid] = call
         try:
-            self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}})
+            self._send(frame)
         except LifespaceError:
             with self._lock:
                 self._pending.pop(rid, None)
@@ -172,7 +198,10 @@ class Client:
 
 
 _default: Client | None = None
-_default_lock = threading.Lock()
+_default_lock = threading.RLock()
+# Wird nach einem Neuverbinden aufgerufen (z. B. von lifespace.events: Abos erneuern) –
+# sonst bekämen Dauerläufer, die nur beim Start abonnieren, still keine Ereignisse mehr.
+nach_neuverbindung: list[Callable[[Client], None]] = []
 
 
 def default_client() -> Client:
@@ -180,5 +209,12 @@ def default_client() -> Client:
     global _default
     with _default_lock:
         if _default is None or _default._closed:
+            neu = _default is not None
             _default = Client()
+            if neu:
+                for f in list(nach_neuverbindung):
+                    try:
+                        f(_default)
+                    except Exception as exc:  # noqa: BLE001
+                        print(f"[lifespace] Erneuern nach Neuverbindung fehlgeschlagen: {exc!r}", flush=True)
         return _default
