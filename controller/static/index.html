@@ -1412,7 +1412,7 @@ async function loadGeist() {
     : '<span class="muted">Noch kein Selbstbild – entsteht nach Reflexionen bzw. nachts.</span>';
   $("#g-einsichten").innerHTML = g.einsichten.map(e => `<tr><td>${esc(e.text)}</td><td class="muted" style="width:90px">Stimmen ${e.stimmen ?? 1}</td></tr>`).join("")
     || '<tr><td class="muted">Noch keine Einsichten</td></tr>';
-  const ZS = {offen: "", in_arbeit: "warn", erreicht: "ok", gescheitert: "err"};
+  const ZS = {offen: "", in_arbeit: "warn", unterbrochen: "warn", erreicht: "ok", gescheitert: "err"};
   $("#g-ziele").innerHTML = g.ziele.map(z => `<tr><td>${fmtTime(z.erstellt)}</td><td>${esc(z.text)}${z.ergebnis ? `<div class="muted">${esc(String(z.ergebnis).slice(0, 300))}</div>` : ""}</td>
     <td>${esc(z.kategorie || "")}</td><td><span class="badge ${ZS[z.status] || ""}">${esc(z.status)}</span></td><td>${esc(z.quelle || "")}</td></tr>`).join("")
     || '<tr><td colspan="5" class="muted">Noch keine Ziele</td></tr>';

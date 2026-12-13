@@ -64,7 +64,7 @@ def main():
     kg.setze_selbst("antrieb", zustand)
     lifespace.events.publish("antrieb.zustand", zustand)
 
-    offene = kg.ziele("offen", 5) + kg.ziele("in_arbeit", 5)
+    offene = kg.ziele("offen", 5) + kg.ziele("unterbrochen", 5) + kg.ziele("in_arbeit", 5)
     if not offene and bedarf["ruhe"] < 0.5 and max(bedarf["kompetenz"], bedarf["neugier"]) >= 0.7:
         letzter = kg.selbst("letzter_impuls", 0) or 0
         if jetzt - letzter > 1800:          # höchstens alle 30 Minuten

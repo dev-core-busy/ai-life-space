@@ -143,9 +143,9 @@ def test_geist_smoke(make_config, controller_factory):
                                       "data": {"name": "woerter_zaehlen", "argumente": {"text": "eins zwei drei"}}})
         erg = wait_for(lambda: recent("faehigkeit.ergebnis"))
         assert erg[0]["data"]["ergebnis"]["woerter"] == 3
-        # Vorgegebenes Ziel wird bearbeitet (Test-LLM liefert keinen sinnvollen Plan → gescheitert)
+        # Vorgegebenes Ziel wird bearbeitet (Test-LLM liefert keinen sinnvollen Plan → Runde ohne Abschluss)
         key = admin.call("geist.ziel", {"text": "Teste das Zielsystem"})["key"]
-        wait_for(lambda: any(z["key"] == key and z["status"] in ("erreicht", "gescheitert")
+        wait_for(lambda: any(z["key"] == key and z["status"] in ("erreicht", "gescheitert", "unterbrochen")
                              for z in admin.call("geist.zustand")["ziele"]), 90)
         assert script("geist")["running"]
     finally:

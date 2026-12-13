@@ -475,39 +475,92 @@ def rueckmeldung(z: dict, erreicht: bool):
                     "rueckmeldung": True})
 
 
+ZIEL_AKTIONEN = ("suchen", "lesen", "erinnern", "merken", "faehigkeit", "bild_suchen", "bild_ansehen",
+                 "faehigkeit_lernen", "skript_anlegen", "fertig")
+MERKEN_FREI = 2           # so oft darf ein Ziel je Runde etwas merken, ohne dass es einen Schritt kostet
+ZIEL_RUNDEN = 3           # ohne „fertig“ nach so vielen Runden gilt ein Ziel als gescheitert
+ZIEL_OFFEN = ("offen", "unterbrochen")
+
+
+def aktion_erkennen(aktion) -> str | None:
+    """Werkzeugname aus der LLM-Antwort: Tippfehler (``merkem``) und Aufrufschreibweise
+    (``faehigkeit({...})``) werden dem richtigen Werkzeug zugeordnet, sonst ``None``."""
+    import difflib
+    a = re.sub(r"\(.*$", "", str(aktion or ""), flags=re.S).strip().lower()
+    if a in ZIEL_AKTIONEN:
+        return a
+    treffer = difflib.get_close_matches(a, ZIEL_AKTIONEN, n=1, cutoff=0.8)
+    return treffer[0] if treffer else None
+
+
 def ziel_verfolgen(k: dict, st: dict):
+    """Eine Runde an einem Ziel (ReAct). Es zählen nur echte Handlungen als Schritt: ein unbrauchbarer Plan,
+    ein unbekanntes Werkzeug und die ersten ``MERKEN_FREI`` Notizen kosten keinen. Ist das Schrittbudget
+    ohne „fertig“ verbraucht, wird das Ziel ``unterbrochen`` und später mit seinem Protokoll fortgesetzt."""
     key = k["daten"].get("key")
     z = lifespace.memory.get(key, None, geteilt=True) if key else None
-    if not isinstance(z, dict) or z.get("status") != "offen":
+    if not isinstance(z, dict) or z.get("status") not in ZIEL_OFFEN:
         return
     energie = float(((kg.selbst("antrieb", {}) or {}).get("bedarf") or {}).get("energie", 0))
     if energie >= 0.9 and z.get("quelle") not in ("mensch", "admin"):
         return                                   # eigene Ziele warten – main() reiht offene Ziele regelmäßig neu ein
     z["status"] = "in_arbeit"
+    z["runden"] = int(zahl(z.get("runden"), 0)) + 1
     lifespace.memory.set(key, z, geteilt=True)
     gesehen.clear()
     faehigkeiten = kg.selbst("faehigkeiten", []) or []
-    protokoll = []
-    ergebnis, erreicht = "", False
-    for schritt in range(int(st.get("max_schritte", 5))):
-        prompt = (f"{kg.kontextblock(z['text'], 3)}\n\nZIEL: {z['text']}\n\n{WERKZEUGE}\n"
+    alt = z.get("protokoll")                     # fremdbeschreibbar: nur Texte übernehmen
+    frueher = [p for p in alt if isinstance(p, str)][-8:] if isinstance(alt, list) else []
+    protokoll: list[str] = []
+    ergebnis, erreicht, fertig = "", False, False
+    max_schritte = max(1, int(zahl(st.get("max_schritte"), 5)))
+    schritte, gemerkt = 0, 0
+    for _ in range(max_schritte + 2 * MERKEN_FREI + 2):       # harte Grenze auch für freie Durchläufe
+        if schritte >= max_schritte:
+            break
+        prompt = (f"{kg.kontextblock(z['text'], 3)}\n\nZIEL: {z['text']}\n"
+                  + (f"Erfolgskriterium: {str(z['erfolgskriterium'])[:300]}\n" if z.get("erfolgskriterium") else "")
+                  + f"\n{WERKZEUGE}\n"
                   f"Vorhandene Fähigkeiten: {', '.join(f.get('name', '') for f in faehigkeiten) or 'keine'}\n\n"
-                  "Bisherige Schritte:\n" + ("\n".join(protokoll) or "keine") +
-                  f"\n\nSchritt {schritt + 1}. Antworte als JSON: "
+                  + (f"Aus früheren Runden an diesem Ziel (Runde {z['runden']} von {ZIEL_RUNDEN}):\n"
+                     + "\n".join(frueher) + "\n\n" if frueher else "")
+                  + "Bisherige Schritte:\n" + ("\n".join(protokoll) or "keine") +
+                  f"\n\nSchritt {schritte + 1} von {max_schritte}. Antworte als JSON: "
                   '{"gedanke": "…", "aktion": "…", "eingabe": …, "erreicht": true|false, "gewissheit": 0.0-1.0}')
         plan = kg.frage_json(prompt, {})
         if not isinstance(plan, dict) or not plan.get("aktion"):
-            protokoll.append("(kein verwertbarer Plan)")
+            protokoll.append("(kein verwertbarer Plan – kostet keinen Schritt)")
             continue
-        if plan["aktion"] == "fertig":
-            ergebnis, erreicht = str(plan.get("eingabe", ""))[:2000], wahr(plan.get("erreicht", True))
+        aktion = aktion_erkennen(plan["aktion"])
+        if aktion is None:
+            protokoll.append(f"(unbekanntes Werkzeug {str(plan['aktion'])[:60]!r} – erlaubt sind nur: "
+                             f"{', '.join(ZIEL_AKTIONEN)}; kostet keinen Schritt)")
+            continue
+        if aktion == "fertig":
+            ergebnis, erreicht, fertig = str(plan.get("eingabe", ""))[:2000], wahr(plan.get("erreicht", True)), True
             z["gewissheit"] = plan.get("gewissheit")
             break
-        beobachtung = werkzeug(str(plan["aktion"]), plan.get("eingabe"))
-        protokoll.append(f"{schritt + 1}. {str(plan.get('gedanke') or '')[:200]} → {plan['aktion']}"
-                         f"({str(plan.get('eingabe'))[:150]}) = {beobachtung[:400]}")
+        if aktion == "merken":
+            gemerkt += 1
+            if gemerkt > MERKEN_FREI:
+                schritte += 1
+                protokoll.append(f"{schritte}. merken gesperrt: in dieser Runde schon {MERKEN_FREI}× gemerkt – "
+                                 "handle jetzt (suchen, lesen, Fähigkeit …) oder schließe mit „fertig“ ab")
+                continue
+        else:
+            schritte += 1
+        beobachtung = werkzeug(aktion, plan.get("eingabe"))
+        protokoll.append(f"{schritte if aktion != 'merken' else '–'}. {str(plan.get('gedanke') or '')[:200]} → "
+                         f"{aktion}({str(plan.get('eingabe'))[:150]}) = {beobachtung[:400]}")
+    if not fertig and z["runden"] < ZIEL_RUNDEN:
+        z.update({"status": "unterbrochen", "protokoll": (frueher + protokoll)[-12:],
+                  "ergebnis": f"Runde {z['runden']} ohne Abschluss – wird fortgesetzt"})
+        lifespace.memory.set(key, z, geteilt=True)
+        kg.zaehle("ziele", "unterbrochen")
+        return
     z.update({"status": "erreicht" if erreicht else "gescheitert", "ergebnis": ergebnis or "\n".join(protokoll)[-1500:],
               "erledigt": kg.jetzt()})
+    z.pop("protokoll", None)
     lifespace.memory.set(key, z, geteilt=True)
     kg.zaehle(f"ziele:{z.get('kategorie', 'allgemein')}", "erfolg" if erreicht else "misserfolg")
     kg.merke(f"Ziel '{z['text']}' {'erreicht' if erreicht else 'nicht erreicht'}: {z['ergebnis'][:600]}",
@@ -599,7 +652,7 @@ def main():
                                                                 (ev.get("data") or {}).get("staerke", 0)}))
     for z in kg.ziele("in_arbeit", 100):          # es gibt nur einen Geist: alles „in Arbeit“ ist hängengeblieben
         wert = {k: v for k, v in z.items() if k != "key"}
-        wert.update({"status": "gescheitert", "ergebnis": "abgebrochen (Neustart)", "erledigt": kg.jetzt()})
+        wert.update({"status": "unterbrochen", "ergebnis": "durch Neustart unterbrochen – wird fortgesetzt"})
         lifespace.memory.set(z["key"], wert, geteilt=True)
     arbeitsbereich.extend((kg.selbst("arbeitsbereich", []) or [])[-PLAETZE:])
     print("Geist bereit.", flush=True)
@@ -607,7 +660,7 @@ def main():
     while True:
         try:
             if time.time() >= naechste_zielrunde:      # offene (auch zurückgestellte) Ziele erneut einreihen
-                for z in kg.ziele("offen", 3):
+                for z in kg.ziele("offen", 3) + kg.ziele("unterbrochen", 3):
                     eingang.put({"topic": "ziel.neu", "data": {"key": z["key"], "text": z.get("text", "")}})
                 naechste_zielrunde = time.time() + 600
             zyklus()

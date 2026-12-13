@@ -6,19 +6,28 @@ Dienst, der dauerhaft läuft:
   wird sie nur über ``propose_change``: der Controller prüft mit test.py (gesperrt), ob die Zahl
   bestandener Fähigkeiten steigt. Ergebnis: ``faehigkeit.gelernt`` bzw. ``faehigkeit.abgelehnt``.
 Die Liste der Fähigkeiten steht für andere Module unter ``selbst:faehigkeiten``.
+
+Kaputte Fähigkeiten werden abgeschaltet: nach ``FEHLER_MAX`` Fehlern bzw. ``LEER_MAX`` leeren Ergebnissen
+in Folge wandert die Datei nach ``skills/abgeschaltet/`` (nichts wird gelöscht) – live liefen Ziele sonst
+Schritt um Schritt gegen dieselbe defekte Fähigkeit. Ein brauchbares Ergebnis setzt die Zähler zurück.
 """
 
 import ast
 import importlib.util
 import queue
 import re
+import shutil
 import threading
+import time
 from pathlib import Path
 
 import lifespace
 from lifespace import kognition as kg
 
 SKILLS = Path("skills")
+ABGESCHALTET = SKILLS / "abgeschaltet"
+FEHLER_MAX = 3
+LEER_MAX = 5
 auftraege: queue.Queue = queue.Queue()
 
 
@@ -46,6 +55,52 @@ def verzeichnis() -> list[dict]:
     return out
 
 
+def leer(wert) -> bool:
+    """Kein verwertbarer Inhalt: None, leere Sammlung/Text oder ein dict, dessen Werte alle leer bzw. 0 sind
+    (z. B. ``{"score": 0.0, "n": 0}``). ``False`` ist eine echte Antwort, kein leeres Ergebnis."""
+    if isinstance(wert, bool):
+        return False
+    if wert is None or (isinstance(wert, (int, float)) and wert == 0) or (
+            isinstance(wert, (str, list, tuple, dict, set)) and not wert):
+        return True
+    if isinstance(wert, dict):
+        return all(leer(v) for v in wert.values())
+    return False
+
+
+def bilanz(name: str, ergebnis: dict) -> str | None:
+    """Zählt Fehler und leere Ergebnisse in Folge; liefert den Grund, wenn die Fähigkeit abzuschalten ist."""
+    stand = lifespace.memory.get(f"bilanz:{name}", {}) or {}
+    stand = stand if isinstance(stand, dict) else {}
+    if "fehler" in ergebnis:
+        stand = {"fehler": int(stand.get("fehler", 0)) + 1, "leer": 0}
+    elif leer(ergebnis.get("ergebnis")):
+        stand = {"fehler": 0, "leer": int(stand.get("leer", 0)) + 1}
+    else:
+        stand = {"fehler": 0, "leer": 0}
+    lifespace.memory.set(f"bilanz:{name}", stand)
+    if stand["fehler"] >= FEHLER_MAX:
+        return f"{stand['fehler']} Fehler in Folge (zuletzt: {ergebnis.get('fehler')})"
+    if stand["leer"] >= LEER_MAX:
+        return f"{stand['leer']} leere Ergebnisse in Folge"
+    return None
+
+
+def abschalten(name: str, grund: str):
+    ABGESCHALTET.mkdir(parents=True, exist_ok=True)
+    ziel = ABGESCHALTET / f"{name}.py"
+    if ziel.exists():
+        ziel = ABGESCHALTET / f"{name}-{int(time.time())}.py"
+    shutil.move(str(SKILLS / f"{name}.py"), str(ziel))
+    lifespace.memory.set(f"bilanz:{name}", {})
+    verzeichnis()
+    kg.zaehle("faehigkeiten", "abgeschaltet")
+    kg.merke(f"Fähigkeit {name} abgeschaltet: {grund}. Bei Bedarf neu und besser lernen.", typ="lernen",
+             quelle="faehigkeiten", wichtigkeit=6)
+    lifespace.events.publish("faehigkeit.abgeschaltet", {"name": name, "grund": grund})
+    print(f"Fähigkeit {name} abgeschaltet: {grund}", flush=True)
+
+
 def ausfuehren(daten: dict):
     name = str(daten.get("name") or "")
     ergebnis: dict = {}
@@ -63,6 +118,11 @@ def ausfuehren(daten: dict):
     if t.is_alive():
         ergebnis = {"fehler": "Zeitüberschreitung (15 s)"}
     kg.zaehle("faehigkeiten", "ausgefuehrt")
+    # Nur vorhandene Fähigkeiten bewerten – ein falscher Name ist ein Fehler des Aufrufers
+    if re.fullmatch(r"[a-z][a-z0-9_]{1,40}", name) and (SKILLS / f"{name}.py").is_file():
+        if grund := bilanz(name, ergebnis):
+            abschalten(name, grund)
+            ergebnis["abgeschaltet"] = f"Diese Fähigkeit wurde abgeschaltet ({grund}) – nicht erneut aufrufen."
     lifespace.events.publish("faehigkeit.ergebnis", {"name": name, "auftrag": daten.get("auftrag"), **ergebnis})
 
 

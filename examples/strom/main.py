@@ -40,7 +40,7 @@ def anlass_im_leerlauf() -> str:
         if ep:
             return f"Erinnerung taucht auf: {random.choice(ep)['text'][:300]}"
     if wahl < 0.8:
-        z = kg.ziele("offen", 5) + kg.ziele("in_arbeit", 5)
+        z = kg.ziele("offen", 5) + kg.ziele("unterbrochen", 5) + kg.ziele("in_arbeit", 5)
         if z:
             return f"Mein Ziel: {random.choice(z)['text']}"
     return "Was erlebe ich gerade, und was möchte ich als Nächstes verstehen?"
