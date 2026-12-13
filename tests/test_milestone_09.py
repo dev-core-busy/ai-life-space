@@ -8,7 +8,7 @@ import pytest
 
 from conftest import ROOT, needs_bwrap
 from lifespace import bewertung
-from lifespace.client import Client
+from lifespace.client import Client, LifespaceError
 from lifespace.kognition import json_aus, stichwoerter
 
 GEIST = ["antrieb", "reflexion", "neugier", "selbstmodell", "wahrnehmung", "geist", "faehigkeiten", "evolution",
@@ -125,7 +125,10 @@ def test_geist_smoke(make_config, controller_factory):
             assert script(dauer)["running"], dauer
         # Cron-Skripte laufen fehlerfrei durch
         for name in ("antrieb", "reflexion", "neugier", "selbstmodell", "evolution"):
-            admin.call("script.start", {"name": name})
+            try:
+                admin.call("script.start", {"name": name})
+            except LifespaceError as exc:      # der Zeitplan (minütlich) hat es gerade selbst gestartet
+                assert "läuft bereits" in exc.message, exc
             st = wait_for(lambda n=name: (s := script(n))["returncode"] is not None and not s["running"] and s)
             assert st["returncode"] == 0, admin.call("script.logs", {"name": name})["log"]
         assert admin.call("geist.zustand")["antrieb"]["dominant"] in ("kontakt", "kompetenz", "neugier")
