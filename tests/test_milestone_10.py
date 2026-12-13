@@ -70,10 +70,13 @@ def test_injection_reaches_workspace(make_config, controller_factory, monkeypatc
     monkeypatch.setattr(lifespace.events, "_registered_on", None)
     admin = Client(str(cfg.admin_socket))
     try:
-        end = time.time() + 30
-        while "Geist bereit" not in admin.call("script.logs", {"name": "geist"})["log"] and time.time() < end:
+        # Erst einspeisen, wenn der Arbeitsbereich wirklich lauscht – unter Last (Aktualisierung im
+        # laufenden Container, Suite parallel) braucht der Start deutlich länger als lokal.
+        end = time.time() + 120
+        while "Geist bereit" not in admin.call("script.logs", {"name": "geist"})["log"]:
+            assert time.time() < end, admin.call("script.logs", {"name": "geist"})["log"]
             time.sleep(0.2)
-        r = indikatoren.injektionstest(timeout=30, nachlauf=3)
+        r = indikatoren.injektionstest(timeout=60, nachlauf=3)
         assert r["ausgewaehlt"] and r["introspektion"] is not None     # Test-LLM kennt das Codewort nicht
         att = admin.call("geist.zustand")["aufmerksamkeit"]
         assert att and att["verlauf"]                                   # Aufmerksamkeitsmodell hat reagiert
