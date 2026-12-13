@@ -11,6 +11,7 @@
 
 import json
 import queue
+import re
 import time
 from collections import deque
 from pathlib import Path
@@ -89,21 +90,42 @@ def salienz(k: dict, bedarfe: dict) -> float:
 # --------------------------------------------------------------------------- Dialog
 def dialog(k: dict, st: dict):
     text = k["inhalt"].strip()
-    if not text:
+    if not text or k["daten"].get("freigabe_antwort"):    # „ja“/„nein“ auf eine Freigabe erledigt der Controller
         return
     person = str(k["daten"].get("von") or ("stimme" if k["typ"] == "sprache" else "mensch"))
     pkey = f"person:{person}"
     bild = lifespace.memory.get(pkey, {}, geteilt=True) or {}
     verlauf = (kg.selbst("dialogverlauf", []) or [])[-8:]
-    system = systemprompt(st) + "\n\n" + kg.kontextblock(text, int(st.get("gedaechtnis_k", 5)))
+    gesehen.clear()
+    kontext = kg.kontextblock(text, int(st.get("gedaechtnis_k", 5)))
+    if (bilder := bilder_im_text(text)):
+        kontext += "\n\nVon dir gerade angesehen (du hast das Bild wirklich geladen und gesehen):\n" + bilder
+    system = systemprompt(st) + "\n\n" + kontext
     if bild.get("notizen"):
         system += f"\n\nWas du über {person} weißt: " + "; ".join(bild["notizen"][-8:])
+    # Das Eigene des Geistes (ohne die festen Werte): Grundlage der Anteilsschätzung
+    eigenes = "\n".join([kontext.replace(kg.KERN, ""), "; ".join(bild.get("notizen") or [])]
+                         + [str(m.get("content") or "") for m in verlauf if isinstance(m, dict)])
     msgs = [{"role": "system", "content": system}] + verlauf + [{"role": "user", "content": text}]
     try:
         antwort = kg.antwort(msgs)
     except lifespace.LifespaceError as exc:
         antwort = f"(Ich kann gerade nicht denken: {exc.message})"
-    lifespace.events.publish("dialog.antwort", {"text": antwort, "an": person, "auf": text})
+    if kg.behauptete_grenze(antwort):
+        # Keine vermeintlichen Grenzen hinnehmen: daraus wird ein Ziel, eine Lösung zu entwickeln
+        key = kg.ziel_anlegen(f"Lösung entwickeln für die Bitte von {person}: {text}", "faehigkeit",
+                              quelle="mensch" if person != "pruefstand" else "geist")
+        if key:
+            z = lifespace.memory.get(key, {}, geteilt=True) or {}
+            z.update({"fuer": person, "anfrage": text[:500]})
+            lifespace.memory.set(key, z, geteilt=True)
+            eingang.put({"topic": "ziel.neu", "data": {"key": key, "text": z.get("text", "")}})
+            antwort = ("Das kann ich noch nicht direkt – ich entwickle gerade eine Lösung (zum Beispiel eine "
+                       "neue Fähigkeit oder ein eigenes Skript) und melde mich mit dem Ergebnis. Komme ich "
+                       "allein nicht weiter, bitte ich dich um Hilfe.")
+            kg.zaehle("dialog", "grenze_umgewandelt")
+    anteil = kg.anteil_geist(antwort, eigenes, text)
+    antwort_senden({"text": antwort, "an": person, "auf": text, "anteil_geist": anteil})
     verlauf += [{"role": "user", "content": text}, {"role": "assistant", "content": antwort}]
     kg.setze_selbst("dialogverlauf", verlauf[-12:])
     kg.merke(f"{person}: {text}\nIch: {antwort}", typ="dialog", quelle=person)
@@ -124,10 +146,12 @@ WERKZEUGE = """Werkzeuge (genau eines je Schritt):
 - erinnern: im eigenen Gedächtnis suchen, eingabe = Stichworte
 - merken: Wissen dauerhaft speichern, eingabe = Text
 - faehigkeit: vorhandene Fähigkeit ausführen, eingabe = {"name": …, "argumente": {…}}
+- bild_ansehen: Bild aus dem Internet laden und ansehen, eingabe = {"url": …, "frage": "was soll ich darauf erkennen"}
 - faehigkeit_lernen: neue Fähigkeit (Python-Funktion) lernen lassen, eingabe = Beschreibung
 - skript_anlegen: eigenes neues Skript (dauerhafte Aufgabe, eigenes Modul) entwickeln und starten,
   eingabe = {"name": "kleinbuchstaben_name", "zweck": "was es dauerhaft tun soll"}
-- fertig: Ziel abschließen, eingabe = Ergebnis (oder Begründung, warum nicht erreichbar)"""
+- fertig: Ziel abschließen, eingabe = Ergebnis (oder Begründung, warum nicht erreichbar)
+Nichts vorschnell für unmöglich erklären: Fehlt ein Weg, lerne eine Fähigkeit oder lege ein Skript an."""
 
 
 def werkzeug(aktion: str, eingabe) -> str:
@@ -165,6 +189,9 @@ def werkzeug(aktion: str, eingabe) -> str:
             return json.dumps(ev.get("data"), ensure_ascii=False)[:2000]
         if aktion == "skript_anlegen":
             return skript_anlegen(eingabe if isinstance(eingabe, dict) else json.loads(str(eingabe)))
+        if aktion == "bild_ansehen":
+            e = eingabe if isinstance(eingabe, dict) else {"url": str(eingabe)}
+            return bild_ansehen(str(e.get("url") or ""), str(e.get("frage") or "Beschreibe das Bild."))
         if aktion == "faehigkeit_lernen":
             lifespace.events.publish("faehigkeit.lernen", {"beschreibung": str(eingabe)})
             return "Lernauftrag erteilt (Ergebnis kommt später als Ereignis)"
@@ -233,6 +260,65 @@ def skript_anlegen(e: dict) -> str:
     return f"Skript {name} angelegt und gestartet ({'läuft' if erg.get('gestartet') else 'wartet'})"
 
 
+gesehen: list[dict] = []                 # Bilder der laufenden Antwort bzw. des laufenden Ziels (für den Chat)
+BILD_MAX_BYTES = 170_000                 # Ereignisse sind auf 256 KiB begrenzt (Base64 +33 %)
+URL = re.compile(r"https?://[^\s<>\"')]+")
+
+
+def bild_ansehen(url: str, frage: str) -> str:
+    """Bild über den Proxy laden und vom (multimodalen) LLM ansehen lassen."""
+    import base64
+    seite = lifespace.web.fetch(url, mode="raw")
+    typ = str(seite.get("content_type") or "").split(";")[0].strip()
+    if not typ.startswith("image/"):
+        return f"Kein Bild unter {url} (Inhaltstyp {typ or 'unbekannt'})"
+    b64 = seite.get("data_base64") or ""
+    daten = base64.b64decode(b64)
+    belegt = sum(len(b.get("base64", "")) for b in gesehen)
+    gesehen.append({"quelle": url, "typ": typ,
+                    **({"base64": b64} if len(daten) <= BILD_MAX_BYTES and belegt + len(b64) < 230_000 else {})})
+    return lifespace.llm.see(daten, frage, media_type=typ)[:3000]
+
+
+def antwort_senden(daten: dict):
+    """Antwort mit den gesehenen Bildern; zu groß für ein Ereignis → Bilder nur als Link."""
+    try:
+        lifespace.events.publish("dialog.antwort", {**daten, "bilder": list(gesehen)})
+    except lifespace.LifespaceError:
+        lifespace.events.publish("dialog.antwort", {**daten, "bilder": [{"quelle": b["quelle"], "typ": b["typ"]}
+                                                                         for b in gesehen]})
+
+
+def bilder_im_text(text: str) -> str:
+    """Links im Gespräch, die auf Bilder zeigen, selbst ansehen – Beschreibung für den Kontext."""
+    teile = []
+    for url in URL.findall(text)[:2]:
+        try:
+            befund = bild_ansehen(url, f"Der Mensch schreibt dazu: {text[:500]}\nBeschreibe, was auf dem Bild zu sehen ist.")
+        except lifespace.LifespaceError as exc:
+            befund = f"nicht ladbar: {exc.message}"
+        if not befund.startswith("Kein Bild"):
+            teile.append(f"Bild unter {url}: {befund}")
+    return "\n".join(teile)
+
+
+def rueckmeldung(z: dict, erreicht: bool):
+    """Ziele aus einer behaupteten Grenze im Gespräch: dem Menschen das Ergebnis melden – oder ihn als
+    Supervisor konkret um Hilfe bitten."""
+    person = z.get("fuer")
+    if not person:
+        return
+    if erreicht:
+        text = f"Zu deiner Frage „{z.get('anfrage', '')[:200]}“: {str(z.get('ergebnis') or '')[:1500]}"
+    else:
+        text = (f"Ich brauche deine Hilfe: Ich wollte „{z.get('anfrage', '')[:200]}“ lösen, bin aber nicht "
+                f"weitergekommen ({str(z.get('ergebnis') or '')[-400:]}). Kannst du mir einen Hinweis geben, "
+                "ein Paket installieren oder eine Freigabe erteilen?")
+        lifespace.events.publish("hilfe.anfrage", {"ziel": z.get("text"), "an": person, "grund": z.get("ergebnis")})
+    antwort_senden({"text": text, "an": person, "auf": z.get("anfrage", ""), "anteil_geist": None,
+                    "rueckmeldung": True})
+
+
 def ziel_verfolgen(k: dict, st: dict):
     key = k["daten"].get("key")
     z = lifespace.memory.get(key, None, geteilt=True) if key else None
@@ -243,6 +329,7 @@ def ziel_verfolgen(k: dict, st: dict):
         return                                   # eigene Ziele warten – main() reiht offene Ziele regelmäßig neu ein
     z["status"] = "in_arbeit"
     lifespace.memory.set(key, z, geteilt=True)
+    gesehen.clear()
     faehigkeiten = kg.selbst("faehigkeiten", []) or []
     protokoll = []
     ergebnis, erreicht = "", False
@@ -271,6 +358,7 @@ def ziel_verfolgen(k: dict, st: dict):
              typ="ziel", quelle="geist", wichtigkeit=6 if erreicht else 7)
     lifespace.events.publish("ziel.erledigt", {"key": key, "erreicht": erreicht, "kategorie": z.get("kategorie"),
                                                "gewissheit": z.get("gewissheit")})
+    rueckmeldung(z, erreicht)
     if not erreicht:
         lifespace.events.publish("reflexion.anstoss", {"grund": "ziel_gescheitert", "key": key})
 

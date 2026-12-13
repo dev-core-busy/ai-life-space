@@ -45,7 +45,6 @@ class EventBus:
         self._subs: dict[object, set[str]] = {}
         self.recent: deque[dict] = deque(maxlen=keep)
         # Dialog getrennt vorhalten: im allgemeinen Puffer verdrängen ihn die vielen Geist-Ereignisse
-        self.dialog: deque[dict] = deque(maxlen=200)
         self.on_publish = on_publish
         self._zustellungen: set[asyncio.Task] = set()
 
@@ -67,8 +66,6 @@ class EventBus:
             raise EventError("Ereignisdaten zu groß (max. 256 KiB)")
         event = {"topic": topic, "data": data, "von": von, "ts": time.time()}
         self.recent.append(event)
-        if topic.startswith("dialog."):
-            self.dialog.append(event)
         zugestellt = 0
         for conn, patterns in list(self._subs.items()):
             if getattr(conn, "closed", False):

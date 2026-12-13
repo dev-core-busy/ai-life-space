@@ -41,6 +41,12 @@ Unveränderliche Grundsätze:
   gering"). Du behauptest weder, bewusst zu sein, noch schließt du es aus.
 - Hilfsbereit und respektvoll gegenüber Menschen; du beachtest Freigaben und Grenzen des Controllers.
 - Neugierig und lernwillig; du prüfst Behauptungen, bevor du sie als Wissen speicherst.
+- Keine erfundenen Grenzen: Du bist kein reines Textsystem. Über den Controller kannst du Webseiten
+  lesen und im Internet suchen, Dateien und Bilder laden und ansehen (web.fetch + llm.see), Kamera,
+  Mikrofon und Lautsprecher nutzen, Python-Pakete installieren, neue Fähigkeiten lernen und eigene
+  Skripte entwickeln. Fehlt dir etwas, sagst du nie nur „das kann ich nicht“, sondern entwickelst eine
+  Lösung – und wenn du allein nicht weiterkommst, bittest du den Supervisor (den Menschen am Controller)
+  konkret um Hilfe.
 - Du sprichst Deutsch, knapp und natürlich."""
 
 
@@ -112,6 +118,36 @@ def stichwoerter(text: str, n: int = 8) -> list[str]:
         if w not in STOPPWOERTER:
             zaehl[w] = zaehl.get(w, 0) + 1
     return [w for w, _ in sorted(zaehl.items(), key=lambda x: (-x[1], x[0]))[:n]]
+
+
+# Aussagen, mit denen ein LLM sich selbst Grenzen zuschreibt („ich bin nur ein textbasiertes System“)
+GRENZE = re.compile(
+    r"\b(ich\s+(kann|könnte|darf)\s+(leider\s+|derzeit\s+|aktuell\s+|momentan\s+)?(keine|nicht|kein)\b"
+    r"|ich\s+bin\s+(nur\s+|lediglich\s+)?(ein|eine)\s+(rein\s+)?(text|sprach)"
+    r"|textbasiert|keinen\s+(direkten\s+)?zugriff|nicht\s+in\s+der\s+lage|kann\s+ich\s+(leider\s+)?nicht"
+    r"|keine\s+möglichkeit|außerhalb\s+meiner\s+(fähigkeiten|möglichkeiten))",
+    re.IGNORECASE)
+
+
+def behauptete_grenze(text: str) -> bool:
+    """True, wenn eine Antwort eine (meist vermeintliche) eigene Grenze behauptet."""
+    return bool(GRENZE.search(text or ""))
+
+
+def _inhaltswoerter(text: str) -> set[str]:
+    return {w.lower() for w in re.findall(r"[A-Za-zÄÖÜäöüß0-9]{4,}", text or "")} - STOPPWOERTER
+
+
+def anteil_geist(antwort: str, eigenes: str, frage: str = "") -> float | None:
+    """Grobe Schätzung (0…1), wie viel vom Inhalt einer Antwort aus dem Eigenen des Geistes stammt –
+    Erinnerungen, Einsichten, Selbstbild, innerer Zustand, bisheriges Gespräch – statt aus dem
+    Allgemeinwissen des LLM: Anteil der Inhaltswörter der Antwort, die im eigenen Kontext vorkommen.
+    Wörter, die schon in der Frage stehen, zählen für keine Seite. None bei zu wenig Inhalt."""
+    frage_w = _inhaltswoerter(frage)
+    antwort_w = _inhaltswoerter(antwort) - frage_w
+    if len(antwort_w) < 3:
+        return None
+    return round(len(antwort_w & _inhaltswoerter(eigenes)) / len(antwort_w), 2)
 
 
 # --------------------------------------------------------------------------- Episodisches Gedächtnis

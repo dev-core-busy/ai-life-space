@@ -134,7 +134,9 @@ tests = true              # Tests des neuen Stands vor dem Umschalten
 aktiv = false
 selbstaenderung = true    # Übernahme einer bestandenen Selbständerung
 neue_domain = true        # erster Aufruf einer Domain ohne bisheriges Urteil
-timeout_s = 600           # ohne Entscheidung danach abgelehnt
+timeout_s = 600           # ohne Entscheidung danach abgelehnt – nur wenn niemand anwesend ist
+anwesend_s = 600          # Mensch gilt so lange nach Chat/Sprache als anwesend: aktiv im Chat nachfragen
+selbstaenderung_ohne_ablauf = true   # wichtige Frage: wartet auf Entscheidung statt abzulehnen
 
 [netzlaufwerk]
 # life-space/ optional auf ein Netzlaufwerk legen. Eingehängt wird vom Controller über das

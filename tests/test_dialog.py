@@ -1,0 +1,108 @@
+"""Gespräch: Freigaben per Chat/Sprache, Anwesenheit, Bilder im Verlauf, behauptete Grenzen, Anteilsschätzung."""
+
+import asyncio
+import base64
+
+import pytest
+
+from controller.approvals import ApprovalDenied, ApprovalManager, FreigabeConfig
+from controller.store import Store
+from lifespace import kognition as kg
+
+
+def manager(**cfg):
+    gesendet = []
+
+    async def publish(topic, data):
+        gesendet.append((topic, data))
+    return ApprovalManager(FreigabeConfig(aktiv=True, **cfg), publish=publish), gesendet
+
+
+def test_anwesend_wird_aktiv_gefragt_und_per_chat_entschieden():
+    async def lauf():
+        m, gesendet = manager(timeout_s=1)
+        m.kontakt()
+        t = asyncio.create_task(m.request("neue_domain", "s", "Erster Aufruf von example.org", {}))
+        await asyncio.sleep(0.05)
+        frage = [d for top, d in gesendet if top == "dialog.antwort"]
+        assert frage and "ja" in frage[0]["text"] and frage[0]["freigabe"] == 1
+        await asyncio.sleep(1.3)                      # Frist abgelaufen – aber jemand ist da: wartet weiter
+        assert not t.done()
+        assert await m.antwort_aus_text("Ja, mach das", "Chat")
+        return await t
+    assert asyncio.run(lauf()) == "per Chat"
+
+
+def test_nein_und_nummer_und_kein_zufallstreffer():
+    async def lauf():
+        m, _ = manager(timeout_s=30)
+        m.kontakt()
+        t1 = asyncio.create_task(m.request("neue_domain", "s", "a.example", {}))
+        t2 = asyncio.create_task(m.request("neue_domain", "s", "b.example", {}))
+        await asyncio.sleep(0.05)
+        assert await m.antwort_aus_text("Ja, ich finde das eine gute Idee, aber erzähl mir erst mehr dazu bitte", "Chat") is None
+        assert await m.antwort_aus_text("wie geht es dir?", "Chat") is None
+        assert (await m.antwort_aus_text("nein 1", "Chat"))["status"] == "abgelehnt"
+        assert (await m.antwort_aus_text("ok", "Sprache"))["id"] == 2        # ohne Nummer: die zuletzt gestellte
+        with pytest.raises(ApprovalDenied):
+            await t1
+        return await t2
+    assert asyncio.run(lauf()) == "per Sprache"
+
+
+def test_ohne_anwesenheit_ablauf_aber_wichtiges_wartet():
+    async def lauf():
+        m, gesendet = manager(timeout_s=1)
+        with pytest.raises(ApprovalDenied):
+            await m.request("neue_domain", "s", "x.example", {})
+        assert not [d for top, d in gesendet if top == "dialog.antwort"]       # niemand da: nicht im Chat fragen
+        t = asyncio.create_task(m.request("selbstaenderung", "s", "Änderung an s", {}))
+        await asyncio.sleep(1.3)
+        assert not t.done()                                                     # wichtig: kein automatisches Nein
+        m.kontakt()                                                             # Mensch kommt dazu …
+        for _ in range(40):
+            if m.items[2].gefragt:
+                break
+            await asyncio.sleep(0.1)
+        await m.decide(2, True)
+        return await t
+    asyncio.run(lauf())
+
+
+def test_bilder_im_verlauf_als_datei(tmp_path):
+    st = Store(tmp_path / "db.sqlite")
+    png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"0" * 100).decode()
+    st.dialog_add({"topic": "dialog.antwort", "ts": 1.0, "data": {
+        "text": "Hier ist es", "bilder": [{"base64": png, "typ": "image/png", "quelle": "https://example.org/a.png"},
+                                          {"base64": "kaputt!!", "typ": "image/png"}, "unsinn"]}},
+                  tmp_path / "bilder")
+    (eintrag,) = st.dialog()
+    bilder = eintrag["data"]["bilder"]
+    assert bilder[0]["datei"].endswith(".png") and "base64" not in bilder[0]
+    assert (tmp_path / "bilder" / bilder[0]["datei"]).read_bytes().startswith(b"\x89PNG")
+    assert "datei" not in bilder[1] and len(bilder) == 2
+
+
+def test_dialog_verlauf_begrenzt(tmp_path, monkeypatch):
+    st = Store(tmp_path / "db.sqlite")
+    monkeypatch.setattr(Store, "DIALOG_MAX", 10)
+    for i in range(25):
+        st.dialog_add({"topic": "dialog.eingabe", "ts": i, "data": {"text": str(i)}})
+    texte = [e["data"]["text"] for e in st.dialog(100)]
+    assert texte == [str(i) for i in range(15, 25)]
+
+
+def test_behauptete_grenzen():
+    for t in ("Ich kann leider keine Bilder aus dem Internet laden.", "Ich bin ein textbasiertes System.",
+              "Darauf habe ich keinen Zugriff.", "Das liegt außerhalb meiner Fähigkeiten."):
+        assert kg.behauptete_grenze(t), t
+    for t in ("Ich kann dir gern helfen.", "Das Bild zeigt einen Hund.", "Gern, hier ist die Antwort."):
+        assert not kg.behauptete_grenze(t), t
+
+
+def test_anteil_geist():
+    eigenes = "Erinnerung: Gespräch über Bubblewrap und Sandboxen. Notiz: mag Python"
+    hoch = kg.anteil_geist("Wir hatten über Bubblewrap und Sandboxen gesprochen, du magst Python.", eigenes, "Weißt du noch?")
+    niedrig = kg.anteil_geist("Paris ist die Hauptstadt von Frankreich und liegt an der Seine.", eigenes, "Hauptstadt?")
+    assert hoch > 0.3 and niedrig == 0.0
+    assert kg.anteil_geist("Ja.", eigenes) is None

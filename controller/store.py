@@ -25,6 +25,13 @@ CREATE TABLE IF NOT EXISTS zeitreihe (
     wert REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS zeitreihe_name_ts ON zeitreihe (name, ts);
+CREATE TABLE IF NOT EXISTS dialog (
+    id INTEGER PRIMARY KEY,
+    ts REAL NOT NULL,
+    topic TEXT NOT NULL,
+    von TEXT,
+    daten TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS herkunft (
     script TEXT PRIMARY KEY,
     art TEXT NOT NULL,
@@ -135,6 +142,54 @@ class Store:
             self._db.executemany("INSERT INTO zeitreihe (ts, name, wert) VALUES (?,?,?)",
                                  [(ts, k, float(v)) for k, v in werte.items() if v is not None])
             self._db.execute("DELETE FROM zeitreihe WHERE ts < ?", (ts - 30 * 86400,))
+
+    # -- Gesprächsverlauf (vom Controller aus dialog.*-Ereignissen, übersteht Neustarts) ---------
+    DIALOG_MAX = 1000                     # Nachrichten = 500 Wechsel Mensch/Geist
+
+    BILD_TYPEN = {"image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp"}
+    BILDER_MAX = 400
+
+    def _bilder_ablegen(self, daten, ordner: Path | None):
+        """Bilder (``bilder: [{base64, typ, quelle}]``) als Dateien ablegen; im Verlauf bleibt nur der Name."""
+        if not isinstance(daten, dict) or not isinstance(daten.get("bilder"), list) or ordner is None:
+            return daten
+        import base64
+        import hashlib
+        out = []
+        for b in daten["bilder"][:4]:
+            if not isinstance(b, dict):
+                continue
+            eintrag = {"quelle": str(b.get("quelle") or "")[:1000], "typ": str(b.get("typ") or "")}
+            endung = self.BILD_TYPEN.get(eintrag["typ"])
+            if endung and isinstance(b.get("base64"), str):
+                try:
+                    roh = base64.b64decode(b["base64"], validate=True)
+                except ValueError:
+                    roh = b""
+                if roh:
+                    ordner.mkdir(parents=True, exist_ok=True)
+                    name = f"{hashlib.sha256(roh).hexdigest()[:20]}.{endung}"
+                    (ordner / name).write_bytes(roh)
+                    eintrag["datei"] = name
+            out.append(eintrag)
+        if ordner.is_dir():                      # älteste Bilder aufräumen
+            dateien = sorted(ordner.iterdir(), key=lambda f: f.stat().st_mtime)
+            for f in dateien[:-self.BILDER_MAX] if len(dateien) > self.BILDER_MAX else []:
+                f.unlink(missing_ok=True)
+        return {**daten, "bilder": out}
+
+    def dialog_add(self, event: dict, bilder: Path | None = None):
+        daten = self._bilder_ablegen(event.get("data"), bilder)
+        with self._lock:
+            self._db.execute("INSERT INTO dialog (ts, topic, von, daten) VALUES (?,?,?,?)",
+                             (event.get("ts") or time.time(), event["topic"], event.get("von"),
+                              json.dumps(daten, ensure_ascii=False, default=str)))
+            self._db.execute("DELETE FROM dialog WHERE id <= (SELECT MAX(id) FROM dialog) - ?", (self.DIALOG_MAX,))
+
+    def dialog(self, limit: int = DIALOG_MAX) -> list[dict]:
+        rows = self._q("SELECT ts, topic, von, daten FROM dialog ORDER BY id DESC LIMIT ?",
+                       (max(1, min(int(limit), self.DIALOG_MAX)),))
+        return [{"ts": ts, "topic": t, "von": v, "data": json.loads(d)} for ts, t, v, d in reversed(rows)]
 
     def reihen(self, seit: float) -> dict[str, list]:
         out: dict[str, list] = {}

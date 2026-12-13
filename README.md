@@ -54,8 +54,11 @@ Spezifikation: [`projekt-anweisung.md`](projekt-anweisung.md) · Version: [`VERS
   feste Root-Hilfsskripte (`scripts/sandbox-run.sh`, `scripts/sandbox-signal.sh`).
 - **Freigaben (Human-in-the-Loop):** global schaltbar unter Konfiguration. Übernahme einer
   Selbständerung (mit Diff und Messwerten) und erster Aufruf einer neuen Domain (mit KI-Vorschlag)
-  warten auf „Erlauben“/„Ablehnen“ in der Oberfläche; ohne Entscheidung gilt nach der Wartezeit
-  „abgelehnt“. Skripte lassen sich pausieren und fortsetzen.
+  warten auf „Erlauben“/„Ablehnen“ in der Oberfläche. Ist jemand anwesend (Chat oder Sprache in den
+  letzten 10 min), fragt das System aktiv im Chat – „ja“/„nein“ im Chat oder per Sprache entscheidet,
+  und solange jemand da ist, läuft keine Frist ab. Ohne Anwesenheit gilt nach der Wartezeit
+  „abgelehnt“; Selbständerungen warten als wichtige Frage immer auf eine Entscheidung.
+  Skripte lassen sich pausieren und fortsetzen.
 - **Hardware** (Seite „Hardware“): Kamera (`lifespace.kamera.foto/bilder`, Bewegung als Ereignis),
   Mikrofon (`lifespace.mikrofon.aufnehmen/transkribieren`, dauerhaftes Zuhören mit Ereignissen
   `mikrofon.sprache`/`.transkript`/`.weckwort`), Lautsprecher (`lifespace.lautsprecher.abspielen`,

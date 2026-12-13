@@ -32,7 +32,7 @@ HW_SECTIONS = {
     "stt": ("anbieter", "url", "sprache", "modell", "timeout", "cert_file"),
 }
 UPDATE_FIELDS = ("aktiv", "zweig", "intervall_min", "tests")
-FREIGABE_FIELDS = ("aktiv", "selbstaenderung", "neue_domain", "timeout_s")
+FREIGABE_FIELDS = ("aktiv", "selbstaenderung", "neue_domain", "timeout_s", "anwesend_s", "selbstaenderung_ohne_ablauf")
 INTERNET_FIELDS = ("aktiv", "ki_bewertung", "bei_bewertungsfehler", "bewertung_gueltig_tage", "blocklisten",
                    "aktualisierung_stunden", "max_bytes", "timeout", "suche_anbieter", "suche_url", "suche_sprache")
 

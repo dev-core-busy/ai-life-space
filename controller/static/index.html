@@ -64,9 +64,28 @@
   .viz-chart text { font-size: 11px; fill: var(--muted); }
   #viz-tip { position: fixed; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
              padding: 6px 9px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.15); display: none; z-index: 10; }
-  .viz-balken { display: grid; grid-template-columns: 110px 1fr 50px; gap: 6px 10px; align-items: center; font-size: 13px; }
+  .viz-balken { display: grid; grid-template-columns: 140px 1fr 50px; gap: 6px 10px; align-items: center; font-size: 13px; }
   .viz-balken .spur { background: var(--bg); border-radius: 4px; height: 10px; }
   .viz-balken .spur div { background: var(--series-1); height: 10px; border-radius: 4px; }
+  .viz-kopf { display: flex; align-items: baseline; gap: 8px; }
+  .viz-kopf h3 { flex: 1; }
+  .viz-wert { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .viz-urteil { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; font-size: 12px; margin: 2px 0 4px; }
+  .viz-urteil b { font-weight: 600; }
+  .viz-richtung { margin-left: auto; color: var(--muted); white-space: nowrap; }
+  .info { color: var(--muted); cursor: help; font-weight: 400; font-size: 12px; }
+  .viz-zustand { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; margin-bottom: 14px; }
+  .viz-zustand > div { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; cursor: help; }
+  .viz-zustand .label { font-size: 12px; color: var(--muted); }
+  .viz-zustand .wert { font-size: 18px; font-weight: 700; margin: 2px 0; }
+  .viz-zustand .muted { font-size: 12px; }
+  .skala { position: relative; height: 8px; border-radius: 4px; background: var(--bg); margin: 6px 0 2px; }
+  .skala i { position: absolute; top: -3px; width: 4px; height: 14px; margin-left: -2px; border-radius: 2px; background: var(--text); }
+  .skala.mitte::after { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: var(--line); }
+  .skala-enden { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+  .anteil { display: inline-flex; width: 90px; height: 3px; border-radius: 2px; overflow: hidden; vertical-align: middle;
+            margin-left: 8px; background: color-mix(in srgb, var(--series-2) 45%, transparent); cursor: help; }
+  .anteil span { background: var(--series-1); }
   /* Klapp-Container: jedes Panel mit Überschrift */
   .panel-head h2 { cursor: pointer; user-select: none; }
   .panel-head h2:hover { color: var(--accent); }
@@ -142,7 +161,8 @@
     <div class="panel" id="p-bewusstsein">
       <h2>Funktionale Bewusstseins-Indikatoren</h2>
       <div class="viz-hero">
-        <div><div class="viz-zahl" id="d-kausal">–</div><div class="muted">von <span id="d-gesamt">14</span> Indikatoren kausal belegt</div>
+        <div><div class="viz-zahl" id="d-kausal">–</div><div class="muted">von <span id="d-gesamt">14</span> Indikatoren kausal belegt
+          <div class="info" style="margin-top:2px" title="Mehr ist besser: Jeder kausal belegte Indikator ist eine Architektur-Eigenschaft, deren Abschalten das Verhalten messbar verändert. Das ist ein Hinweis auf die Funktionsweise – kein Nachweis von Erleben.">ⓘ ↑ mehr ist besser</div></div>
           <div class="viz-stufen" id="d-stufen"></div><div class="viz-legende" id="d-legende"></div></div>
         <div class="viz-chart" id="d-verlauf"></div>
       </div>
@@ -156,7 +176,8 @@
           <option value="24" selected>24 Stunden</option><option value="168">7 Tage</option><option value="720">30 Tage</option></select></div>
       <div class="viz-grid" id="d-charts"></div>
     </div>
-    <div class="panel" id="p-bedarf"><h2>Bedürfnisse und Stimmung (Homöostase)</h2><div id="d-bedarf"></div></div>
+    <div class="panel" id="p-bedarf"><h2>Innerer Zustand <span class="info" title="Gemessene Zustände der Geist-Skripte, keine Selbstauskunft. Mit der Maus über eine Kachel fahren für die Erklärung.">ⓘ</span></h2>
+      <div class="viz-zustand" id="d-zustand"></div><div id="d-bedarf"></div></div>
     <div class="panel" id="p-selbst"><h2>Selbst entwickelt</h2><div id="d-selbst"></div></div>
   </section>
 
@@ -183,7 +204,7 @@
   <section id="geist">
     <div class="panel" id="p-dialog">
       <h2>Dialog</h2>
-      <div id="chat" style="max-height:420px;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:4px"></div>
+      <div id="chat" style="height:60vh;min-height:260px;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:4px"></div>
       <div class="row" style="margin-top:10px"><input id="chat-in" placeholder="Nachricht an den Geist …" style="flex:1">
         <button class="btn primary" id="chat-send">Senden</button></div>
       <div class="muted" style="margin-top:6px">Antwortet nur, wenn das Skript <span class="mono">geist</span> läuft.</div>
@@ -199,11 +220,6 @@
     </div>
     <div class="panel" id="p-arbeitsbereich"><h2>Arbeitsbereich (Global Workspace)</h2><table><tbody id="g-ws"></tbody></table></div>
     <div class="panel" id="p-strom"><h2>Gedankenstrom</h2><table><tbody id="g-strom"></tbody></table></div>
-    <div class="panel" id="p-innen">
-      <h2>Innerer Zustand</h2>
-      <div id="g-antrieb"></div>
-      <div id="g-zahlen" class="muted" style="margin-top:8px"></div>
-    </div>
     <div class="panel" id="p-selbstbild"><h2>Selbstbild</h2><div id="g-bio"></div></div>
     <div class="panel" id="p-einsichten"><h2>Einsichten</h2><table><tbody id="g-einsichten"></tbody></table></div>
     <div class="panel" id="p-ziele">
@@ -381,7 +397,12 @@
           <label>Freigaben aktiv</label><input name="aktiv" type="checkbox">
           <label>Selbständerungen freigeben</label><input name="selbstaenderung" type="checkbox">
           <label>Erste Aufrufe neuer Domains freigeben</label><input name="neue_domain" type="checkbox">
-          <label>Wartezeit bis Ablehnung (s)</label><input name="timeout_s" type="number" min="10">
+          <label>Wartezeit bis Ablehnung (s)</label><input name="timeout_s" type="number" min="10"
+            title="Gilt nur, wenn niemand anwesend ist. Solange ein Mensch in Reichweite ist, läuft keine Frist ab.">
+          <label>Mensch gilt als anwesend (s nach Chat/Sprache)</label><input name="anwesend_s" type="number" min="30"
+            title="Dann fragt das System aktiv im Chat nach; „ja“/„nein“ im Chat oder per Sprache entscheidet.">
+          <label>Selbständerungen nie automatisch ablehnen</label><input name="selbstaenderung_ohne_ablauf" type="checkbox"
+            title="Wichtige Frage: wartet auf eine Entscheidung statt nach der Wartezeit abzulehnen.">
         </form>
         <div class="row" style="margin-top:12px"><button class="btn primary" id="fg-save">Speichern</button></div>
       </div>
@@ -765,12 +786,16 @@ function linien(el, serien, opt = {}) {
   svg += `<text x="${L}" y="${H - 6}">${zeitFmt(t0)}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${zeitFmt(t1)}</text>`;
   if (opt.ref != null) svg += `<line x1="${L}" x2="${W - R}" y1="${y(opt.ref)}" y2="${y(opt.ref)}" stroke="var(--muted)" stroke-width="1" stroke-dasharray="4 4"/>`
        + `<text x="${W - R - 4}" y="${y(opt.ref) - 4}" text-anchor="end">${esc(opt.refName || "")}</text>`;
+  // Endbeschriftungen: nach Höhe sortieren und mindestens 12 px auseinanderschieben
+  const enden = serien.filter(s => s.punkte.length).map(s => ({s, yl: y(s.punkte[s.punkte.length - 1][1]) + 4}))
+    .sort((a, b) => a.yl - b.yl);
+  enden.forEach((e, i) => { if (i && e.yl - enden[i - 1].yl < 12) e.yl = enden[i - 1].yl + 12; });
   serien.forEach(s => {
     const d = s.punkte.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("");
     const last = s.punkte[s.punkte.length - 1];
     svg += `<path d="${d}" fill="none" stroke="${s.farbe}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`
          + `<circle cx="${x(last[0])}" cy="${y(last[1])}" r="4" fill="${s.farbe}" stroke="var(--panel)" stroke-width="2"/>`;
-    if (serien.length > 1) svg += `<text x="${x(last[0]) + 8}" y="${y(last[1]) + 4}" style="fill:var(--text)">${esc(s.name)}</text>`;
+    if (serien.length > 1) svg += `<text x="${x(last[0]) + 8}" y="${enden.find(e => e.s === s).yl}" style="fill:var(--text)">${esc(s.name)}</text>`;
   });
   svg += `<line class="kreuz" x1="0" x2="0" y1="${T}" y2="${H - B}" stroke="var(--muted)" stroke-width="1" visibility="hidden"/>`
        + `<rect x="${L}" y="0" width="${W - L - R}" height="${H}" fill="transparent"/></svg>`;
@@ -791,22 +816,67 @@ function linien(el, serien, opt = {}) {
   flaeche.onmouseleave = () => { kreuz.setAttribute("visibility", "hidden"); tip(null); };
 }
 
+// Jede Messgröße mit Lesehilfe: Richtung („niedriger ist besser“), aktueller Wert und eine Einordnung
+// (gut / mittel / schwach). Details stehen im Tooltip (ⓘ), damit die Ansicht ruhig bleibt.
+const URTEIL = {gut: ["✓", "gut", "var(--st-gut)"], mittel: ["~", "mittel", "var(--st-warn)"], schwach: ["!", "schwach", "var(--st-krit)"]};
+const zahl = v => v == null || isNaN(v) ? "–" : (+v).toLocaleString("de-DE", {maximumFractionDigits: 2});
+const proz = v => v == null || isNaN(v) ? "–" : Math.round(v * 100) + " %";
+const letzt = r => r && r.length ? r[r.length - 1][1] : null;
+const erst = r => r && r.length ? r[0][1] : null;
 const DIAGRAMME = [
-  {titel: "Kalibrierung der Metakognition", text: "Brier-Score der eigenen Gewissheit (letzte 100 Prüfungen) – niedriger ist besser; Zufall 0,25",
+  {titel: "Kalibrierung der Metakognition", text: "Passt die eigene Gewissheit zu den echten Treffern?",
+   richtung: "↓ niedriger ist besser",
+   hilfe: "Brier-Score über die letzten 100 Prüfungen: 0 = Gewissheit passt perfekt, 0,25 = nicht besser als eine Münze. „roh“ ist die Selbsteinschätzung des LLM, „kalibriert“ die aus Erfahrung korrigierte. Liegt kalibriert unter roh, lernt die Metakognition.",
    serien: [["metakognition_brier", "kalibriert", "var(--series-1)"], ["metakognition_brier_roh", "roh (LLM)", "var(--series-2)"]],
-   ref: 0.25, refName: "Zufall", min: 0},
-  {titel: "Aufmerksamkeitsschema", text: "Trefferquote der Vorhersage des eigenen nächsten Fokus gegen die bloße Grundrate",
-   serien: [["aufmerksamkeit_treffer", "Vorhersage", "var(--series-1)"], ["aufmerksamkeit_grundrate", "Grundrate", "var(--series-2)"]], min: 0, max: 1},
-  {titel: "Überraschung (Predictive Processing)", text: "mittlere Überraschung über Ereignisse – sinkt, wenn das Weltmodell lernt",
-   serien: [["vorhersage_ueberraschung", "Überraschung", "var(--series-1)"]], min: 0},
-  {titel: "Rekurrenz im Arbeitsbereich", text: "Anteil eigener Gedanken an den verbreiteten Inhalten",
-   serien: [["rekurrenz_quote", "Rekurrenz", "var(--series-1)"]], min: 0},
-  {titel: "Stimmung (Valenz)", text: "Regelsignal der Homöostase: besser werdend > 0, schlechter werdend < 0",
-   serien: [["stimmung_valenz", "Valenz", "var(--series-1)"]], ref: 0, refName: "neutral"},
-  {titel: "Lernen", text: "erreichte Ziele (kontinuierliches Lernen)",
-   serien: [["ziele_erreicht", "Ziele erreicht", "var(--series-1)"]], min: 0, fmt: v => Math.round(v).toString()},
-  {titel: "LLM-Verbrauch", text: "Tokens in der jeweils letzten Stunde (Energie)",
-   serien: [["llm_tokens_stunde", "Tokens/Std", "var(--series-1)"]], min: 0},
+   ref: 0.25, refName: "Münzwurf", min: 0,
+   wert: r => zahl(letzt(r.metakognition_brier)),
+   urteil: r => { const b = letzt(r.metakognition_brier); if (b == null) return null;
+     return b < 0.15 ? ["gut", "gut kalibriert"] : b < 0.25 ? ["mittel", "besser als Raten"] : ["schwach", "nicht besser als Raten"]; }},
+  {titel: "Aufmerksamkeitsschema", text: "Sagt das System seinen eigenen nächsten Fokus voraus?",
+   richtung: "↑ höher ist besser",
+   hilfe: "Trefferquote, mit der das Aufmerksamkeitsmodell vorhersagt, worauf sich das System als Nächstes richtet. Aussagekräftig ist nur der Abstand zur Grundrate (immer das Häufigste raten): Liegt die Vorhersage darüber, versteht das Modell die eigene Aufmerksamkeit tatsächlich.",
+   serien: [["aufmerksamkeit_treffer", "Vorhersage", "var(--series-1)"], ["aufmerksamkeit_grundrate", "Grundrate", "var(--series-2)"]], min: 0, max: 1,
+   fmt: v => proz(v),
+   wert: r => proz(letzt(r.aufmerksamkeit_treffer)),
+   urteil: r => { const t = letzt(r.aufmerksamkeit_treffer), g = letzt(r.aufmerksamkeit_grundrate); if (t == null || g == null) return null;
+     const d = Math.round((t - g) * 100);
+     return d > 5 ? ["gut", `${d} Punkte über der Grundrate`] : d >= -2 ? ["mittel", "etwa so gut wie Raten"] : ["schwach", `${-d} Punkte unter der Grundrate`]; }},
+  {titel: "Überraschung", text: "Wie unerwartet sind Ereignisse für das Weltmodell?",
+   richtung: "↓ sinkend ist gut",
+   hilfe: "Mittlere Überraschung über eintreffende Ereignisse (Predictive Processing). Sinkt sie, sagt das Weltmodell die Umgebung besser voraus – es lernt. Neue Situationen lassen sie kurz steigen; entscheidend ist der Trend.",
+   serien: [["vorhersage_ueberraschung", "Überraschung", "var(--series-1)"]], min: 0,
+   wert: r => zahl(letzt(r.vorhersage_ueberraschung)),
+   urteil: r => { const x = r.vorhersage_ueberraschung; if (!x || x.length < 2) return null;
+     const mittel = x.reduce((a, p) => a + p[1], 0) / x.length, d = letzt(x) - erst(x), s = 0.1 * Math.max(mittel, 1e-6);
+     return d < -s ? ["gut", "sinkt im Zeitraum – das Modell lernt"] : d <= s ? ["mittel", "gleichbleibend"] : ["schwach", "steigt im Zeitraum"]; }},
+  {titel: "Rekurrenz im Arbeitsbereich", text: "Wie oft gewinnen eigene Gedanken die Aufmerksamkeit?",
+   richtung: "↑ höher ist besser",
+   hilfe: "Anteil der im Arbeitsbereich verbreiteten Inhalte, die aus dem eigenen Gedankenstrom stammen statt von außen. Rückwirkende (rekurrente) Verarbeitung gilt in mehreren Theorien als wesentlich. Sehr hohe Werte über lange Zeit wären Grübeln.",
+   serien: [["rekurrenz_quote", "Rekurrenz", "var(--series-1)"]], min: 0, fmt: v => proz(v),
+   wert: r => proz(letzt(r.rekurrenz_quote)),
+   urteil: r => { const q = letzt(r.rekurrenz_quote); if (q == null) return null;
+     return q > 0.2 ? ["gut", "eigene Gedanken wirken zurück"] : q > 0.05 ? ["mittel", "wenig eigene Gedanken"] : ["schwach", "kaum eigene Gedanken"]; }},
+  {titel: "Stimmung", text: "Entwickeln sich die Bedürfnisse gerade zum Guten?",
+   richtung: "↑ über 0 ist gut",
+   hilfe: "Valenz: Regelsignal der Homöostase zwischen −1 und +1. Über 0 werden die Bedürfnisse gerade besser erfüllt, unter 0 schlechter. Sie steuert, was das System als Nächstes tut – sie ist kein Gefühl im menschlichen Sinn.",
+   serien: [["stimmung_valenz", "Valenz", "var(--series-1)"]], ref: 0, refName: "neutral",
+   wert: r => { const v = letzt(r.stimmung_valenz); return v == null ? "–" : (v > 0 ? "+" : "") + zahl(v); },
+   urteil: r => { const v = letzt(r.stimmung_valenz); if (v == null) return null;
+     return v > 0.1 ? ["gut", "Lage bessert sich"] : v >= -0.1 ? ["mittel", "ausgeglichen"] : ["schwach", "Lage verschlechtert sich"]; }},
+  {titel: "Lernen", text: "Wie viele Ziele hat das System erreicht?",
+   richtung: "↑ mehr ist besser",
+   hilfe: "Gesamtzahl erreichter Ziele (vom Menschen vorgegeben oder selbst gesetzt). Die Einordnung bewertet den Zuwachs im gewählten Zeitraum.",
+   serien: [["ziele_erreicht", "Ziele erreicht", "var(--series-1)"]], min: 0, fmt: v => Math.round(v).toString(),
+   wert: r => { const v = letzt(r.ziele_erreicht); return v == null ? "–" : Math.round(v).toString(); },
+   urteil: r => { const x = r.ziele_erreicht; if (!x || !x.length) return null; const d = Math.round(letzt(x) - erst(x));
+     return d > 0 ? ["gut", `+${d} im Zeitraum`] : ["mittel", "keine neuen im Zeitraum"]; }},
+  {titel: "LLM-Verbrauch", text: "Tokens in der jeweils letzten Stunde",
+   richtung: "↓ weniger ist sparsamer",
+   hilfe: "Verbrauch des Sprachmodells – Kosten bzw. Rechenzeit. Spitzen bei Gesprächen und Zielen sind normal; dauerhaft hohe Werte deuten auf eine Schleife hin.",
+   serien: [["llm_tokens_stunde", "Tokens/Std", "var(--series-1)"]], min: 0,
+   wert: r => { const v = letzt(r.llm_tokens_stunde); return v == null ? "–" : Math.round(v).toLocaleString("de-DE"); },
+   urteil: r => { const v = letzt(r.llm_tokens_stunde); if (v == null) return null;
+     return v < 20000 ? ["gut", "sparsam"] : v < 100000 ? ["mittel", "normal"] : ["schwach", "hoch – auf Schleifen achten"]; }},
 ];
 
 let dashDaten = null, dashLauf = 0;
@@ -824,7 +894,10 @@ function zeichneDashboard(d) {
   $("#d-kausal").textContent = ind.zeit ? st.kausal : "–";
   $("#d-gesamt").textContent = gesamt;
   $("#d-stufen").innerHTML = Object.entries(st).map(([k, n]) => n ? `<div style="flex:${n};background:${STUFE[k][2]}" title="${STUFE[k][1]}: ${n}"></div>` : "").join("");
-  $("#d-legende").innerHTML = Object.entries(st).map(([k, n]) => `<span><i style="background:${STUFE[k][2]}"></i>${STUFE[k][0]} ${STUFE[k][1]}: ${n}</span>`).join("");
+  const STUFE_HILFE = {kausal: "Abschalten der Eigenschaft ändert das Verhalten messbar – belegt.",
+                       nominell: "Eigenschaft ist vorhanden, ihre Wirkung aber (noch) nicht nachgewiesen.",
+                       fehlt: "Eigenschaft fehlt oder ist nicht messbar."};
+  $("#d-legende").innerHTML = Object.entries(st).map(([k, n]) => `<span title="${STUFE_HILFE[k]}" style="cursor:help"><i style="background:${STUFE[k][2]}"></i>${STUFE[k][0]} ${STUFE[k][1]}: ${n}</span>`).join("");
   const verlauf = (d.indikatoren_verlauf || []).map(v => [v.zeit, v.kausal]);
   linien($("#d-verlauf"), [{name: "kausal", punkte: verlauf, farbe: "var(--series-1)"}],
          {min: 0, max: gesamt, fmt: v => Math.round(v).toString(), hoch: 120});
@@ -832,16 +905,59 @@ function zeichneDashboard(d) {
     `<div class="viz-kachel ${e.stufe}"><b>${STUFE[e.stufe]?.[0] || ""} ${esc(n)}</b><div class="muted">${esc(STUFE[e.stufe]?.[1] || e.stufe)} – ${esc(e.beleg)}</div></div>`).join("")
     || '<div class="muted">Noch keine Prüfung – der Prüfstand läuft täglich und auf Knopfdruck (Seite Geist).</div>';
   if (ind.zeit) $("#d-kacheln").insertAdjacentHTML("beforeend", `<div class="muted" style="grid-column:1/-1">zuletzt geprüft ${fmtTime(ind.zeit)}</div>`);
-  $("#d-charts").innerHTML = DIAGRAMME.map((g, i) => `<div class="viz-karte"><h3>${esc(g.titel)}</h3><div class="muted">${esc(g.text)}</div>
-    <div class="viz-chart" id="d-chart-${i}"></div></div>`).join("");
+  // Reihen enden beim aktuellen Messwert (sonst zeigt die Karte den bis zu 5 min alten letzten Punkt)
+  const reihen = {}, jetztTs = Date.now() / 1000;
+  for (const [k, r] of Object.entries(d.reihen || {})) reihen[k] = r.slice();
+  for (const [k, v] of Object.entries(d.jetzt || {})) if (v != null) (reihen[k] ||= []).push([jetztTs, v]);
+  $("#d-charts").innerHTML = DIAGRAMME.map((g, i) => {
+    const u = g.urteil(reihen), sym = u && URTEIL[u[0]];
+    return `<div class="viz-karte">
+      <div class="viz-kopf" title="${esc(g.hilfe)}"><h3>${esc(g.titel)} <span class="info">ⓘ</span></h3><span class="viz-wert">${esc(g.wert(reihen))}</span></div>
+      <div class="viz-urteil">${sym ? `<b style="color:${sym[2]}">${sym[0]} ${sym[1]}</b><span class="muted">${esc(u[1])}</span>`
+        : '<span class="muted">noch keine Daten</span>'}<span class="viz-richtung">${esc(g.richtung)}</span></div>
+      <div class="muted">${esc(g.text)}</div>
+      <div class="viz-chart" id="d-chart-${i}"></div></div>`; }).join("");
   DIAGRAMME.forEach((g, i) => linien($(`#d-chart-${i}`),
-    g.serien.map(([k, name, farbe]) => ({name, farbe, punkte: (d.reihen || {})[k] || []})), g));
-  const an = d.antrieb || {};
+    g.serien.map(([k, name, farbe]) => ({name, farbe, punkte: reihen[k] || []})), g));
+  const an = d.antrieb || {}, att = d.aufmerksamkeit || {}, mk = d.metakognition || {}, vh = d.vorhersage || {}, zz = d.zahlen || {};
+  const FOKUS = {dialog: "Gespräch", gedanke: "eigener Gedanke", frage: "Frage", ziel: "Ziel", sprache: "Sprache",
+                 wahrnehmung: "Wahrnehmung", bild: "Bild", bewegung: "Bewegung", test: "Prüfreiz"};
+  const fk = v => esc(FOKUS[v] || v || "–");
+  const uT = DIAGRAMME.find(g => g.titel === "Überraschung").urteil(reihen);   // dieselbe Einordnung wie die Karte
+  const trend = uT ? `${URTEIL[uT[0]][0]} ${uT[1]}` : "";
+  const kachel = (label, wert, unter, hilfe) => `<div title="${esc(hilfe)}"><div class="label">${label}</div><div class="wert">${wert}</div><div class="muted">${unter}</div></div>`;
+  $("#d-zustand").innerHTML = [
+    kachel("Aufmerksamkeit", fk(att.fokus), `erwartet als Nächstes: ${fk(att.erwartet)}`,
+           "Worauf sich das System gerade richtet und was es selbst als nächsten Fokus vorhersagt (Aufmerksamkeitsschema)."),
+    kachel("Gewissheit", proz(mk.gewissheit), `Inhalt gilt als: ${esc(mk.realitaet || "–")}`,
+           "Wie sicher sich das System bei seiner letzten Aussage ist – kalibriert aus Erfahrung (höher = sicherer). „Inhalt gilt als“: ob das Aktuelle Wahrnehmung, Vorstellung oder Schlussfolgerung ist (Realitätsprüfung)."),
+    kachel("Überraschung", zahl(vh.ueberraschung_mittel), trend || "noch kein Trend",
+           "Wie unerwartet Ereignisse im Mittel sind (niedriger = Welt besser verstanden). Sinkt sie, lernt das Weltmodell."),
+    kachel("Handlungsfolgen", esc(vh.kontingenzen ?? 0), `davon vorhergesagt: ${proz(vh.kontingenz_trefferquote)}`,
+           "Gelernte Zusammenhänge „wenn ich X tue, passiert Y“ und wie oft die Folge eigener Handlungen richtig vorhergesagt wurde (höher ist besser)."),
+    kachel("Gedächtnis", `${esc(zz.episoden ?? "–")} Erinnerungen`, `${esc(zz.einsichten ?? 0)} Einsichten · ${esc(zz.ziele ?? 0)} Ziele · ${esc(zz.personen ?? 0)} Personen`,
+           "Gespeicherte Erlebnisse (Episoden), daraus verdichtete Einsichten, Ziele und bekannte Personen."),
+  ].join("");
   const bedarf = an.bedarf || {};
   const NAMEN = {kontakt: "Kontakt", kompetenz: "Kompetenz", neugier: "Neugier", gewissheit: "Gewissheit", energie: "Energie-Verbrauch", ruhe: "Ruhe"};
-  $("#d-bedarf").innerHTML = Object.keys(bedarf).length ? `<div class="viz-balken">${Object.entries(bedarf).map(([k, v]) =>
-      `<span>${esc(NAMEN[k] || k)}</span><div class="spur" title="${esc(NAMEN[k] || k)}: ${Math.round(v * 100)} % Bedarf"><div style="width:${Math.round(v * 100)}%"></div></div><span class="muted">${Math.round(v * 100)} %</span>`).join("")}</div>
-      <div class="muted" style="margin-top:8px">Stimmung: Valenz ${an.stimmung?.valenz ?? "–"}, Erregung ${an.stimmung?.erregung ?? "–"} · stärkstes Bedürfnis: <b>${esc(NAMEN[an.dominant] || an.dominant || "–")}</b></div>`
+  const BEDARF_HILFE = {kontakt: "Wunsch nach Austausch – wächst ohne Gespräch.", kompetenz: "Wunsch, Ziele zu erreichen – wächst bei Misserfolgen.",
+    neugier: "Wunsch nach Neuem – wächst bei Eintönigkeit.", gewissheit: "Wunsch nach Klarheit – wächst bei Unsicherheit und Überraschung.",
+    energie: "Druck zu sparen – wächst mit dem LLM-Verbrauch.", ruhe: "Bedarf an Pause – wächst bei Dauerbelastung."};
+  const farbe = v => v < 0.4 ? "var(--st-gut)" : v < 0.7 ? "var(--st-warn)" : "var(--st-krit)";
+  const skala = (v, min, max, links, rechts, mitte) => { if (v == null || isNaN(v)) return '<span class="muted">–</span>';
+    const pos = Math.max(0, Math.min(100, (v - min) / (max - min) * 100));
+    return `<div class="skala${mitte ? " mitte" : ""}"><i style="left:${pos}%"></i></div><div class="skala-enden"><span>${links}</span><span>${rechts}</span></div>`; };
+  $("#d-bedarf").innerHTML = Object.keys(bedarf).length ? `
+      <div class="muted" style="margin-bottom:6px">Bedürfnisse <span class="info" title="Je voller der Balken, desto stärker drängt das Bedürfnis (grün = erfüllt, rot = drängend). Das System wählt seine Handlungen so, dass drängende Bedürfnisse sinken – kurze Ausschläge sind normal.">ⓘ voller Balken = drängt</span></div>
+      <div class="viz-balken">${Object.entries(bedarf).map(([k, v]) =>
+        `<span title="${esc(BEDARF_HILFE[k] || "")}" style="cursor:help">${esc(NAMEN[k] || k)}</span><div class="spur" title="${esc(NAMEN[k] || k)}: ${Math.round(v * 100)} % – ${esc(BEDARF_HILFE[k] || "")}"><div style="width:${Math.round(v * 100)}%;background:${farbe(v)}"></div></div><span class="muted">${Math.round(v * 100)} %</span>`).join("")}</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;margin-top:14px">
+        <div title="Valenz: ob sich die Bedürfnisse gerade bessern (rechts) oder verschlechtern (links). Regelsignal, kein Gefühl im menschlichen Sinn." style="cursor:help">
+          <div class="muted">Stimmung (Valenz) ${an.stimmung?.valenz != null ? "· " + zahl(an.stimmung.valenz) : ""}</div>${skala(an.stimmung?.valenz, -1, 1, "verschlechtert", "bessert sich", true)}</div>
+        <div title="Erregung: wie stark sich der innere Zustand gerade ändert (rechts = viel Bewegung)." style="cursor:help">
+          <div class="muted">Erregung ${an.stimmung?.erregung != null ? "· " + zahl(an.stimmung.erregung) : ""}</div>${skala(an.stimmung?.erregung, 0, 1, "ruhig", "aufgewühlt")}</div>
+        <div><div class="muted">Stärkstes Bedürfnis</div><div style="font-weight:700;margin-top:4px">${esc(NAMEN[an.dominant] || an.dominant || "–")}</div></div>
+      </div>`
     : '<div class="muted">Noch kein Zustand – antrieb läuft minütlich.</div>';
   const eigene = d.selbst_entwickelt || [];
   $("#d-selbst").innerHTML = `<div class="muted" style="margin-bottom:6px">${(d.faehigkeiten || []).length} Fähigkeiten in der Bibliothek · ${eigene.length} selbst entwickelte Skripte</div>`
@@ -1135,18 +1251,35 @@ $("#in-reload").onclick = loadInternet; $("#in-status").onchange = loadInternet;
 $("#in-filter").onkeydown = e => { if (e.key === "Enter") loadInternet(); };
 
 // Geist
+let chatStand = "";
+function bilderHtml(bilder) {
+  if (!Array.isArray(bilder) || !bilder.length) return "";
+  return `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;white-space:normal">${bilder.map(b => {
+    const quelle = /^https?:\/\//.test(b.quelle || "") ? b.quelle : "";
+    if (b.datei) return `<a href="/api/dialog-bild/${encodeURIComponent(b.datei)}" target="_blank" rel="noopener" title="${esc(quelle || "Bild öffnen")}">
+        <img src="/api/dialog-bild/${encodeURIComponent(b.datei)}" alt="Bild" loading="lazy" style="max-width:320px;max-height:240px;border-radius:6px;display:block"></a>`;
+    return quelle ? `<a href="${esc(quelle)}" target="_blank" rel="noopener noreferrer">Bild: ${esc(quelle.slice(0, 80))}</a>` : "";
+  }).join("")}</div>`;
+}
 async function loadChat() {
-  const evs = await rpc("dialog.verlauf", {limit: 60}).catch(() => null);
+  const evs = await rpc("dialog.verlauf", {limit: 1000}).catch(() => null);   // 1000 Nachrichten = 500 Wechsel
   if (!evs) return;
-  const msgs = evs.filter(e => e.topic === "dialog.eingabe" || e.topic === "dialog.antwort");
+  const msgs = evs.filter(e => (e.data || {}).von !== "pruefstand" && (e.data || {}).an !== "pruefstand");   // Prüfstand ausblenden
+  const stand = msgs.length + ":" + (msgs.length ? msgs[msgs.length - 1].ts : 0);
+  if (stand === chatStand) return;                  // nichts Neues: Scrollposition und Auswahl bleiben
+  chatStand = stand;
   const box = $("#chat"), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 10;
   box.innerHTML = msgs.map(e => {
-    const mine = e.topic === "dialog.eingabe";
+    const mine = e.topic === "dialog.eingabe", d = e.data || {}, a = d.anteil_geist;
+    const balken = !mine && typeof a === "number"
+      ? `<span class="anteil" title="Geschätzt: ${Math.round(a * 100)} % des Inhalts stützen sich auf das Eigene des Geistes (Erinnerungen, Einsichten, Selbstbild, innerer Zustand, bisheriges Gespräch), ${100 - Math.round(a * 100)} % stammen aus dem Allgemeinwissen des LLM."><span style="width:${Math.round(a * 100)}%"></span></span>
+         <span style="margin-left:4px">Geist ${Math.round(a * 100)} %</span>` : "";
     return `<div style="align-self:${mine ? "flex-end" : "flex-start"};max-width:75%;padding:8px 12px;border-radius:10px;
-      background:${mine ? "var(--accent)" : "var(--bg)"};color:${mine ? "#fff" : "var(--text)"};border:1px solid var(--line);white-space:pre-wrap">${esc((e.data || {}).text || "")}
-      <div style="font-size:11px;opacity:.7;margin-top:2px">${fmtTime(e.ts)}</div></div>`;
+      background:${mine ? "var(--accent)" : "var(--bg)"};color:${mine ? "#fff" : "var(--text)"};border:1px solid var(--line);white-space:pre-wrap">${esc(d.text || "")}${bilderHtml(d.bilder)}
+      <div style="font-size:11px;opacity:.7;margin-top:2px;display:flex;align-items:center">${fmtTime(e.ts)}${balken}</div></div>`;
   }).join("") || '<div class="muted">Noch kein Gespräch</div>';
-  if (atEnd) box.scrollTop = box.scrollHeight;
+  if (atEnd || !box.dataset.geladen) box.scrollTop = box.scrollHeight;
+  box.dataset.geladen = "1";
 }
 function balken(wert) {
   const w = Math.round(Math.max(0, Math.min(1, wert)) * 100);
@@ -1169,17 +1302,6 @@ async function loadGeist() {
       <td>${esc(w.inhalt)}</td><td class="muted" style="width:70px">${esc(w.salienz)}</td></tr>`).join("") || '<tr><td class="muted">leer</td></tr>';
   $("#g-strom").innerHTML = (g.gedankenstrom || []).slice().reverse().slice(0, 15).map(t => `<tr><td style="width:150px">${fmtTime(t.zeit)}</td>
       <td style="width:110px"><span class="badge">${esc(t.art)}</span></td><td>${esc(t.gedanke)}</td></tr>`).join("") || '<tr><td class="muted">noch keine Gedanken</td></tr>';
-  const a = g.antrieb;
-  $("#g-antrieb").innerHTML = a ? `<table>${Object.entries(a.bedarf || {}).map(([k, v]) =>
-      `<tr><td style="width:140px">Bedarf: ${esc(k)}</td><td>${balken(v)}</td></tr>`).join("")}
-      <tr><td>Stimmung</td><td>Valenz ${esc(a.stimmung?.valenz ?? "–")} · Erregung ${esc(a.stimmung?.erregung ?? "–")} · stärkstes Bedürfnis: <b>${esc(a.dominant || "–")}</b></td></tr></table>`
-    : '<span class="muted">Noch kein Zustand – das Skript antrieb läuft minütlich.</span>';
-  const att = g.aufmerksamkeit || {}, mk = g.metakognition || {}, vh = g.vorhersage || {};
-  $("#g-antrieb").innerHTML += `<div style="margin-top:8px">Aufmerksamkeit: Fokus <b>${esc(att.fokus || "–")}</b>, erwartet ${esc(att.erwartet || "–")},
-    Trefferquote ${esc(att.trefferquote ?? "–")} · Metakognition: Gewissheit ${esc(mk.gewissheit ?? "–")}, Brier ${esc(mk.brier ?? "–")}, Inhalt gilt als ${esc(mk.realitaet || "–")}
-    · Vorhersage: Überraschung ${esc(vh.ueberraschung_mittel ?? "–")} (Trend ${esc(vh.trend ?? "–")}), Handlungsfolgen ${esc(vh.kontingenzen ?? 0)}</div>`;
-  $("#g-zahlen").textContent = `Erinnerungen ${g.zahlen.episoden} · Einsichten ${g.zahlen.einsichten} · Ziele ${g.zahlen.ziele} · Personen ${g.zahlen.personen}`
-    + (g.kalibrierung ? ` · Kalibrierung (Brier) ${g.kalibrierung.brier}` : "");
   $("#g-bio").innerHTML = g.biografie ? `<div>${esc(g.biografie)}</div>` + ((g.offene_fragen || []).length
       ? `<div class="muted" style="margin-top:6px">Offene Fragen: ${g.offene_fragen.map(esc).join(" · ")}</div>` : "")
     : '<span class="muted">Noch kein Selbstbild – entsteht nach Reflexionen bzw. nachts.</span>';

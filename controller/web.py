@@ -28,6 +28,16 @@ def create_app(controller) -> FastAPI:
     async def index():
         return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/dialog-bild/{name}")
+    async def dialog_bild(name: str):
+        import re
+        if not re.fullmatch(r"[0-9a-f]{20}\.(jpg|png|gif|webp)", name):
+            return JSONResponse({"error": "unbekannt"}, 404)
+        datei = controller.cfg.data_dir / "dialog-bilder" / name
+        if not datei.is_file():
+            return JSONResponse({"error": "nicht mehr vorhanden"}, 404)
+        return FileResponse(datei, headers={"Cache-Control": "private, max-age=86400"})
+
     @app.post("/api/rpc")
     async def rpc(request: Request):
         try:

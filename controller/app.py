@@ -190,6 +190,16 @@ class Controller:
 
     async def _on_event(self, event: dict):
         """Startet Skripte, deren Manifest-``ausloeser`` auf das Ereignis passt."""
+        if event["topic"] in ("dialog.eingabe", "dialog.antwort"):
+            try:
+                self.store.dialog_add(event, self.cfg.data_dir / "dialog-bilder")
+            except Exception:  # noqa: BLE001 – der Verlauf darf die Zustellung nie stören
+                log.exception("Gesprächsverlauf speichern")
+        if event["topic"] == "mikrofon.transkript":      # Sprache: Mensch in Reichweite, evtl. Freigabe-Antwort
+            self.approvals.kontakt()
+            text = str((event.get("data") or {}).get("text") or "")
+            if await self.approvals.antwort_aus_text(text, "Sprache"):
+                await self._freigabe_bestaetigt(text)
         if self._start_block():
             return
         quelle = (event.get("von") or "").split("@")[0]
@@ -966,10 +976,14 @@ class Controller:
                 "aufmerksamkeit": g("selbst:aufmerksamkeit"), "metakognition": g("selbst:metakognition"),
                 "vorhersage": g("selbst:vorhersage"), "indikatoren": g("selbst:indikatoren"),
                 "indikatoren_verlauf": g("selbst:indikatoren_verlauf", []),
-                "zahlen": {"episoden": sum(k.startswith("ep:") for k in keys),
-                           "einsichten": sum(k.startswith("einsicht:") for k in keys),
-                           "ziele": sum(k.startswith("ziel:") for k in keys),
-                           "personen": sum(k.startswith("person:") for k in keys)}}
+                "zahlen": self._gedaechtnis_zahlen(keys)}
+
+    @staticmethod
+    def _gedaechtnis_zahlen(keys: list[str]) -> dict:
+        return {"episoden": sum(k.startswith("ep:") for k in keys),
+                "einsichten": sum(k.startswith("einsicht:") for k in keys),
+                "ziele": sum(k.startswith("ziel:") for k in keys),
+                "personen": sum(k.startswith("person:") for k in keys)}
 
     async def _a_dashboard(self, ctx, params):
         stunden = max(1, min(int(params.get("stunden", 24)), 24 * 30))
@@ -979,6 +993,8 @@ class Controller:
         return {"jetzt": self.messwerte(), "reihen": self.store.reihen(time.time() - stunden * 3600),
                 "indikatoren": g("selbst:indikatoren"), "indikatoren_verlauf": g("selbst:indikatoren_verlauf", []),
                 "antrieb": g("selbst:antrieb"), "pause": self.pause,
+                "aufmerksamkeit": g("selbst:aufmerksamkeit"), "metakognition": g("selbst:metakognition"),
+                "vorhersage": g("selbst:vorhersage"), "zahlen": self._gedaechtnis_zahlen(self.store.mem_keys(SHARED)),
                 "selbst_entwickelt": [s for s in skripte if (s.get("herkunft") or {}).get("art") == "selbst"],
                 "faehigkeiten": g("selbst:faehigkeiten", []), "herkunft": herkunft}
 
@@ -1132,14 +1148,28 @@ class Controller:
             raise _err(exc) from exc
 
     async def _a_dialog_verlauf(self, ctx, params):
-        return list(self.events.dialog)[-int(params.get("limit", 100)):]
+        return self.store.dialog(int(params.get("limit", self.store.DIALOG_MAX)))
 
     async def _a_events_recent(self, ctx, params):
         return list(self.events.recent)[-int(params.get("limit", 100)):][::-1]
 
+    async def _freigabe_bestaetigt(self, text: str):
+        await self.events.publish("dialog.antwort", {"text": "Danke, ist notiert.", "an": "mensch",
+                                                     "anteil_geist": None}, von="controller")
+
     async def _a_events_publish(self, ctx, params):
+        data = params.get("data")
+        if params.get("topic") == "dialog.eingabe":
+            # Chat aus der Oberfläche: Mensch ist da; „ja“/„nein“ auf eine offene Freigabefrage entscheidet sie
+            self.approvals.kontakt()
+            text = str((data or {}).get("text") or "") if isinstance(data, dict) else ""
+            if await self.approvals.antwort_aus_text(text, "Chat"):
+                data = {**data, "freigabe_antwort": True}        # Geist beantwortet das nicht noch einmal
+                ev = await self.events.publish("dialog.eingabe", data, von="admin")
+                await self._freigabe_bestaetigt(text)
+                return {"zugestellt": ev["zugestellt"]}
         try:
-            ev = await self.events.publish(params.get("topic"), params.get("data"), von="admin")
+            ev = await self.events.publish(params.get("topic"), data, von="admin")
         except EventError as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
         return {"zugestellt": ev["zugestellt"]}
