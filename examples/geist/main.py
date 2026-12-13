@@ -123,6 +123,8 @@ def dialog(k: dict, st: dict):
         antwort = kg.antwort(msgs)
     except lifespace.LifespaceError as exc:
         antwort = f"(Ich kann gerade nicht denken: {exc.message})"
+    if not gesehen and VERSPRECHEN.search(antwort):
+        antwort = ehrlich_neu(msgs, antwort, getan)
     if kg.behauptete_grenze(antwort):
         # Keine vermeintlichen Grenzen hinnehmen: daraus wird ein Ziel, eine Lösung zu entwickeln
         key = kg.ziel_anlegen(f"Lösung entwickeln für die Bitte von {person}: {text}", "faehigkeit",
@@ -281,19 +283,27 @@ BILD_MAX_BYTES = 170_000                 # Ereignisse sind auf 256 KiB begrenzt 
 URL = re.compile(r"https?://[^\s<>\"')]+")
 
 
-def bild_ansehen(url: str, frage: str) -> str:
-    """Bild über den Proxy laden und vom (multimodalen) LLM ansehen lassen."""
+def bild_ansehen(url: str, frage: str, info: dict | None = None) -> str:
+    """Bild über den Proxy laden und vom (multimodalen) LLM ansehen lassen. ``info``: Titel, Urheber,
+    Lizenz und Herkunftsseite für die Bildunterschrift im Chat."""
     import base64
     seite = lifespace.web.fetch(url, mode="raw")
+    status = int(zahl(seite.get("status"), 200))
+    if status >= 400:
+        return f"Kein Bild unter {url} (HTTP {status}{', Zugriff verweigert' if status in (401, 403, 429) else ''})"
     typ = str(seite.get("content_type") or "").split(";")[0].strip()
     if not typ.startswith("image/"):
         return f"Kein Bild unter {url} (Inhaltstyp {typ or 'unbekannt'})"
     b64 = seite.get("data_base64") or ""
     daten = base64.b64decode(b64)
     belegt = sum(len(b.get("base64", "")) for b in gesehen)
-    gesehen.append({"quelle": url, "typ": typ,
+    meta = {k: str(v)[:300] for k, v in (info or {}).items() if k in ("titel", "urheber", "lizenz", "seite") and v}
+    gesehen.append({"quelle": url, "typ": typ, **meta,
                     **({"base64": b64} if len(daten) <= BILD_MAX_BYTES and belegt + len(b64) < 230_000 else {})})
-    return lifespace.llm.see(daten, frage, media_type=typ)[:3000]
+    try:
+        return lifespace.llm.see(daten, frage, media_type=typ)[:3000]
+    except lifespace.LifespaceError as exc:
+        return f"Bild geladen und im Chat gezeigt, aber Ansehen fehlgeschlagen: {exc.message}"
 
 
 def antwort_senden(daten: dict):
@@ -305,29 +315,82 @@ def antwort_senden(daten: dict):
                                                                          for b in gesehen]})
 
 
-def bild_suchen(begriff: str, frage: str = "") -> str:
-    """Passendes Bild über Wikimedia Commons finden (freie Bilder), laden, ansehen – es erscheint im Chat."""
-    import random
+def _openverse(begriff: str) -> list[dict] | str:
+    """Openverse: offene API für frei lizenzierte Bilder, ausdrücklich für Programme gedacht."""
     import urllib.parse
+    api = "https://api.openverse.org/v1/images/?" + urllib.parse.urlencode(
+        {"q": begriff, "page_size": 20, "mature": "false"})
+    seite = lifespace.web.fetch(api)
+    if int(zahl(seite.get("status"), 200)) >= 400:
+        return f"Openverse: HTTP {seite.get('status')}"
+    daten = kg.json_aus(seite.get("text") or "", {}) or {}
+    lizenz = {"cc0": "CC0", "pdm": "gemeinfrei"}
+    return [{"url": r["thumbnail"], "titel": r.get("title") or "", "urheber": r.get("creator") or "",
+             "lizenz": lizenz.get(str(r.get("license")), f"CC {str(r.get('license') or '').upper()} "
+                                                          f"{r.get('license_version') or ''}".strip()),
+             "seite": r.get("foreign_landing_url") or ""}
+            for r in (daten.get("results") or []) if isinstance(r, dict)
+            and str(r.get("thumbnail") or "").startswith("https://")]
+
+
+def _commons(begriff: str) -> list[dict] | str:
+    """Wikimedia Commons (freie Bilder), 500-px-Vorschau ~25–80 KB."""
+    import urllib.parse
+    api = ("https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6"
+           f"&gsrlimit=30&gsrsearch={urllib.parse.quote('filetype:bitmap ' + begriff)}"
+           "&prop=imageinfo&iiprop=url|mime&iiurlwidth=500")
+    seite = lifespace.web.fetch(api)
+    if int(zahl(seite.get("status"), 200)) >= 400:
+        return f"Wikimedia Commons: HTTP {seite.get('status')} ({str(seite.get('text') or '')[:120]})"
+    daten = kg.json_aus(seite.get("text") or "", {}) or {}
+    return [{"url": p["imageinfo"][0]["thumburl"], "titel": str(p.get("title") or "").removeprefix("File:"),
+             "seite": p["imageinfo"][0].get("descriptionurl") or "", "lizenz": "siehe Commons"}
+            for p in ((daten.get("query") or {}).get("pages") or {}).values()
+            if isinstance(p, dict) and "/thumb/" in str((p.get("imageinfo") or [{}])[0].get("thumburl") or "")
+            and (p["imageinfo"][0].get("mime") or "") in ("image/jpeg", "image/png", "image/webp")]
+
+
+BILDQUELLEN = (("Openverse", _openverse), ("Wikimedia Commons", _commons))
+
+
+def bild_suchen(begriff: str, frage: str = "") -> str:
+    """Passendes freies Bild finden, laden, ansehen – es erscheint im Chat. Fehlschläge werden mit Grund
+    gemeldet (nie als „kein passendes Bild“ verschleiert)."""
+    import random
     begriff = str(begriff or "").strip()[:200]
     if not begriff:
         return "Kein Suchbegriff"
-    api = ("https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6"
-           f"&gsrlimit=30&gsrsearch={urllib.parse.quote('filetype:bitmap ' + begriff)}"
-           "&prop=imageinfo&iiprop=url|mime&iiurlwidth=500")      # Vorschau ~25–80 KB: passt in den Chat
-    daten = kg.json_aus(lifespace.web.fetch(api).get("text") or "", {}) or {}
-    seiten = [p for p in ((daten.get("query") or {}).get("pages") or {}).values()
-              if isinstance(p, dict) and "/thumb/" in str((p.get("imageinfo") or [{}])[0].get("thumburl") or "")
-              and (p["imageinfo"][0].get("mime") or "") in ("image/jpeg", "image/png", "image/webp")]
-    if not seiten:
-        return f"Kein passendes Bild zu „{begriff}“ gefunden"
-    wahl = random.choice(seiten)
-    info = wahl["imageinfo"][0]
-    befund = bild_ansehen(info["thumburl"], frage or f"Beschreibe genau, was auf diesem Bild ({begriff}) zu sehen ist.")
-    return f"Bild „{wahl.get('title', '')}“ ({info.get('descriptionurl', info['thumburl'])}) geladen und angesehen: {befund}"
+    fehler = []
+    for name, quelle in BILDQUELLEN:
+        try:
+            kandidaten = quelle(begriff)
+        except lifespace.LifespaceError as exc:
+            fehler.append(f"{name}: {exc.message}")
+            continue
+        if isinstance(kandidaten, str):
+            fehler.append(kandidaten)
+            continue
+        if not kandidaten:
+            fehler.append(f"{name}: keine Treffer")
+            continue
+        for k in random.sample(kandidaten, min(3, len(kandidaten))):
+            try:
+                befund = bild_ansehen(k["url"], frage or f"Beschreibe genau, was auf diesem Bild ({begriff}) zu "
+                                                         "sehen ist.", k)
+            except lifespace.LifespaceError as exc:
+                fehler.append(f"{name}: {exc.message}")
+                continue
+            if befund.startswith("Kein Bild"):
+                fehler.append(befund)
+                continue
+            return (f"Bild „{k['titel']}“ ({k['seite'] or k['url']}; {k.get('urheber') or 'Urheber unbekannt'}, "
+                    f"Lizenz {k.get('lizenz') or 'unbekannt'}) über {name} geladen, angesehen und im Chat "
+                    f"gezeigt: {befund}")
+    return "KEIN Bild geladen – " + "; ".join(fehler)[:800]
 
 
-DIALOG_WERKZEUGE = """- bild_suchen: passendes Bild im Internet finden, laden, selbst ansehen und im Chat zeigen, eingabe = Suchbegriff
+DIALOG_WERKZEUGE = """- bild_suchen: passendes freies Bild im Internet finden, laden, selbst ansehen und im Chat zeigen,
+  eingabe = Suchbegriff (am besten englisch)
 - bild_ansehen: Bild unter einer bekannten URL laden, ansehen und im Chat zeigen, eingabe = {"url": …, "frage": …}
 - suchen: Websuche, eingabe = Suchbegriff
 - lesen: Webseite lesen, eingabe = URL
@@ -355,6 +418,31 @@ def handeln(text: str, person: str, verlauf: list) -> list[str]:
         beobachtung = werkzeug(aktion, eingabe)
         protokoll.append(f"{aktion}({str(eingabe)[:150]}) → {beobachtung[:1500]}")
     return protokoll
+
+
+# Angekündigte statt ausgeführte Handlungen („Ich hole mir jetzt ein Bild …“, „[Bild: … wird geladen]“)
+VERSPRECHEN = re.compile(
+    r"\[\s*(bild|foto)\b|wird (gerade |jetzt |gleich |sofort )?(geladen|angezeigt|gesucht)\b"
+    r"|\bich (hole|lade|suche|besorge)\b[^.!?\n]{0,40}\b(jetzt|gerade|gleich|sofort)\b"
+    r"|\bich zeige\b[^.!?\n]{0,30}\b(bild|foto|aufnahme)", re.IGNORECASE)
+
+
+def ehrlich_neu(msgs: list, antwort: str, getan: list[str]) -> str:
+    """Die Antwort kündigt ein Bild bzw. eine Handlung an, die nicht stattfand: einmal ehrlich neu formulieren."""
+    hinweis = ("(Hinweis des Systems, nicht vom Menschen) Deine Antwort kündigt ein Bild oder eine Handlung an, "
+               "die in diesem Zug NICHT ausgeführt wurde – es wurde kein Bild geladen. Schreibe die Antwort neu: "
+               "Sag ehrlich, was wirklich geschehen ist"
+               + (" (Protokoll: " + " | ".join(g[:300] for g in getan) + ")" if getan else " (nichts)")
+               + ", nenne bei einem Fehlschlag den Grund und kündige nichts an, was du nicht jetzt tust.")
+    try:
+        neu = kg.antwort(msgs + [{"role": "assistant", "content": antwort}, {"role": "user", "content": hinweis}])
+    except lifespace.LifespaceError:
+        neu = ""
+    kg.zaehle("dialog", "versprechen_korrigiert")
+    if neu.strip() and not VERSPRECHEN.search(neu):
+        return neu
+    return ("Ehrlich gesagt: In diesem Zug habe ich kein Bild geladen"
+            + (f" ({getan[-1][:300]})" if getan else "") + ". Soll ich es mit einem anderen Suchbegriff versuchen?")
 
 
 def bilder_im_text(text: str) -> str:

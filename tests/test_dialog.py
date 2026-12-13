@@ -83,6 +83,16 @@ def test_bilder_im_verlauf_als_datei(tmp_path):
     assert "datei" not in bilder[1] and len(bilder) == 2
 
 
+def test_bild_metadaten_bleiben_im_verlauf(tmp_path):
+    st = Store(tmp_path / "db.sqlite")
+    st.dialog_add({"topic": "dialog.antwort", "ts": 1.0, "data": {"text": "x", "bilder": [
+        {"quelle": "https://e.org/a.jpg", "typ": "image/jpeg", "titel": "Wolke", "urheber": "Anna",
+         "lizenz": "CC BY 2.0", "seite": "https://e.org/a", "fremd": "weg", "titel2": 5}]}}, tmp_path / "b")
+    (b,) = st.dialog()[0]["data"]["bilder"]
+    assert b == {"quelle": "https://e.org/a.jpg", "typ": "image/jpeg", "titel": "Wolke", "urheber": "Anna",
+                 "lizenz": "CC BY 2.0", "seite": "https://e.org/a"}
+
+
 def test_dialog_verlauf_begrenzt(tmp_path, monkeypatch):
     st = Store(tmp_path / "db.sqlite")
     monkeypatch.setattr(Store, "DIALOG_MAX", 10)
@@ -149,3 +159,47 @@ def test_dialog_ohne_handlung_bei_unbrauchbarem_plan(monkeypatch):
     g = lade_geist(monkeypatch)
     monkeypatch.setattr(g.kg, "frage_json", lambda *a, **k: ["kein", "plan"])
     assert g.handeln("Wie geht es dir?", "mensch", []) == []
+
+
+def test_bild_suchen_ueber_openverse_mit_lizenz(monkeypatch):
+    import json as _json
+    g = lade_geist(monkeypatch)
+    png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"2" * 100).decode()
+    ov = {"results": [{"title": "Cumulus", "creator": "Anna", "license": "by", "license_version": "2.0",
+                       "thumbnail": "https://api.openverse.org/v1/images/1/thumb/",
+                       "foreign_landing_url": "https://flickr.com/p/1"}]}
+
+    def fetch(url, mode="text", **_):
+        if "/v1/images/?" in url:
+            return {"status": 200, "text": _json.dumps(ov)}
+        return {"status": 200, "content_type": "image/jpeg", "data_base64": png}
+    monkeypatch.setattr(g.lifespace.web, "fetch", fetch)
+    monkeypatch.setattr(g.lifespace.llm, "see", lambda *a, **k: "Weiße Haufenwolke.")
+    g.gesehen.clear()
+    erg = g.bild_suchen("cloud")
+    assert "Openverse" in erg and "CC BY 2.0" in erg and "Haufenwolke" in erg
+    assert g.gesehen[0]["titel"] == "Cumulus" and g.gesehen[0]["seite"] == "https://flickr.com/p/1"
+
+
+def test_bild_suchen_meldet_sperre_klar(monkeypatch):
+    """Verweigert eine Quelle den Zugriff (HTTP 403), steht das im Ergebnis – nicht „kein passendes Bild“."""
+    g = lade_geist(monkeypatch)
+    monkeypatch.setattr(g.lifespace.web, "fetch", lambda url, mode="text", **_: {"status": 403, "text": "Please respect"})
+    g.gesehen.clear()
+    erg = g.bild_suchen("Wolke")
+    assert erg.startswith("KEIN Bild geladen") and "Openverse: HTTP 403" in erg and "Commons: HTTP 403" in erg
+    assert not g.gesehen
+
+
+def test_angekuendigtes_bild_wird_ehrlich_neu_formuliert(monkeypatch):
+    g = lade_geist(monkeypatch)
+    assert g.VERSPRECHEN.search("*[Bild: Wolke – wird jetzt geladen und angezeigt]*")
+    assert g.VERSPRECHEN.search("Ich hole mir jetzt ein lizenzfreies Wolkenbild.")
+    for t in ("Ich zeige dir jetzt Schritt für Schritt, wie das geht.", "Das Bild zeigt eine Wolke."):
+        assert not g.VERSPRECHEN.search(t), t
+    antworten = iter(["Ich hole mir gleich ein Bild.", "Das Laden ist gescheitert (HTTP 403)."])
+    monkeypatch.setattr(g.kg, "antwort", lambda msgs, **k: next(antworten))
+    monkeypatch.setattr(g.kg, "zaehle", lambda *a, **k: None)
+    erste = g.ehrlich_neu([], "[Bild: kommt]", ["bild_suchen(Wolke) → KEIN Bild geladen"])
+    assert erste.startswith("Ehrlich gesagt: In diesem Zug habe ich kein Bild geladen (bild_suchen(Wolke)")
+    assert g.ehrlich_neu([], "[Bild: kommt]", []) == "Das Laden ist gescheitert (HTTP 403)."

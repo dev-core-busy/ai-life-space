@@ -160,6 +160,9 @@ class Store:
             if not isinstance(b, dict):
                 continue
             eintrag = {"quelle": str(b.get("quelle") or "")[:1000], "typ": str(b.get("typ") or "")}
+            for k in ("titel", "urheber", "lizenz", "seite"):          # Bildunterschrift (Herkunft, Lizenz)
+                if isinstance(b.get(k), str) and b[k].strip():
+                    eintrag[k] = b[k].strip()[:300]
             endung = self.BILD_TYPEN.get(eintrag["typ"])
             if endung and isinstance(b.get("base64"), str):
                 try:
