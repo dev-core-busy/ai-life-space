@@ -1,8 +1,10 @@
 """Meilenstein 0.2: Manifest, Neustartregeln, Autostart, Git (manuell), Rollback, Netzlaufwerk, Weboberfläche."""
 
+import os
 import socket
 import time
 import tomllib
+import uuid
 
 import httpx
 import pytest
@@ -148,6 +150,85 @@ def test_git_manual_commit_diff_rollback(make_config, controller_factory):
             a.call("git.rollback", {"commit": "nicht-hex"})
     finally:
         a.close()
+
+
+def test_git_lernstand_commit_und_rollback(make_config, controller_factory):
+    """Zum Commit wird das Gedächtnis (Lernstand) gesichert; Rollback stellt es nur auf Wunsch her.
+    data/ (Git, SQLite) teilen sich die Tests eines Workers – daher eindeutige Inhalte und Schlüssel."""
+    cfg = make_config()
+    eigen = uuid.uuid4().hex
+    write_script(cfg, "s", f"echo {eigen}\n")
+    store = controller_factory(cfg).controller.store
+    a = admin(cfg)
+    # Schlüssel ohne die Präfixe des Geistes (einsicht:, ziel: …) – andere Tests zählen diese
+    k_modell, k_einsicht = f"test-lernstand:modell-{eigen}", f"test-lernstand:gelernt-{eigen}"
+    try:
+        store.mem_set("_geteilt", k_modell, {"gewoehnung": {"wahrnehmung": 0.5}})
+        c1 = a.call("git.commit", {"nachricht": "mit Lernstand"})
+        n1 = c1["gedaechtnis"]["eintraege"]
+        assert n1 == store.mem_kennung()["eintraege"]
+
+        # Nur der Lernstand ändert sich: trotzdem ein Commit, ohne Dateiänderung
+        store.mem_set("_geteilt", k_modell, {"gewoehnung": {"wahrnehmung": 0.9}})
+        store.mem_set("_geteilt", k_einsicht, "gelernt")
+        c2 = a.call("git.commit", {"nachricht": "nur gelernt"})
+        assert c2["commit"] and not c2["dateien_geaendert"] and c2["gedaechtnis"]["eintraege"] == n1 + 1
+        assert a.call("git.commit", {"nachricht": "nichts"})["commit"] is None     # unverändert
+        ohne = a.call("git.commit", {"nachricht": "x", "gedaechtnis": False})
+        assert ohne["commit"] is None and "gedaechtnis" not in ohne
+        assert [e["gedaechtnis"] for e in a.call("git.log", {"limit": 2})] == [True, True]
+
+        # Rollback ohne Wunsch lässt das Gelernte stehen
+        a.call("git.rollback", {"commit": c1["commit"]})
+        assert store.mem_get("_geteilt", k_einsicht) == "gelernt"
+        # mit Wunsch: Gedächtnis auf Stand c1, aktueller Stand vorher gesichert
+        r = a.call("git.rollback", {"commit": c1["commit"], "gedaechtnis": True})
+        assert r["gedaechtnis"]["eintraege"] == n1
+        assert store.mem_get("_geteilt", k_einsicht) is None
+        assert store.mem_get("_geteilt", k_modell) == {"gewoehnung": {"wahrnehmung": 0.5}}
+        assert (cfg.data_dir / "lernstaende" / r["gedaechtnis"]["vorher_gesichert"]).is_file()
+        # und zurück auf c2
+        a.call("git.rollback", {"commit": c2["commit"], "gedaechtnis": True})
+        assert store.mem_get("_geteilt", k_einsicht) == "gelernt"
+    finally:
+        a.close()
+
+
+def test_git_rollback_ohne_lernstand_abgelehnt(make_config, controller_factory):
+    cfg = make_config()
+    write_script(cfg, "s", f"echo {uuid.uuid4().hex}\n")
+    controller_factory(cfg)
+    a = admin(cfg)
+    try:
+        c = a.call("git.commit", {"nachricht": "ohne", "gedaechtnis": False})["commit"]
+        assert c and a.call("git.log", {"limit": 1})[0]["gedaechtnis"] is False
+        with pytest.raises(LifespaceError, match="keinen gesicherten Lernstand"):
+            a.call("git.rollback", {"commit": c, "gedaechtnis": True})
+    finally:
+        a.close()
+
+
+def test_lernstaende_nach_30_tagen_geloescht(tmp_path):
+    from controller.lernstand import AUFBEWAHRUNG_S, Lernstaende
+    from controller.store import Store
+
+    store = Store(tmp_path / "db.sqlite")
+    try:
+        ls = Lernstaende(store, tmp_path / "lernstaende")
+        tmp, kennung = ls.vorbereiten()
+        ls.festlegen(tmp, kennung, "a" * 40)
+        tmp, kennung = ls.vorbereiten()
+        ls.festlegen(tmp, kennung, "b" * 40)
+        alt = time.time() - AUFBEWAHRUNG_S - 60
+        os.utime(ls.pfad("a" * 40), (alt, alt))
+        vorher = ls.verzeichnis / "vor-rollback-alt.sqlite"
+        vorher.write_bytes(b"")
+        os.utime(vorher, (alt, alt))
+        assert sorted(ls.aufraeumen()) == ["a" * 40 + ".sqlite", "vor-rollback-alt.sqlite"]
+        assert not ls.hat("a" * 40) and ls.hat("b" * 40)
+        assert (ls.verzeichnis / "letzter.json").exists()
+    finally:
+        store.close()
 
 
 @needs_bwrap

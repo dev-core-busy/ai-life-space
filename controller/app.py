@@ -10,6 +10,7 @@ import time
 import logging
 import shutil
 import signal
+import sqlite3
 from datetime import datetime
 
 from lifespace import protocol
@@ -22,6 +23,7 @@ from .cron import naechster as naechster_lauf
 from .cron import parse as parse_cron
 from .events import EventBus, EventError, matches as topic_matches
 from .gitstore import GitError, LifeSpaceGit
+from .lernstand import Lernstaende, LernstandError
 from .hardware import HardwareError, HardwareHub, pcm_to_wav
 from .internet import Blocked, InternetError, InternetProxy
 from .ipc import CallContext, RpcError, RpcServer
@@ -55,6 +57,7 @@ class Controller:
         self.sandbox = SandboxManager(cfg, start_guard=self._start_block)
         self.git = LifeSpaceGit(cfg.git_dir, cfg.life_space_dir)
         self.store = Store(cfg.data_dir / "lifespace.sqlite")
+        self.lernstaende = Lernstaende(self.store, cfg.data_dir / "lernstaende")
         self.approvals = ApprovalManager(cfg.freigabe, publish=lambda t, d: self.events.publish(t, d, von="controller"))
         self.internet = InternetProxy(cfg.internet, cfg.data_dir, self.llm, self.approvals)
         self.hardware = HardwareHub(cfg.hardware, cfg.data_dir,
@@ -104,6 +107,7 @@ class Controller:
         if self.mount.enabled:
             self._tasks.append(asyncio.create_task(self._watch_mount(), name="mount-watch"))
         self._tasks.append(asyncio.create_task(self._scheduler(), name="zeitplan"))
+        self._tasks.append(asyncio.create_task(self.lernstaende_aufraeumen(), name="lernstaende-aufraeumen"))
         self._tasks.append(asyncio.create_task(self.updater.loop(), name="aktualisierung"))
         self._tasks.append(asyncio.create_task(self._dauerbetrieb(), name="dauerbetrieb"))
         self._tasks.append(asyncio.create_task(self._messreihen(), name="messreihen"))
@@ -242,6 +246,16 @@ class Controller:
                 await self.run_schedule(datetime.now().replace(second=0, microsecond=0))
             except Exception:  # noqa: BLE001 – der Zeitplan darf nie enden
                 log.exception("Zeitplan")
+            if datetime.now().minute == 0:
+                await self.lernstaende_aufraeumen()
+
+    async def lernstaende_aufraeumen(self):
+        """Lernstände älter als 30 Tage lokal löschen (stündlich und beim Start)."""
+        try:
+            if geloescht := await asyncio.to_thread(self.lernstaende.aufraeumen):
+                log.info("Lernstände älter als 30 Tage gelöscht: %s", ", ".join(geloescht))
+        except Exception:  # noqa: BLE001
+            log.exception("Lernstände aufräumen")
 
     # -- Globale Pause --------------------------------------------------------
     def _lade_pause(self) -> dict | None:
@@ -1090,15 +1104,34 @@ class Controller:
         return await self.git.status()
 
     async def _a_git_commit(self, ctx, params):
+        """Commit von life-space/; mit ``gedaechtnis`` (Standard) wird der Lernstand – das
+        Gedächtnis der Skripte – daneben gesichert. Hat sich nur der Lernstand geändert, entsteht
+        ein Commit ohne Dateiänderung."""
         self._git_ready()
+        mit_gedaechtnis = params.get("gedaechtnis", True) is not False
+        tmp = None
         try:
-            return await self.git.commit(str(params.get("nachricht") or ""))
-        except GitError as exc:
+            leer = False
+            if mit_gedaechtnis:
+                leer = self.lernstaende.geaendert()
+                tmp, kennung = await asyncio.to_thread(self.lernstaende.vorbereiten)
+            r = await self.git.commit(str(params.get("nachricht") or ""), leer_erlaubt=leer)
+            if tmp and r.get("commit"):
+                r["gedaechtnis"] = await asyncio.to_thread(self.lernstaende.festlegen, tmp, kennung, r["commit"])
+                tmp = None
+            return r
+        except (GitError, LernstandError, OSError, sqlite3.Error) as exc:
             raise _err(exc) from exc
+        finally:
+            if tmp:
+                self.lernstaende.verwerfen(tmp)
 
     async def _a_git_log(self, ctx, params):
         self._git_ready()
-        return await self.git.log(int(params.get("limit", 20)))
+        eintraege = await self.git.log(int(params.get("limit", 20)))
+        for e in eintraege:
+            e["gedaechtnis"] = self.lernstaende.hat(e["commit"])
+        return eintraege
 
     async def _a_git_diff(self, ctx, params):
         self._git_ready()
@@ -1111,9 +1144,16 @@ class Controller:
         self._git_ready()
         if self.sandbox.any_running():
             raise RpcError(protocol.CONTROLLER_ERROR, "Rollback nur, wenn kein Skript läuft")
+        mit_gedaechtnis = bool(params.get("gedaechtnis"))
         try:
-            return await self.git.rollback(str(params.get("commit") or ""), bool(params.get("verwerfen")))
-        except GitError as exc:
+            h = await self.git.resolve(str(params.get("commit") or ""))
+            if mit_gedaechtnis and not self.lernstaende.hat(h):
+                raise LernstandError(f"Zu Commit {h[:10]} gibt es keinen gesicherten Lernstand")
+            r = await self.git.rollback(h, bool(params.get("verwerfen")))
+            if mit_gedaechtnis:
+                r["gedaechtnis"] = await asyncio.to_thread(self.lernstaende.wiederherstellen, h)
+            return r
+        except (GitError, LernstandError, OSError, sqlite3.Error) as exc:
             raise _err(exc) from exc
 
     # Netzlaufwerk

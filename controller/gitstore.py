@@ -66,17 +66,20 @@ class LifeSpaceGit:
         out = await self._git("status", "--porcelain=v1", "-uall")
         return [{"status": line[:2].strip(), "pfad": line[3:]} for line in out.splitlines() if line]
 
-    async def commit(self, message: str) -> dict:
+    async def commit(self, message: str, leer_erlaubt: bool = False) -> dict:
+        """``leer_erlaubt``: auch ohne Dateiänderung committen (z. B. wenn sich nur der Lernstand
+        geändert hat, der neben dem Commit gesichert wird)."""
         message = (message or "").strip()
         if not message:
             raise GitError("Commit-Nachricht fehlt")
         async with self._lock:
             await self._git("add", "-A")
-            if not (await self._git("status", "--porcelain=v1")).strip():
+            dateien = bool((await self._git("status", "--porcelain=v1")).strip())
+            if not dateien and not leer_erlaubt:
                 return {"commit": None, "hinweis": "Keine Änderungen – nichts zu committen"}
-            await self._git("commit", "-q", "--no-verify", "-m", message)
+            await self._git("commit", "-q", "--no-verify", "--allow-empty", "-m", message)
             h = (await self._git("rev-parse", "HEAD")).strip()
-        return {"commit": h, "nachricht": message}
+        return {"commit": h, "nachricht": message, "dateien_geaendert": dateien}
 
     async def log(self, limit: int = 20) -> list[dict]:
         if not await self._has_head():
@@ -93,7 +96,7 @@ class LifeSpaceGit:
                 cur["statistik"] = line.strip()
         return entries
 
-    async def _resolve(self, commit: str) -> str:
+    async def resolve(self, commit: str) -> str:
         if not _COMMIT_RE.match(commit or ""):
             raise GitError(f"Ungültige Commit-Kennung: {commit!r}")
         out = await self._git("rev-parse", "-q", "--verify", f"{commit}^{{commit}}", check=False)
@@ -104,7 +107,7 @@ class LifeSpaceGit:
     async def diff(self, commit: str | None = None) -> str:
         """Ohne Commit: offene Änderungen gegenüber dem letzten Commit. Mit Commit: dessen Änderungen."""
         if commit:
-            h = await self._resolve(commit)
+            h = await self.resolve(commit)
             return await self._git("show", "--stat", "--patch", "--format=%H%n%ad%n%n    %s%n", h)
         async with self._lock:                   # ändert den Index – nicht gleichzeitig mit Commit/Rollback
             await self._git("add", "-A", "--intent-to-add")
@@ -113,7 +116,7 @@ class LifeSpaceGit:
             return await self._git("diff", "--stat", "--patch")
 
     async def rollback(self, commit: str, verwerfen: bool = False) -> dict:
-        h = await self._resolve(commit)
+        h = await self.resolve(commit)
         async with self._lock:
             offen = await self.status()
             if offen and not verwerfen:

@@ -74,6 +74,12 @@ Spezifikation: [`projekt-anweisung.md`](projekt-anweisung.md) · Version: [`VERS
   (`nie` | `bei_fehler` | `immer`, mit Obergrenze und wachsender Wartezeit).
 - **Versionierung** von `life-space/` nur durch den Controller und nur manuell; das Git-Verzeichnis
   liegt in `data/`. Rollback setzt den Stand zurück, ohne die Historie umzuschreiben.
+  Zu jedem Commit sichert der Controller den **Lernstand** (Gedächtnis der Skripte: Gewichtungen,
+  Kalibrierung, Einsichten, Ziele …) nach `data/lernstaende/<commit>.sqlite`; hat sich nur der
+  Lernstand geändert, entsteht ein Commit ohne Dateiänderung (`--ohne-gedaechtnis` schaltet das ab).
+  Ein Rollback setzt das Gedächtnis nur auf Wunsch mit zurück (`rollback COMMIT --gedaechtnis`,
+  Oberfläche fragt nach); der aktuelle Lernstand wird vorher als `vor-rollback-*.sqlite` gesichert.
+  Lernstände werden nach 30 Tagen lokal gelöscht (stündliche Prüfung); `rollback --gedaechtnis` geht nur, solange es den Lernstand gibt.
 - **Netzlaufwerk** (NFS/CIFS) optional für `life-space/`; fehlt es, starten keine Skripte.
 - **Default- und Fallback-LLM**: Ist das Default nicht erreichbar, springt das Fallback ein.
   Modellnamen dynamisch – bietet ein Anbieter nur ein Modell an, wird es verwendet. Funktionsumfang

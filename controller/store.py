@@ -131,6 +131,45 @@ class Store:
         scored.sort(key=lambda x: (-x[0], -x[1]))
         return [{"key": k, "value": v, "treffer": s} for s, _, k, v in scored[:limit]]
 
+    def mem_kennung(self) -> dict:
+        """Kurzer Fingerabdruck des Gedächtnisses (Anzahl, letzte Änderung) zum Erkennen von Änderungen."""
+        n, zuletzt = self._q("SELECT COUNT(*), MAX(updated) FROM memory")[0]
+        return {"eintraege": n, "zuletzt": zuletzt}
+
+    def mem_exportieren(self, ziel: Path) -> dict:
+        """Kopiert die Tabelle ``memory`` vollständig in eine eigene SQLite-Datei (Lernstand)."""
+        ziel.unlink(missing_ok=True)
+        with self._lock:                   # ein konsistenter Stand: Lesen und Kennung unter einer Sperre
+            zeilen = self._db.execute("SELECT script, key, value, updated FROM memory").fetchall()
+            kennung = self.mem_kennung()
+        db = sqlite3.connect(ziel)
+        try:
+            db.execute("CREATE TABLE memory (script TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, "
+                       "updated REAL NOT NULL, PRIMARY KEY (script, key))")
+            db.executemany("INSERT INTO memory VALUES (?,?,?,?)", zeilen)
+            db.commit()
+        finally:
+            db.close()
+        return kennung
+
+    def mem_importieren(self, quelle: Path) -> int:
+        """Ersetzt das gesamte Gedächtnis atomar durch einen Lernstand; liefert die Anzahl Einträge."""
+        db = sqlite3.connect(f"file:{quelle}?mode=ro", uri=True)
+        try:
+            zeilen = db.execute("SELECT script, key, value, updated FROM memory").fetchall()
+        finally:
+            db.close()
+        with self._lock:
+            try:
+                self._db.execute("BEGIN IMMEDIATE")
+                self._db.execute("DELETE FROM memory")
+                self._db.executemany("INSERT INTO memory (script, key, value, updated) VALUES (?,?,?,?)", zeilen)
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+        return len(zeilen)
+
     def mem_overview(self) -> list[dict]:
         rows = self._q("SELECT script, COUNT(*), MAX(updated) FROM memory GROUP BY script ORDER BY script")
         return [{"skript": s, "eintraege": n, "geaendert": u} for s, n, u in rows]

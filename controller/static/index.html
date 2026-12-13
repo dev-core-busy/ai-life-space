@@ -1018,9 +1018,9 @@ async function loadGit() {
   const log = await act(() => rpc("git.log", {limit: 50}));
   if (log) $("#git-log").innerHTML = log.map(c => `<tr>
       <td class="mono">${esc(c.kurz)}</td><td>${new Date(c.datum).toLocaleString("de-DE")}</td>
-      <td>${esc(c.nachricht)}</td><td class="muted">${esc(c.statistik)}</td>
+      <td>${esc(c.nachricht)}</td><td class="muted">${esc(c.statistik)}${c.gedaechtnis ? '<br><span title="Zu diesem Commit ist das Gedächtnis der Skripte (Gelerntes, Gewichtungen, Kalibrierung) gesichert">mit Lernstand</span>' : ""}</td>
       <td><div class="row"><button class="btn" onclick="showDiff('${c.commit}')">Diff</button>
-        <button class="btn danger" onclick="rollback('${c.commit}','${esc(c.kurz)}')">Rollback</button></div></td></tr>`).join("")
+        <button class="btn danger" onclick="rollback('${c.commit}','${esc(c.kurz)}',${c.gedaechtnis ? "true" : "false"})">Rollback</button></div></td></tr>`).join("")
     || '<tr><td colspan="5" class="muted">Noch keine Commits</td></tr>';
 }
 async function showDiff(commit) {
@@ -1031,19 +1031,22 @@ async function showDiff(commit) {
   $("#diff").innerHTML = renderDiff(r.diff || "(keine Unterschiede)");
   $("#diffpanel").scrollIntoView({behavior: "smooth"});
 }
-async function rollback(commit, kurz) {
+async function rollback(commit, kurz, hatLernstand) {
   if (!confirm(`life-space/ auf den Stand von ${kurz} zurücksetzen?`)) return;
-  try { await rpc("git.rollback", {commit}); }
+  const gedaechtnis = hatLernstand && confirm(`Auch den Lernstand (Gedächtnis, Gewichtungen, Kalibrierung) auf ${kurz} zurücksetzen?\n\n`
+    + "OK = ja (der aktuelle Lernstand wird vorher gesichert), Abbrechen = nur die Dateien.");
+  let r;
+  try { r = await rpc("git.rollback", {commit, gedaechtnis}); }
   catch (e) {
     if (!/nicht committete/.test(e.message)) return toast(e.message, true);
     if (!confirm(e.message + "\n\nÄnderungen verwerfen und trotzdem zurücksetzen?")) return;
-    if (!await act(() => rpc("git.rollback", {commit, verwerfen: true}))) return;
+    if (!(r = await act(() => rpc("git.rollback", {commit, verwerfen: true, gedaechtnis})))) return;
   }
-  toast(`Stand ${kurz} wiederhergestellt – zum Festhalten committen`); loadGit();
+  toast(`Stand ${kurz} wiederhergestellt${r && r.gedaechtnis ? ` samt Lernstand (${r.gedaechtnis.eintraege} Einträge)` : ""} – zum Festhalten committen`); loadGit();
 }
 $("#commit-btn").onclick = async () => {
   const r = await act(() => rpc("git.commit", {nachricht: $("#commit-msg").value}),
-                      r => r.commit ? `Commit ${r.commit.slice(0, 10)} angelegt` : r.hinweis);
+                      r => r.commit ? `Commit ${r.commit.slice(0, 10)} angelegt${r.gedaechtnis ? ` samt Lernstand (${r.gedaechtnis.eintraege} Einträge)` : ""}` : r.hinweis);
   if (r) { $("#commit-msg").value = ""; loadGit(); }
 };
 $("#diff-open").onclick = () => showDiff(null);

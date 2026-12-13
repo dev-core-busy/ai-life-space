@@ -11,10 +11,11 @@
   pip-install SPEC      Paket in die Sandbox-venv installieren
   pip-list              Installierte Pakete
   git-status            Offene Änderungen in life-space/
-  commit -m TEXT        Stand von life-space/ committen (nur manuell)
+  commit -m TEXT [--ohne-gedaechtnis]   Stand von life-space/ samt Lernstand committen (nur manuell)
   git-log [-n N]        Historie
   diff [COMMIT]         Offene Änderungen bzw. Änderungen eines Commits
-  rollback COMMIT [--verwerfen]   life-space/ auf einen Commit zurücksetzen
+  rollback COMMIT [--verwerfen] [--gedaechtnis]   life-space/ (und auf Wunsch den Lernstand)
+                        auf einen Commit zurücksetzen
   mount-status | mount | umount   Netzlaufwerk
   optimierungen [NAME]  Historie der Selbstoptimierung
   zuruecknehmen ID      Angenommene Selbständerung zurücknehmen
@@ -62,13 +63,16 @@ def main(argv=None):
         sub.add_parser(name).add_argument("name")
     sub.add_parser("llm-test").add_argument("prompt", nargs="?", default="")
     sub.add_parser("git-status")
-    sub.add_parser("commit").add_argument("-m", "--nachricht", required=True)
+    cm = sub.add_parser("commit")
+    cm.add_argument("-m", "--nachricht", required=True)
+    cm.add_argument("--ohne-gedaechtnis", action="store_true", help="Lernstand nicht mitsichern")
     gl = sub.add_parser("git-log")
     gl.add_argument("-n", type=int, default=20)
     sub.add_parser("diff").add_argument("commit", nargs="?", default="")
     rb = sub.add_parser("rollback")
     rb.add_argument("commit")
     rb.add_argument("--verwerfen", action="store_true")
+    rb.add_argument("--gedaechtnis", action="store_true", help="auch den Lernstand zurücksetzen")
     for name in ("mount-status", "mount", "umount"):
         sub.add_parser(name)
     sub.add_parser("optimierungen").add_argument("name", nargs="?", default="")
@@ -112,10 +116,12 @@ def main(argv=None):
         "manifest": ("script.manifest", {"name": getattr(args, "name", None)}),
         "llm-test": ("llm.test", {"prompt": getattr(args, "prompt", "")}),
         "git-status": ("git.status", {}),
-        "commit": ("git.commit", {"nachricht": getattr(args, "nachricht", "")}),
+        "commit": ("git.commit", {"nachricht": getattr(args, "nachricht", ""),
+                                  "gedaechtnis": not getattr(args, "ohne_gedaechtnis", False)}),
         "git-log": ("git.log", {"limit": getattr(args, "n", 20)}),
         "rollback": ("git.rollback", {"commit": getattr(args, "commit", ""),
-                                      "verwerfen": getattr(args, "verwerfen", False)}),
+                                      "verwerfen": getattr(args, "verwerfen", False),
+                                      "gedaechtnis": getattr(args, "gedaechtnis", False)}),
         "optimierungen": ("optimierung.list", {"skript": getattr(args, "name", "")}),
         "zuruecknehmen": ("optimierung.zuruecknehmen", {"id": getattr(args, "id", 0)}),
         "ereignis": ("events.publish", {"topic": getattr(args, "thema", ""),
