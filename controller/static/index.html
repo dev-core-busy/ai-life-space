@@ -105,6 +105,8 @@
   .panel { margin-bottom: 16px; }
   .panel h2 { font-size: 14px; margin: 0 0 10px; }
   table { width: 100%; border-collapse: collapse; }
+  table.fest { table-layout: fixed; }   /* feste Spaltenbreiten, lange URLs brechen um statt die Tabelle zu sprengen */
+  table.fest td.umbruch { overflow-wrap: anywhere; }
   th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
   th { color: var(--muted); font-weight: 500; font-size: 12px; }
   tr.sel td { background: color-mix(in srgb, var(--accent) 8%, transparent); }
@@ -335,7 +337,8 @@
           <input id="in-filter" placeholder="Suche in URL/Begründung" style="width:240px;margin-left:auto">
           <select id="in-status" style="width:auto"><option value="">alle</option><option>ERLAUBT</option><option>BLOCKIERT</option><option>FEHLER</option></select>
           <button class="btn" id="in-reload">Aktualisieren</button></div>
-        <table style="margin-top:10px"><thead><tr><th>Zeit</th><th>Skript</th><th>URL</th><th>Status</th><th>Quelle</th><th>Begründung</th><th>HTTP</th></tr></thead>
+        <table class="fest" style="margin-top:10px"><colgroup><col style="width:12%"><col style="width:8%"><col style="width:36%"><col style="width:10%"><col style="width:8%"><col><col style="width:6%"></colgroup>
+          <thead><tr><th>Zeit</th><th>Skript</th><th>URL</th><th>Status</th><th>Quelle</th><th>Begründung</th><th>HTTP</th></tr></thead>
           <tbody id="in-hist"></tbody></table>
       </div>
       <div class="panel">
@@ -1223,9 +1226,9 @@ async function loadInternet() {
   }
   const hist = await act(() => rpc("internet.verlauf", {limit: 300, status: $("#in-status").value, suche: $("#in-filter").value}));
   if (hist) $("#in-hist").innerHTML = hist.map(h => `<tr><td>${fmtTime(h.ts)}</td><td>${esc(h.script || "")}</td>
-      <td class="mono" style="max-width:380px;overflow-wrap:anywhere">${esc(h.url)}</td>
+      <td class="mono umbruch">${esc(h.url)}</td>
       <td><span class="badge ${IN_STATUS[h.status] || ""}">${esc(h.status)}</span></td><td>${esc(h.quelle || "")}</td>
-      <td>${esc(h.begruendung || "")}</td><td class="mono">${h.http_status ?? ""}</td></tr>`).join("")
+      <td class="umbruch">${esc(h.begruendung || "")}</td><td class="mono">${h.http_status ?? ""}</td></tr>`).join("")
     || '<tr><td colspan="7" class="muted">Noch keine Abrufe</td></tr>';
   const vs = await act(() => rpc("internet.urteile"));
   if (vs) $("#in-verdicts").innerHTML = vs.map(v => `<tr><td class="mono">${esc(v.domain)}</td>
