@@ -6,8 +6,8 @@ services:
       args:
         UID: ${LIFESPACE_UID:-1000}
         GID: ${LIFESPACE_GID:-1000}
-    image: ai-life-space:latest
-    container_name: ai-life-space
+    image: ${LIFESPACE_NAME:-ai-life-space}:latest
+    container_name: ${LIFESPACE_NAME:-ai-life-space}
     init: true
     # Startet mit Docker automatisch und nach einem Absturz des Containers neu.
     restart: always
@@ -38,7 +38,7 @@ services:
   # Einstellungen: scripts/searxng-einrichten.sh → config/searxng/settings.yml (gitignored)
   searxng:
     image: searxng/searxng:latest
-    container_name: ai-life-space-searxng
+    container_name: ${LIFESPACE_NAME:-ai-life-space}-searxng
     restart: always
     volumes:
       - ./config/searxng:/etc/searxng

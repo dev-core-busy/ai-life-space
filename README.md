@@ -7,6 +7,37 @@ Der Controller ist eine Weboberfläche; das ganze System läuft in einem Docker-
 
 Spezifikation: [`projekt-anweisung.md`](projekt-anweisung.md) · Version: [`VERSION`](VERSION)
 
+## Installation (ein Befehl)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dev-core-busy/ai-life-space/main/install.sh | bash
+```
+
+Der Installer ([`install.sh`](install.sh)) richtet ein Linux-System vollständig und betriebsfertig
+ein: Er installiert bei Bedarf git, curl und Docker (offizielles Skript von get.docker.com) samt
+Compose-Plugin, lädt das Projekt nach `~/ai-life-space` (als root: `/opt/ai-life-space`), legt
+`config/controller.toml`, eine leere `config/secrets.toml` und die eigene **SearXNG-Instanz**
+(Einstellungen mit eigenem geheimen Schlüssel, JSON-Ausgabe für den Controller) an, baut das Image,
+startet beide Container (`restart: always`) und prüft Controller und Websuche. Die
+Selbstaktualisierung ist eingeschaltet: Neue Stände von `main` werden über HTTPS geholt und nur mit
+gültiger Signatur übernommen. Danach unter
+**Konfiguration → LLM** Anbieter, Modell und API-Schlüssel eintragen – bis dahin läuft das Testmodell
+`fake`. Geheimnisse liefert der Installer nicht mit.
+
+Erneut ausführen = aktualisieren; Konfiguration, Daten und `life-space/` bleiben erhalten.
+Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_PORT=9090 bash`:
+
+| Variable | Standard | Bedeutung |
+|---|---|---|
+| `LIFESPACE_DIR` | `~/ai-life-space` | Installationsverzeichnis |
+| `LIFESPACE_BIND` | `127.0.0.1` | Adresse der Oberfläche – sie hat **keine Anmeldung**, `0.0.0.0` nur im vertrauenswürdigen Netz |
+| `LIFESPACE_PORT` | `8080` | Port der Oberfläche |
+| `LIFESPACE_NAME` | `ai-life-space` | Name der Container (mehrere Installationen auf einem Rechner) |
+| `LIFESPACE_REF` | `main` | Zweig oder Tag, z. B. `v0.10.13` |
+| `LIFESPACE_DOCKER_INSTALL` | `1` | `0` = Docker nicht automatisch installieren |
+| `LIFESPACE_AUTOUPDATE` | `1` | Selbstaktualisierung von GitHub (HTTPS, nur signierte Commits); `0` = aus |
+
+
 ## Stand 0.10
 
 - **Weboberfläche** (http://127.0.0.1:8080/, Bereiche als Klapp-Container, Hell/Dunkel): Skripte starten/beenden mit Live-Status und
@@ -89,11 +120,12 @@ Spezifikation: [`projekt-anweisung.md`](projekt-anweisung.md) · Version: [`VERS
 - **Pakete** installiert der Controller in `data/venv`, die read-only in der Sandbox liegt.
 - **Audit-Log** (SQLite) aller Aufrufe, des LLM-Verbrauchs und der Paketinstallationen.
 
-## Start mit Docker
+## Start mit Docker (von Hand)
 
 ```bash
 cp config/controller.example.toml config/controller.toml  # [llm] provider, model, api_url …
 cp config/secrets.example.toml config/secrets.toml        # API-Key eintragen
+scripts/searxng-einrichten.sh                             # eigene SearXNG-Instanz
 docker compose up -d --build
 # → http://127.0.0.1:8080/   (aus dem Netz: LIFESPACE_BIND=0.0.0.0 docker compose up -d)
 ```

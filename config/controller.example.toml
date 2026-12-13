@@ -119,10 +119,11 @@ nice = 10                 # CPU-Priorität 0 … 19
 
 [aktualisierung]
 # Automatisch auf den GitHub-Stand aktualisieren – nur Commits mit gültiger Signatur
-# (geprüft gegen deploy/allowed_signers der laufenden Version). Deploy-Key (read-only) und
-# GitHub-Hostschlüssel liegen gitignored unter config/.
+# (geprüft gegen deploy/allowed_signers der laufenden Version). Das öffentliche Repository wird
+# über HTTPS geholt (vom Installer eingeschaltet). Für SSH (git@github.com:…) liegen Deploy-Key
+# (read-only) und GitHub-Hostschlüssel gitignored unter config/ (schluessel, known_hosts).
 aktiv = false
-repo = "git@github.com:dev-core-busy/ai-life-space.git"
+repo = "https://github.com/dev-core-busy/ai-life-space.git"
 zweig = "main"
 intervall_min = 15
 schluessel = "config/update_deploy.key"

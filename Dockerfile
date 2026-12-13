@@ -12,12 +12,14 @@ RUN apt-get update \
 # Controller läuft unprivilegiert; nur das Mount-Hilfsskript darf er per sudo aufrufen.
 # audio/video: Zugriff auf durchgereichte Geräte (/dev/snd, /dev/video*) – nur der Controller,
 # die Sandbox sieht kein /dev.
-RUN groupadd -g "${GID}" lifespace \
+RUN (getent group "${GID}" >/dev/null && groupmod -n lifespace "$(getent group "${GID}" | cut -d: -f1)" || groupadd -g "${GID}" lifespace) \
  && useradd -m -u "${UID}" -g "${GID}" -G audio,video -s /bin/bash lifespace
 # Skripte laufen als eigener Benutzer "skript": keine Geräte-Gruppen, nur die gemeinsame Gruppe
 # "lifespace" (Zugriff auf life-space/ und den IPC-Socket). Start und Signale nur über feste
 # Root-Hilfsskripte, die ausschließlich bwrap starten bzw. nur Prozesse von "skript" signalisieren.
-RUN useradd -M -u 1001 -g "${GID}" -s /usr/sbin/nologin skript
+# UID 1001, außer der Controller-Benutzer hat sie schon.
+RUN skript_uid=1001; [ "${UID}" = 1001 ] && skript_uid=1002; \
+    useradd -M -u "$skript_uid" -g "${GID}" -s /usr/sbin/nologin skript
 COPY scripts/mount-helper.sh /usr/local/sbin/ai-life-space-mount
 COPY scripts/sandbox-run.sh /usr/local/sbin/ai-life-space-run
 COPY scripts/sandbox-signal.sh /usr/local/sbin/ai-life-space-signal

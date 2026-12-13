@@ -9,7 +9,8 @@ if [[ -f "$ziel" ]]; then
     echo "Vorhanden: $ziel"
     exit 0
 fi
-schluessel=$(python3 -c "import secrets; print(secrets.token_hex(32))")
+# Ohne Python (der Installer läuft auf frischen Systemen): 32 Zufallsbytes als Hex.
+schluessel=$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
 cat > "$ziel" <<YAML
 # Eigene SearXNG-Instanz für ai-life-space – nur intern im Compose-Netz erreichbar.
 use_default_settings: true

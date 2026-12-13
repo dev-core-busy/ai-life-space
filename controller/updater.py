@@ -1,8 +1,9 @@
 """Automatische Aktualisierung vom GitHub-Stand – nur mit gültiger Commit-Signatur.
 
 Ablauf (``Updater.check_and_install``):
-1. ``git fetch`` des Zweigs in ein eigenes Repo unter ``data/update/repo.git``
-   (Read-only-Deploy-Key, GitHub-Hostschlüssel aus ``config/github_known_hosts``).
+1. ``git fetch`` des Zweigs in ein eigenes Repo unter ``data/update/repo.git`` – öffentlich über
+   HTTPS, oder per SSH (``git@…``) mit Read-only-Deploy-Key und GitHub-Hostschlüssel aus
+   ``config/github_known_hosts``. Vertrauen kommt in beiden Fällen nur aus der Signaturprüfung.
 2. Ist der Zweig-Stand neu: Signatur prüfen – gegen ``deploy/allowed_signers`` der GERADE
    LAUFENDEN Version (ein neuer Stand kann sich so nicht selbst vertrauenswürdig machen).
 3. Stand nach ``data/update/code/<commit>`` auspacken; geänderte Abhängigkeiten bekommen eine
@@ -34,7 +35,7 @@ RESTART_EXIT_CODE = 75
 @dataclass
 class AktualisierungConfig:
     aktiv: bool = False
-    repo: str = "git@github.com:dev-core-busy/ai-life-space.git"
+    repo: str = "https://github.com/dev-core-busy/ai-life-space.git"   # git@… = SSH mit Deploy-Key
     zweig: str = "main"
     intervall_min: int = 15
     schluessel: str = "config/update_deploy.key"
