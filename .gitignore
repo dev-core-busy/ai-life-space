@@ -12,6 +12,7 @@
 /config/*.key
 /config/*.key.pub
 /config/github_known_hosts
+/config/searxng/
 /config/.*.tmp*
 
 # Python

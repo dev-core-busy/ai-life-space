@@ -19,7 +19,7 @@ Spezifikation: [`projekt-anweisung.md`](projekt-anweisung.md) · Version: [`VERS
 - **Internet-Proxy:** `lifespace.web.fetch(url)` (Text oder Rohinhalt) und `lifespace.web.search(...)`.
   Jede Domain – auch bei Weiterleitungen – wird geprüft: manuelle Festlegung, Blocklisten (HaGeZi TIF,
   URLhaus), KI-Bewertung durch das LLM (je Domain zwischengespeichert). Verlauf und Urteile in der
-  Oberfläche. Suche: DuckDuckGo (ohne Key, lehnt automatisierte Anfragen aber oft ab), SearXNG oder Brave.
+  Oberfläche. Suche: eigene SearXNG-Instanz (Compose-Dienst), Ersatz Wikipedia-API; optional Brave.
 - **Bewusstseins-orientierte Architektur (0.10):** Das System läuft dauerhaft und lernt fortlaufend.
   Umgesetzt sind die Indikator-Eigenschaften führender Bewusstseinstheorien (Butlin, Long u. a. 2023;
   [`docs/bewusstsein-indikatoren.md`](docs/bewusstsein-indikatoren.md)): Global Workspace mit Engpass

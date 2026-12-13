@@ -102,8 +102,16 @@ def konsolidiere():
     return weg
 
 
+ANSTOSS_ABSTAND_S = 1800
+
+
 def main():
     anlass = lifespace.events.trigger()
+    if anlass:
+        letzter = kg.selbst("letzter_anstoss", 0) or 0
+        if kg.jetzt() - letzter < ANSTOSS_ABSTAND_S:
+            return                          # höchstens alle 30 Minuten (Schutz vor Rückkopplung)
+        kg.setze_selbst("letzter_anstoss", kg.jetzt())
     if anlass and (anlass.get("data") or {}).get("key"):
         lerne_aus_misserfolg(anlass["data"]["key"])
     summe = bewerte_neue()
@@ -113,6 +121,9 @@ def main():
         reflektiere("Anstoß" if anlass else ("Nacht" if nachts else "Schwelle"))
         stand = 0
     kg.setze_selbst("wichtigkeit_seit_reflexion", stand)
+    archiviert = kg.einsichten_begrenzen()
+    if archiviert:
+        print(f"{archiviert} schwache Einsichten archiviert", flush=True)
     if nachts:
         print(f"Konsolidiert, vergessen: {konsolidiere()}", flush=True)
 

@@ -26,8 +26,21 @@ services:
     # Nur für das optionale Netzlaufwerk (mount im Container über das Hilfsskript):
     cap_add:
       - SYS_ADMIN
+    depends_on:
+      - searxng
     # Hardware: echte Geräte durchreichen (nur vorhandene eintragen – sonst startet der Container nicht).
     # Danach in der Oberfläche unter "Hardware" die Quelle von "Simulation" auf ALSA bzw. V4L2 stellen.
     # devices:
     #   - /dev/snd:/dev/snd          # Mikrofon/Lautsprecher (ALSA)
     #   - /dev/video0:/dev/video0    # Kamera
+
+  # Eigene Metasuchmaschine für lifespace.web.search – nur intern erreichbar (keine Ports nach außen).
+  # Einstellungen: scripts/searxng-einrichten.sh → config/searxng/settings.yml (gitignored)
+  searxng:
+    image: searxng/searxng:latest
+    container_name: ai-life-space-searxng
+    restart: always
+    volumes:
+      - ./config/searxng:/etc/searxng
+    environment:
+      - SEARXNG_BASE_URL=http://searxng:8080/

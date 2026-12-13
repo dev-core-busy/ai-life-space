@@ -45,13 +45,24 @@ def anlass_im_leerlauf() -> str:
     return "Was erlebe ich gerade, und was möchte ich als Nächstes verstehen?"
 
 
+def zu_aehnlich(text: str, frueher: list[dict]) -> bool:
+    a = set(kg.stichwoerter(text, 15))
+    for g in frueher[-8:]:
+        b = set(kg.stichwoerter(g.get("gedanke", ""), 15))
+        if a and b and len(a & b) / len(a | b) > 0.45:
+            return True
+    return False
+
+
 def denke(anlass: str, kette: int):
     strom = kg.selbst("gedankenstrom", []) or []
     antwort = kg.frage_json(
         f"{kg.KERN}\n\n{kg.innenwelt()}\n\nAnlass: {anlass}\n\n"
-        "Denke EINEN nächsten Gedanken in der Ich-Form (innere Sprache, 1–2 Sätze). Er soll an das "
-        "Bisherige anschließen und dich weiterbringen: eine Frage, ein Plan, eine Bewertung, eine "
-        "Erinnerung oder ein Gedanke über dich selbst. Wenn daraus etwas zu tun folgt, nenne es als absicht. "
+        "Denke EINEN nächsten Gedanken in der Ich-Form (innere Sprache, 1–2 Sätze). Er soll dich "
+        "weiterbringen: eine Frage über die Welt oder Menschen, ein Plan, eine Bewertung, eine Erinnerung "
+        "oder ein Gedanke über dich selbst. Kein Grübeln über interne Verwaltung (Ziel-IDs, Warteschlangen, "
+        "Puffer, Validierung) und keine Wiederholung der letzten Gedanken – wechsle lieber das Thema. "
+        "Wenn daraus etwas zu tun folgt, nenne es als absicht. "
         '{"gedanke": "…", "art": "frage|plan|erinnerung|bewertung|selbstbezug|vorstellung", '
         '"salienz": 0.0-1.0, "gewissheit": 0.0-1.0, "absicht": ""}', {})
     if not isinstance(antwort, dict) or not antwort.get("gedanke"):
@@ -61,6 +72,9 @@ def denke(anlass: str, kette: int):
     except (TypeError, ValueError):
         sal = 0.4
     art = str(antwort.get("art") or "gedanke")
+    if zu_aehnlich(str(antwort["gedanke"]), strom):
+        kg.zaehle("strom", "verworfen_wiederholung")
+        return False
     gedanke = {"gedanke": str(antwort["gedanke"])[:600], "art": art, "salienz": sal, "kette": kette,
                "zeit": kg.jetzt(), "anlass": anlass[:200]}
     kg.setze_selbst("gedankenstrom", (strom + [gedanke])[-30:])
@@ -69,6 +83,7 @@ def denke(anlass: str, kette: int):
         "absicht": str(antwort.get("absicht") or "")[:400], "realitaet": "vorstellung", "kette": kette,
         "gewissheit": antwort.get("gewissheit")})
     kg.zaehle("strom", "gedanken")
+    return True
 
 
 def main():
@@ -87,7 +102,8 @@ def main():
             time.sleep(MIN_ABSTAND_S - (time.time() - letzter))
         try:
             if ev is None:
-                denke(anlass_im_leerlauf(), 0)
+                if denke(anlass_im_leerlauf(), 0) is False:
+                    denke(anlass_im_leerlauf(), 0)        # einmal mit anderem Anlass
             else:
                 d = ev.get("data") or {}
                 eigen = d.get("quelle") == "strom"

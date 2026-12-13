@@ -2,5 +2,5 @@ einstiegspunkt: main.py
 ziel: Eigene Lernziele erzeugen (interessant, lernbar, neu) und nach Lernfortschritt auswählen
 messwert: Lernfortschritt je Kategorie (Δ Erfolgsquote) pro Zeit
 zeitplan: "*/30 * * * *"
-ausloeser: [antrieb.impuls]
+ausloeser: [antrieb.impuls, neugier.anregung]
 limits: {ram_mb: 512}

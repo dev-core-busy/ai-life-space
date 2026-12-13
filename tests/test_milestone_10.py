@@ -133,3 +133,22 @@ def test_removed_example_archived_and_start_view(make_config, controller_factory
     assert start["dauer"][0]["art"] == "dauerhaft"
     assert start["plan"][0]["art"] == "zeitplan" and start["plan"][0]["naechster"]
     assert start["reiz"][0] == {"art": "ereignis", "themen": ["tuer.*"]}
+
+
+def test_feedback_loop_brakes(ext):
+    """Tagesgrenze für eigene Ziele, Einsichten-Obergrenze, Aufräumen ins Archiv."""
+    import time as _t
+    keys = [kg.ziel_anlegen(f"Ziel {i}", quelle="neugier") for i in range(kg.EIGENE_ZIELE_PRO_TAG + 3)]
+    assert all(keys[:kg.EIGENE_ZIELE_PRO_TAG]) and keys[-1] is None
+    assert kg.ziel_anlegen("vom Menschen", quelle="mensch")             # Menschen sind nicht begrenzt
+    for i in range(kg.EINSICHTEN_MAX + 5):
+        kg.einsicht_operation({"op": "ADD", "text": f"Einsicht {i}"})
+    assert kg.einsichten_begrenzen() == 5 and len(lifespace.memory.keys("einsicht:", geteilt=True)) == kg.EINSICHTEN_MAX
+    assert len(lifespace.memory.keys("archiv:einsicht:", geteilt=True)) == 5
+    admin = Client(str(ext.cfg.admin_socket))
+    try:
+        r = admin.call("geist.aufraeumen", {"ziele_quellen": ["neugier"], "einsichten_max": 50})
+        assert r == {"ziele_archiviert": kg.EIGENE_ZIELE_PRO_TAG, "einsichten_archiviert": 10}
+        assert all(z.get("quelle") == "mensch" for z in kg.ziele(None, 100))
+    finally:
+        admin.close()

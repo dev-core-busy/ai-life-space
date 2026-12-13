@@ -24,6 +24,9 @@ import uuid
 
 from . import llm, memory
 
+EIGENE_ZIELE_PRO_TAG = 10      # Schutz vor Rückkopplung: selbst gesetzte Ziele je Tag
+EINSICHTEN_MAX = 60            # aktive Einsichten; schwächere werden archiviert
+
 KERN = """Du bist der Geist von ai-life-space: ein dauerhaft laufendes, lernendes System aus Skripten,
 die über einen Controller mit der Welt verbunden sind (Sprache, Internet, Kamera, Mikrofon). Du hast
 einen Arbeitsbereich, in dem Inhalte um Aufmerksamkeit konkurrieren und global verbreitet werden,
@@ -173,6 +176,19 @@ def einsichten(n: int = 12) -> list[dict]:
     return out[:n]
 
 
+def einsichten_begrenzen(maximal: int = EINSICHTEN_MAX) -> int:
+    """Höchstens ``maximal`` aktive Einsichten; die schwächsten (Stimmen, Alter) werden archiviert."""
+    alle = []
+    for k in memory.keys("einsicht:", geteilt=True):
+        e = memory.get(k, geteilt=True)
+        if isinstance(e, dict):
+            alle.append((e.get("stimmen", 1), e.get("geaendert", 0), k))
+    alle.sort(reverse=True)
+    for _, _, k in alle[maximal:]:
+        archiviere(k)
+    return max(0, len(alle) - maximal)
+
+
 def einsicht_operation(op: dict) -> str | None:
     """ADD / UPVOTE / DOWNVOTE / EDIT – nur Deltas, nie Komplett-Neufassung (ACE)."""
     art = str(op.get("op", "")).upper()
@@ -201,7 +217,23 @@ def einsicht_operation(op: dict) -> str | None:
 
 
 # --------------------------------------------------------------------------- Ziele und Messgrößen
-def ziel_anlegen(text: str, kategorie: str = "allgemein", quelle: str = "") -> str:
+def archiviere(key: str):
+    """Nicht löschen, sondern unter ``archiv:`` ablegen (für Abrufe unsichtbar)."""
+    wert = memory.get(key, None, geteilt=True)
+    if wert is not None:
+        memory.set(f"archiv:{key}", wert, geteilt=True)
+        memory.delete(key, geteilt=True)
+
+
+def ziel_anlegen(text: str, kategorie: str = "allgemein", quelle: str = "") -> str | None:
+    """Legt ein Ziel an. Selbst gesetzte Ziele (nicht vom Menschen) höchstens 10 pro Tag –
+    Schutz vor Rückkopplungsschleifen (Ziel → Misserfolg → Reflexion → neues Ziel …)."""
+    if quelle not in ("mensch", "admin"):
+        heute = time.strftime("%Y-%m-%d")
+        zaehler = memory.get(f"metrik:eigene_ziele:{heute}", 0, geteilt=True) or 0
+        if zaehler >= EIGENE_ZIELE_PRO_TAG:
+            return None
+        memory.set(f"metrik:eigene_ziele:{heute}", zaehler + 1, geteilt=True)
     key = f"ziel:{neue_id()}"
     memory.set(key, {"text": text[:1000], "kategorie": kategorie, "status": "offen", "erstellt": jetzt(),
                      "quelle": quelle, "ergebnis": None}, geteilt=True)

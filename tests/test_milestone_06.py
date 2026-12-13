@@ -12,7 +12,7 @@ import pytest
 from conftest import needs_bwrap
 from controller.approvals import ApprovalDenied, ApprovalManager, FreigabeConfig
 from controller.internet import InternetConfig, InternetProxy
-from lifespace.client import Client
+from lifespace.client import Client, LifespaceError
 
 
 def run(coro):
@@ -145,5 +145,57 @@ def test_pause_and_resume(make_config, controller_factory):
         admin.call("script.resume", {"name": "zaehler"})
         wait_for(lambda: (d / "n.txt").read_text() != n1, 5)
         admin.call("script.stop", {"name": "zaehler"})
+    finally:
+        admin.close()
+
+
+@needs_bwrap
+def test_global_pause(make_config, controller_factory):
+    cfg = make_config()
+    z = cfg.life_space_dir / "zaehler"
+    z.mkdir()
+    (z / "main.sh").write_text("i=0; while true; do i=$((i+1)); echo $i > n.txt; sleep 0.05; done\n")
+    (z / "skript.yaml").write_text("autostart: true\n")
+    g = cfg.life_space_dir / "geplant"
+    g.mkdir()
+    (g / "main.sh").write_text("exit 0\n")
+    (g / "skript.yaml").write_text("zeitplan: '30 9 * * *'\nausloeser: [tuer.*]\n")
+    rc = controller_factory(cfg)
+    admin = Client(str(cfg.admin_socket))
+    try:
+        wait_for(lambda: (z / "n.txt").exists() and (z / "n.txt").read_text().strip())
+        p = admin.call("system.pause", {"grund": "Test"})
+        assert p["skripte"] == ["zaehler"] and admin.call("controller.status")["pause"]
+        time.sleep(0.3)
+        n1 = (z / "n.txt").read_text()
+        time.sleep(0.5)
+        assert (z / "n.txt").read_text() == n1                          # eingefroren
+        with pytest.raises(LifespaceError, match="pausiert"):
+            admin.call("script.start", {"name": "geplant"})
+        assert admin.call("zeitplan.ausfuehren", {"zeit": "2026-12-14T09:30:00"})["gestartet"] == []
+        admin.call("events.publish", {"topic": "tuer.offen"})
+        time.sleep(0.5)
+        assert not [s for s in admin.call("script.list") if s["name"] == "geplant"][0]["running"]
+        assert rc.controller.updater.ist_pausiert()
+        r = admin.call("system.fortsetzen")
+        assert r["fortgesetzt"] == ["zaehler"] and admin.call("controller.status")["pause"] is None
+        wait_for(lambda: (z / "n.txt").read_text() != n1, 5)            # läuft weiter
+    finally:
+        admin.close()
+
+
+def test_pause_survives_restart(make_config, controller_factory):
+    cfg = make_config()
+    rc = controller_factory(cfg)
+    admin = Client(str(cfg.admin_socket))
+    admin.call("system.pause")
+    admin.close()
+    rc.close()
+    controller_factory(cfg)                                             # Neustart des Controllers
+    admin = Client(str(cfg.admin_socket))
+    try:
+        assert admin.call("controller.status")["pause"] is not None
+        admin.call("system.fortsetzen")
+        assert admin.call("controller.status")["pause"] is None
     finally:
         admin.close()

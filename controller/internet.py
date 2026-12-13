@@ -33,7 +33,7 @@ DEFAULT_BLOCKLISTS = [
     # abuse.ch URLhaus als Hosts-Datei (Spiegel von malware-filter; das Original liefert 410)
     "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-hosts.txt",
 ]
-SEARCH_PROVIDERS = ("duckduckgo", "searxng", "brave")
+SEARCH_PROVIDERS = ("searxng", "brave", "wikipedia")
 MAX_REDIRECTS = 5
 _DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 
@@ -68,10 +68,12 @@ class InternetConfig:
     aktualisierung_stunden: int = 24
     max_bytes: int = 10 * 1024 * 1024
     timeout: float = 30.0
-    suche_anbieter: str = "duckduckgo"           # duckduckgo | searxng | brave
-    suche_url: str = ""                          # searxng: Basis-URL der Instanz
+    suche_anbieter: str = "searxng"              # searxng (eigene Instanz) | brave | wikipedia
+    suche_sprache: str = "de"                    # wikipedia: Sprachversion
+    suche_url: str = "http://searxng:8080"       # searxng: Basis-URL der Instanz (Compose-Dienst)
     suche_key: str = ""                          # brave: API-Key (secrets.toml)
-    user_agent: str = "Mozilla/5.0 (X11; Linux x86_64) ai-life-space/1.0"
+    # Ehrliche Kennung als automatisierter Abruf (keine Browser-Tarnung; z. B. von Wikimedia verlangt)
+    user_agent: str = "ai-life-space/1.0 (automatisierter KI-Agent; Python-httpx)"
 
     def __post_init__(self):
         if self.bei_bewertungsfehler not in ("blockieren", "erlauben"):
@@ -447,21 +449,23 @@ class InternetProxy:
                 r.raise_for_status()
                 items = [{"titel": x.get("title", ""), "url": x.get("url", ""), "auszug": x.get("description", "")}
                          for x in r.json().get("web", {}).get("results", [])]
-            elif p == "searxng":
-                if not self.cfg.suche_url:
-                    raise InternetError("Für SearXNG fehlt internet.suche_url")
-                r = await self.client().get(self.cfg.suche_url.rstrip("/") + "/search",
-                                            params={"q": query, "format": "json"})
-                r.raise_for_status()
-                items = [{"titel": x.get("title", ""), "url": x.get("url", ""), "auszug": x.get("content", "")}
-                         for x in r.json().get("results", [])]
+            elif p == "wikipedia":
+                items = await self._wikipedia(query, anzahl)
             else:
-                r = await self.client().post("https://html.duckduckgo.com/html/", data={"q": query})
-                r.raise_for_status()
-                if r.status_code == 202 or "anomaly" in r.text.lower():
-                    raise InternetError("DuckDuckGo hat die Anfrage als automatisiert abgelehnt – für "
-                                        "verlässliche Suche SearXNG oder Brave (API-Key) einrichten")
-                items = parse_duckduckgo(r.text)
+                try:
+                    if not self.cfg.suche_url:
+                        raise InternetError("Für SearXNG fehlt internet.suche_url")
+                    r = await self.client().get(self.cfg.suche_url.rstrip("/") + "/search",
+                                                params={"q": query, "format": "json"})
+                    r.raise_for_status()
+                    items = [{"titel": x.get("title", ""), "url": x.get("url", ""), "auszug": x.get("content", "")}
+                             for x in r.json().get("results", [])]
+                except (httpx.HTTPError, InternetError, ValueError) as exc:
+                    # Eigene SearXNG-Instanz nicht erreichbar → offizielle Wikipedia-Such-API als Ersatz
+                    self._log(script, f"suche:searxng:{query}", None, "FEHLER", "suche",
+                              f"SearXNG nicht verfügbar ({type(exc).__name__}) – Ersatz: Wikipedia", started=started)
+                    p = "wikipedia"
+                    items = await self._wikipedia(query, anzahl)
         except httpx.HTTPError as exc:
             self._log(script, f"suche:{p}:{query}", None, "FEHLER", "suche", str(exc), started=started)
             raise InternetError(f"Suche fehlgeschlagen: {type(exc).__name__}: {exc}") from exc
@@ -471,6 +475,17 @@ class InternetProxy:
         items = items[:anzahl]
         self._log(script, f"suche:{p}:{query}", None, "ERLAUBT", "suche", f"{len(items)} Treffer", 200, None, started)
         return items
+
+    async def _wikipedia(self, query: str, anzahl: int) -> list[dict]:
+        """Offizielle MediaWiki-Such-API (ohne Schlüssel)."""
+        from html import unescape
+        lang = re.sub(r"[^a-z]", "", self.cfg.suche_sprache.lower()) or "de"
+        r = await self.client().get(f"https://{lang}.wikipedia.org/w/api.php", params={
+            "action": "query", "list": "search", "srsearch": query, "srlimit": anzahl, "format": "json"})
+        r.raise_for_status()
+        return [{"titel": t["title"], "url": f"https://{lang}.wikipedia.org/wiki/{quote_plus(t['title'].replace(' ', '_'), safe='_')}",
+                 "auszug": unescape(re.sub(r"<[^>]+>", "", t.get("snippet", "")))}
+                for t in r.json().get("query", {}).get("search", [])]
 
     # -- Verlauf ------------------------------------------------------------
     def history(self, limit: int = 200, status: str | None = None, script: str | None = None,
@@ -493,33 +508,3 @@ class InternetProxy:
         return {"aktiv": self.cfg.aktiv, "ki_bewertung": self.cfg.ki_bewertung,
                 "bei_bewertungsfehler": self.cfg.bei_bewertungsfehler, "blocklisten": self.listen_stand,
                 "blocklisten_eintraege": len(self.blocked), "suche_anbieter": self.cfg.suche_anbieter}
-
-
-_DDG_LINK = re.compile(r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', re.DOTALL)
-_DDG_SNIPPET = re.compile(r'<a[^>]+class="result__snippet"[^>]*>(.*?)</a>', re.DOTALL)
-
-
-def parse_duckduckgo(html: str) -> list[dict]:
-    """Treffer aus der HTML-Ergebnisseite von DuckDuckGo (je Treffer: Link, dann Auszug)."""
-    from html import unescape
-    from urllib.parse import parse_qs
-
-    def strip(t: str) -> str:
-        return unescape(re.sub(r"<[^>]+>", "", t or "")).strip()
-
-    out = []
-    links = list(_DDG_LINK.finditer(html))
-    for i, m in enumerate(links):
-        href = unescape(m.group(1))
-        if "uddg=" in href:
-            href = parse_qs(urlsplit(href).query).get("uddg", [href])[0]
-        if not href.startswith("http"):
-            continue
-        tail = html[m.end(): links[i + 1].start() if i + 1 < len(links) else len(html)]
-        sn = _DDG_SNIPPET.search(tail)
-        out.append({"titel": strip(m.group(2)), "url": href, "auszug": strip(sn.group(1)) if sn else ""})
-    return out
-
-
-def search_url_for(query: str) -> str:
-    return "https://html.duckduckgo.com/html/?q=" + quote_plus(query)

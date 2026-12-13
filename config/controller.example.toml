@@ -69,10 +69,10 @@ blocklisten = [
 aktualisierung_stunden = 24
 max_bytes = 10485760
 timeout = 30
-# duckduckgo braucht keinen Key, lehnt automatisierte Anfragen aber oft ab – verlässlich sind
-# searxng (eigene Instanz) oder brave (Key: secrets.toml [internet] suche_key).
-suche_anbieter = "duckduckgo"       # duckduckgo | searxng | brave
-suche_url = ""                      # nur searxng
+# searxng: eigene Instanz als Compose-Dienst (scripts/searxng-einrichten.sh); fällt sie aus,
+# springt die offizielle Wikipedia-Such-API ein. brave: Key in secrets.toml [internet] suche_key.
+suche_anbieter = "searxng"          # searxng | brave | wikipedia
+suche_url = "http://searxng:8080"   # nur searxng
 
 # --------------------------------------------------------------------------- Hardware
 # Jedes Gerät ist standardmäßig aus. quelle = "sim" simuliert das Gerät (ohne Hardware).

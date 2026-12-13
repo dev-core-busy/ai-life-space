@@ -11,7 +11,7 @@ import pytest
 
 from conftest import needs_bwrap
 from controller.internet import (Blocked, InternetConfig, InternetError, InternetProxy, html_to_text,
-                                 parse_blocklist, parse_duckduckgo)
+                                 parse_blocklist)
 from lifespace.client import Client, LifespaceError
 
 HTML = ("<html><head><title>Testseite</title><style>p{}</style></head><body><h1>Überschrift</h1>"
@@ -92,14 +92,6 @@ def test_html_to_text():
     title, text = html_to_text(HTML)
     assert title == "Testseite" and "alert" not in text and "p{}" not in text
     assert text.splitlines()[0] == "Überschrift" and "Erster Absatz" in text and "Zweiter Absatz" in text
-
-
-def test_parse_duckduckgo():
-    html = ('<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.debian.org%2F&amp;rut=x">'
-            '<b>Debian</b> – Das universelle Betriebssystem</a> ... '
-            '<a class="result__snippet" href="x">Debian ist ein <b>freies</b> Betriebssystem</a>')
-    assert parse_duckduckgo(html) == [{"titel": "Debian – Das universelle Betriebssystem",
-                                       "url": "https://www.debian.org/", "auszug": "Debian ist ein freies Betriebssystem"}]
 
 
 # --------------------------------------------------------------------------- Prüfung
@@ -203,3 +195,34 @@ def test_web_from_sandbox(make_config, controller_factory, server):
             admin.call("internet.urteil_setzen", {"domain": "x.example", "urteil": "vielleicht"})
     finally:
         admin.close()
+
+
+def test_search_wikipedia(tmp_path, monkeypatch):
+    """Wikipedia-Such-API: Treffer mit Titel, URL und bereinigtem Auszug."""
+    import httpx
+    px = proxy(tmp_path, suche_anbieter="wikipedia")
+    seen = {}
+
+    def antwort(request):
+        seen["ua"] = request.headers["user-agent"]
+        return httpx.Response(200, json={"query": {"search": [
+            {"title": "Fedora (Linux-Distribution)", "snippet": 'durch <span class="searchmatch">Bubblewrap</span> &amp; mehr'}]}})
+    px._http = httpx.AsyncClient(transport=httpx.MockTransport(antwort), headers={"User-Agent": px.cfg.user_agent})
+    r = run(px.search("s1", "Bubblewrap", 3))
+    assert r == [{"titel": "Fedora (Linux-Distribution)", "url": "https://de.wikipedia.org/wiki/Fedora_%28Linux-Distribution%29",
+                  "auszug": "durch Bubblewrap & mehr"}]
+    assert "Mozilla" not in seen["ua"] and "ai-life-space" in seen["ua"]
+
+
+def test_searxng_falls_back_to_wikipedia(tmp_path):
+    """Eigene SearXNG-Instanz nicht erreichbar → Wikipedia-API als Ersatz, im Verlauf vermerkt."""
+    import httpx
+    px = proxy(tmp_path, suche_anbieter="searxng", suche_url="http://searxng.invalid:8080")
+
+    def antwort(request):
+        if "searxng" in request.url.host:
+            raise httpx.ConnectError("nicht erreichbar", request=request)
+        return httpx.Response(200, json={"query": {"search": [{"title": "Linux", "snippet": "Betriebssystem"}]}})
+    px._http = httpx.AsyncClient(transport=httpx.MockTransport(antwort))
+    assert run(px.search("s1", "Linux"))[0]["titel"] == "Linux"
+    assert any("Ersatz: Wikipedia" in (h["begruendung"] or "") for h in px.history())

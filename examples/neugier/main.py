@@ -38,17 +38,22 @@ def main():
     if len(kg.ziele("offen", 10)) + len(kg.ziele("in_arbeit", 10)) >= 2:
         return
     archiv = kg.ziele(None, 200)
+    anlass = lifespace.events.trigger()
+    anregung = ((anlass or {}).get("data") or {}).get("text") if (anlass or {}).get("topic") == "neugier.anregung" else ""
     faehigkeiten = kg.selbst("faehigkeiten", []) or []
     kontext = (f"Selbstbild: {kg.selbst('biografie', 'noch keines')}\n"
                f"Fähigkeiten: {', '.join(f.get('name', '') for f in faehigkeiten) or 'keine'}\n"
                "Einsichten:\n" + "\n".join(f"- {e['text']}" for e in kg.einsichten(8)) +
                "\nBisherige Ziele:\n" + "\n".join(f"- [{z.get('status')}] {z.get('text')}" for z in archiv[-15:]) +
-               f"\nInnerer Zustand: {antrieb.get('bedarf')}")
+               f"\nInnerer Zustand: {antrieb.get('bedarf')}" +
+               (f"\nAnregung aus meinem Gedankenstrom: {anregung}" if anregung else ""))
     vorschlaege = kg.frage_json(
         f"{kg.KERN}\n\n{kontext}\n\nSchlage 5 neue, konkrete Lernziele vor, die mich in Richtung eines "
         "selbstständigen, verständigen Gesprächspartners weiterbringen und die ich mit meinen Werkzeugen "
         "(Websuche, Webseiten lesen, Gedächtnis, Fähigkeiten als Python-Funktionen lernen) in wenigen "
-        "Schritten erreichen kann. Mische Kategorien: wissen, faehigkeit, selbsterkenntnis, sozial. "
+        "Schritten erreichen kann. Ziele über die eigene interne Verwaltung (Warteschlangen, IDs, "
+        "Puffer, Validierung) sind ausgeschlossen – es geht um die Welt, Menschen, Wissen und echtes "
+        "Können. Mische Kategorien: wissen, faehigkeit, selbsterkenntnis, sozial. "
         "Schätze ehrlich die Erfolgschance (0–1). "
         'Format: [{"text": "…", "kategorie": "wissen", "warum": "…", "chance": 0.6}]', [])
     if not isinstance(vorschlaege, list):
@@ -68,6 +73,9 @@ def main():
     else:
         wahl = max(kandidaten, key=lambda v: lernfortschritt(str(v.get("kategorie")), archiv) + random.random() * 0.1)
     key = kg.ziel_anlegen(str(wahl["text"]), str(wahl.get("kategorie", "allgemein"))[:30], quelle="neugier")
+    if key is None:
+        print("Tagesgrenze für eigene Ziele erreicht.", flush=True)
+        return
     z = lifespace.memory.get(key, geteilt=True)
     z["erwartete_chance"] = chance(wahl)
     z["warum"] = str(wahl.get("warum", ""))[:400]

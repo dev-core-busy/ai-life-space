@@ -104,6 +104,7 @@ class Updater:
         self.letzte_pruefung: float | None = None
         self.letzter_fehler = ""
         self.restart_requested = asyncio.Event()
+        self.ist_pausiert = lambda: False          # vom Controller gesetzt
         self._lock = asyncio.Lock()
 
     def _path(self, p: str) -> Path:
@@ -272,7 +273,7 @@ class Updater:
 
     async def loop(self):
         while True:
-            if self.cfg.aktiv:
+            if self.cfg.aktiv and not self.ist_pausiert():
                 try:
                     await self.check_and_install()
                 except UpdateError:

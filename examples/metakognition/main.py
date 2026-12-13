@@ -5,11 +5,17 @@
 * Gewissheit: Nach jeder eigenen Antwort schätzt das System seine Sicherheit. Das Ergebnis wird
   später gegen die Wirklichkeit geprüft (Rückmeldung im nächsten Beitrag derselben Person,
   Zielerfolg) → Kalibrierung als Brier-Score.
+* Selbstprüfung mit Ground Truth: alle 30 Minuten eine Aufgabe aus der eingefrorenen Bewertung
+  (lifespace.bewertung) lösen, Gewissheit schätzen, deterministisch prüfen → Kalibrierung, auch
+  wenn gerade niemand mit dem System spricht.
 * Hohe Gewissheit + Fehler → Meldung in den Arbeitsbereich und Anstoß zur Reflexion.
 """
 
 import queue
+import random
 import time
+
+from lifespace import bewertung
 
 import lifespace
 from lifespace import kognition as kg
@@ -67,6 +73,28 @@ def rueckmeldung(d: dict):
         brier(vorher["p"], not bool(urteil.get("fehler")))
 
 
+SELBSTPRUEFUNG_S = 1800
+
+
+def selbstpruefung():
+    energie = float(((kg.selbst("antrieb", {}) or {}).get("bedarf") or {}).get("energie", 0))
+    if energie >= 0.8:
+        return
+    kategorie, frage, pruefe = random.choice(bewertung.AUFGABEN)
+    antwort = kg.antwort([{"role": "system", "content": kg.KERN}, {"role": "user", "content": frage}])
+    urteil = kg.frage_json(
+        f"Aufgabe: {frage}\nMeine Antwort: {antwort}\n\nWie sicher bin ich, dass meine Antwort die Aufgabe "
+        'exakt erfüllt (Inhalt UND Formvorgaben)? {"gewissheit": 0.0-1.0}', {})
+    try:
+        p = max(0.0, min(1.0, float((urteil or {}).get("gewissheit"))))
+    except (TypeError, ValueError):
+        return
+    ok = bool(pruefe(antwort.strip()))
+    zustand(gewissheit=p, grund=f"Selbstprüfung {kategorie}: {'richtig' if ok else 'falsch'}")
+    brier(p, ok)
+    kg.zaehle("metakognition", "selbstpruefung_richtig" if ok else "selbstpruefung_falsch")
+
+
 def verarbeite(ev: dict):
     t, d = ev["topic"], ev.get("data") or {}
     if t == "ws.broadcast":
@@ -87,10 +115,18 @@ def main():
     for muster in ("ws.broadcast", "dialog.antwort", "dialog.eingabe", "ziel.erledigt"):
         lifespace.events.subscribe(muster, eingang.put)
     print("Metakognition läuft.", flush=True)
+    naechste = time.time() + 120
     while True:
-        ev = eingang.get()
         try:
-            verarbeite(ev)
+            ev = eingang.get(timeout=max(1, naechste - time.time()))
+        except queue.Empty:
+            ev = None
+        try:
+            if ev is not None:
+                verarbeite(ev)
+            if time.time() >= naechste:
+                selbstpruefung()
+                naechste = time.time() + SELBSTPRUEFUNG_S
         except lifespace.LifespaceError as exc:
             print(f"Fehler: {exc}", flush=True)
 

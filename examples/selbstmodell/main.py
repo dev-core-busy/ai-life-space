@@ -12,6 +12,9 @@ from lifespace import kognition as kg
 
 
 def main():
+    if lifespace.events.trigger() and kg.jetzt() - (kg.selbst("selbstmodell_zuletzt", 0) or 0) < 6 * 3600:
+        return
+    kg.setze_selbst("selbstmodell_zuletzt", kg.jetzt())
     ziele = kg.ziele(None, 500)
     erledigt = [z for z in ziele if z.get("status") in ("erreicht", "gescheitert")]
     kategorien: dict[str, list[int]] = {}

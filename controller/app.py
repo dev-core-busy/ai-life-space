@@ -47,7 +47,9 @@ class Controller:
         self.llm = LLMService(cfg.llm, cfg.llm_fallback)
         self.packages = Packages(cfg.venv_dir)
         self.mount = NetworkMount(cfg.netzlaufwerk, cfg.life_space_dir, cfg.data_dir)
-        self.sandbox = SandboxManager(cfg, start_guard=self.mount.start_block_reason)
+        self.pause_datei = cfg.data_dir / "pause.json"
+        self.pause = self._lade_pause()
+        self.sandbox = SandboxManager(cfg, start_guard=self._start_block)
         self.git = LifeSpaceGit(cfg.git_dir, cfg.life_space_dir)
         self.store = Store(cfg.data_dir / "lifespace.sqlite")
         self.approvals = ApprovalManager(cfg.freigabe, publish=lambda t, d: self.events.publish(t, d, von="controller"))
@@ -57,6 +59,7 @@ class Controller:
         self.usage: dict[str, dict[str, float]] = {}   # Skript -> Schnittstelle -> letzte Nutzung
         self.updater = Updater(cfg.aktualisierung, HOME, ROOT,
                                publish=lambda t, d: self.events.publish(t, d, von="controller"))
+        self.updater.ist_pausiert = lambda: bool(self.pause)
         self.exit_code = 0
         self.events = EventBus(on_publish=self._on_event)
         self.optimizer = Optimizer(self.sandbox, self.store, cfg.data_dir,
@@ -101,12 +104,13 @@ class Controller:
         self._tasks.append(asyncio.create_task(self.updater.loop(), name="aktualisierung"))
         self._tasks.append(asyncio.create_task(self._dauerbetrieb(), name="dauerbetrieb"))
         self.internet.load_lists()
-        await self.hardware.start()
+        if not self.pause:
+            await self.hardware.start()
         if self.cfg.internet.aktiv and self.cfg.internet.blocklisten:
             self._tasks.append(asyncio.create_task(self.internet.update_loop(), name="blocklisten"))
         if self.web_enabled:
             await self._start_web()
-        started = await self.sandbox.autostart()
+        started = [] if self.pause else await self.sandbox.autostart()
         log.info("Controller %s läuft. IPC: %s  Admin: %s%s", __version__, self.cfg.ipc_socket,
                  self.cfg.admin_socket, f"  Autostart: {', '.join(started)}" if started else "")
 
@@ -176,7 +180,7 @@ class Controller:
 
     async def _on_event(self, event: dict):
         """Startet Skripte, deren Manifest-``ausloeser`` auf das Ereignis passt."""
-        if self.mount.start_block_reason():
+        if self._start_block():
             return
         quelle = (event.get("von") or "").split("@")[0]
         for name in self.sandbox.discover():
@@ -205,18 +209,73 @@ class Controller:
             await asyncio.sleep(60 - now.second - now.microsecond / 1e6 + 0.05)
             await self.run_schedule(datetime.now().replace(second=0, microsecond=0))
 
+    # -- Globale Pause --------------------------------------------------------
+    def _lade_pause(self) -> dict | None:
+        try:
+            return json.loads(self.pause_datei.read_text()) or None
+        except (OSError, ValueError):
+            return None
+
+    def _start_block(self) -> str | None:
+        if self.pause:
+            return "Das System ist pausiert"
+        return self.mount.start_block_reason()
+
+    async def pausieren(self, grund: str = "") -> dict:
+        """Hält ALLES an: laufende Skripte werden eingefroren (Zustand bleibt), nichts startet neu,
+        Hardware-Dauerdienste stoppen, die automatische Aktualisierung installiert nichts.
+        Bleibt über einen Neustart des Controllers hinweg bestehen."""
+        if self.pause:
+            return self.pause
+        angehalten = []
+        for name, run in self.sandbox.runs.items():
+            if run.running and not run.paused:
+                try:
+                    self.sandbox.pause(name)
+                    angehalten.append(name)
+                except SandboxError:
+                    pass
+        for st in self.sandbox.states.values():
+            if st.restart_pending and not st.restart_pending.done():
+                st.restart_pending.cancel()
+        await self.hardware.stop()
+        self.pause = {"seit": time.time(), "grund": grund, "skripte": angehalten}
+        self.pause_datei.parent.mkdir(parents=True, exist_ok=True)
+        self.pause_datei.write_text(json.dumps(self.pause))
+        log.warning("System pausiert (%d Skripte angehalten)", len(angehalten))
+        await self.events.publish("system.pausiert", {"skripte": angehalten}, von="controller")
+        return self.pause
+
+    async def fortsetzen(self) -> dict:
+        if not self.pause:
+            return {"pausiert": False}
+        fortgesetzt = []
+        for name in self.pause.get("skripte", []):
+            run = self.sandbox.runs.get(name)
+            if run and run.running and run.paused:
+                self.sandbox.resume(name)
+                fortgesetzt.append(name)
+        dauer = time.time() - self.pause.get("seit", time.time())
+        self.pause = None
+        self.pause_datei.unlink(missing_ok=True)
+        await self.hardware.start()
+        belebt = await self.sandbox.revive(pause_s=0)          # z. B. nach Neustart während der Pause
+        log.warning("System fortgesetzt nach %.0f s", dauer)
+        await self.events.publish("system.fortgesetzt", {"skripte": fortgesetzt + belebt}, von="controller")
+        return {"pausiert": False, "fortgesetzt": fortgesetzt, "gestartet": belebt, "dauer_s": round(dauer)}
+
     async def _dauerbetrieb(self):
         """Hält Dauerläufer (autostart) am Leben – auch nach ausgeschöpften Neustarts."""
         while True:
             await asyncio.sleep(300)
-            if self.mount.start_block_reason() is None:
+            if self._start_block() is None:
                 belebt = await self.sandbox.revive()
                 if belebt:
                     log.info("Wiederbelebt: %s", ", ".join(belebt))
 
     async def run_schedule(self, when: datetime) -> list[str]:
         started = []
-        if self.mount.start_block_reason():
+        if self._start_block():
             return started
         for name in self.sandbox.discover():
             try:
@@ -552,12 +611,15 @@ class Controller:
             "script.start": self._a_start,
             "script.stop": self._a_stop,
             "script.pause": self._a_pause,
+            "system.pause": self._a_sys_pause,
+            "system.fortsetzen": self._a_sys_resume,
             "script.resume": self._a_resume,
             "update.status": self._a_upd_status,
             "update.pruefen": self._a_upd_check,
             "update.installieren": self._a_upd_install,
             "geist.zustand": self._a_geist,
             "geist.ziel": self._a_geist_ziel,
+            "geist.aufraeumen": self._a_geist_cleanup,
             "freigabe.offen": self._a_fg_pending,
             "freigabe.liste": self._a_fg_list,
             "freigabe.entscheiden": self._a_fg_decide,
@@ -674,6 +736,7 @@ class Controller:
     async def _a_status(self, ctx, params):
         return {
             "version": __version__,
+            "pause": self.pause,
             "code": str(ROOT),
             "life_space": str(self.cfg.life_space_dir),
             "data": str(self.cfg.data_dir),
@@ -681,7 +744,7 @@ class Controller:
             "bwrap": shutil.which("bwrap") is not None,
             "llm": self.llm.status(),
             "netzlaufwerk": self.mount.status(),
-            "skripte_gesperrt": self.mount.start_block_reason(),
+            "skripte_gesperrt": self._start_block(),
             "hardware": self.hardware.status(),
             "freigaben": self.approvals.pending(),
             "freigabe_aktiv": self.cfg.freigabe.aktiv,
@@ -732,6 +795,12 @@ class Controller:
         except SandboxError as exc:
             raise _err(exc) from exc
         return {"name": run.name, "returncode": run.returncode}
+
+    async def _a_sys_pause(self, ctx, params):
+        return await self.pausieren(str(params.get("grund") or ""))
+
+    async def _a_sys_resume(self, ctx, params):
+        return await self.fortsetzen()
 
     async def _a_pause(self, ctx, params):
         try:
@@ -789,6 +858,31 @@ class Controller:
                            "einsichten": sum(k.startswith("einsicht:") for k in keys),
                            "ziele": sum(k.startswith("ziel:") for k in keys),
                            "personen": sum(k.startswith("person:") for k in keys)}}
+
+    async def _a_geist_cleanup(self, ctx, params):
+        """Gedächtnis aufräumen: Ziele bestimmter Herkunft (außer erreichten) und überzählige
+        Einsichten nach ``archiv:`` verschieben – nichts wird gelöscht."""
+        quellen = set(params.get("ziele_quellen") or [])
+        max_einsichten = int(params.get("einsichten_max", 60))
+        def archiv(k):
+            v = self.store.mem_get(SHARED, k)
+            self.store.mem_set(SHARED, f"archiv:{k}", v)
+            self.store.mem_delete(SHARED, k)
+        ziele = 0
+        for k in self.store.mem_keys(SHARED, "ziel:"):
+            z = self.store.mem_get(SHARED, k)
+            if isinstance(z, dict) and z.get("quelle") in quellen and z.get("status") != "erreicht":
+                archiv(k)
+                ziele += 1
+        eins = []
+        for k in self.store.mem_keys(SHARED, "einsicht:"):
+            e = self.store.mem_get(SHARED, k)
+            if isinstance(e, dict):
+                eins.append((e.get("stimmen", 1), e.get("geaendert", 0), k))
+        eins.sort(reverse=True)
+        for _, _, k in eins[max_einsichten:]:
+            archiv(k)
+        return {"ziele_archiviert": ziele, "einsichten_archiviert": max(0, len(eins) - max_einsichten)}
 
     async def _a_geist_ziel(self, ctx, params):
         """Ein Ziel von außen vorgeben (wie neugier es selbst täte)."""

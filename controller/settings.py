@@ -34,7 +34,7 @@ HW_SECTIONS = {
 UPDATE_FIELDS = ("aktiv", "zweig", "intervall_min", "tests")
 FREIGABE_FIELDS = ("aktiv", "selbstaenderung", "neue_domain", "timeout_s")
 INTERNET_FIELDS = ("aktiv", "ki_bewertung", "bei_bewertungsfehler", "bewertung_gueltig_tage", "blocklisten",
-                   "aktualisierung_stunden", "max_bytes", "timeout", "suche_anbieter", "suche_url")
+                   "aktualisierung_stunden", "max_bytes", "timeout", "suche_anbieter", "suche_url", "suche_sprache")
 
 
 def _toml_value(v) -> str:
@@ -116,7 +116,7 @@ def current(cfg) -> dict:
         "internet": {**{k: getattr(cfg.internet, k) for k in INTERNET_FIELDS},
                      "suche_key_gesetzt": bool(cfg.internet.suche_key)},
         "auswahl": {"provider": list(PROVIDERS), "reasoning_effort": list(REASONING_EFFORT_VALUES),
-                    "netzlaufwerk_typ": list(TYPES), "suche_anbieter": ["duckduckgo", "searxng", "brave"]},
+                    "netzlaufwerk_typ": list(TYPES), "suche_anbieter": ["searxng", "brave", "wikipedia"]},
         "datei": str(cfg.config_path),
     }
 

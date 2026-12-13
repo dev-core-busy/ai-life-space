@@ -30,6 +30,12 @@
                font: inherit; white-space: nowrap; }
   nav button.active { color: var(--text); font-weight: 600; }
   #fg-badge + #live { margin-left: 12px; }
+  #pause-btn { margin-left: auto; font: inherit; font-weight: 600; font-size: 13px; padding: 5px 14px; border-radius: 6px;
+               border: 1px solid var(--err); background: var(--err); color: #fff; cursor: pointer; white-space: nowrap; }
+  #pause-btn.paused { background: var(--ok); border-color: var(--ok); }
+  #pause-btn + #fg-badge, #pause-btn + #fg-badge + #live { margin-left: 12px; }
+  #pause-banner { position: sticky; top: 56px; z-index: 1; text-align: center; font-weight: 600;
+                  background: color-mix(in srgb, var(--err) 18%, var(--panel)); border: 1px solid var(--err); }
   #live { margin-left: auto; font-size: 12px; color: var(--muted); }
   #live::before { content: "●"; margin-right: 6px; color: var(--err); }
   #live.on::before { color: var(--ok); }
@@ -89,11 +95,13 @@
     <button data-tab="audit">Audit-Log</button>
     <button id="fold-all" title="Alle Container dieser Seite auf- bzw. zuklappen">⇕</button>
   </nav>
+  <button id="pause-btn" title="Hält alle Skripte, Zeitpläne, Auslöser und Hardware an">⏸ Pause</button>
   <button id="fg-badge" class="badge warn" style="display:none;margin-left:auto;border:0;cursor:pointer;font:inherit;font-size:12px"></button>
   <span id="live">getrennt</span>
   <button id="theme" title="Farbschema wechseln"></button>
 </header>
 <main>
+  <div id="pause-banner" class="alert" hidden></div>
   <!-- Skripte -->
   <section id="skripte">
     <div id="sperre" class="alert" hidden></div>
@@ -344,8 +352,8 @@
         <label>Aktualisierung (Stunden)</label><input name="aktualisierung_stunden" type="number" min="1">
         <label>Max. Antwortgröße (Bytes)</label><input name="max_bytes" type="number" min="1024">
         <label>Timeout (s)</label><input name="timeout" type="number" min="1">
-        <label>Suchanbieter</label><select name="suche_anbieter"><option value="duckduckgo">DuckDuckGo (ohne Key)</option><option value="searxng">SearXNG</option><option value="brave">Brave Search</option></select>
-        <label>SearXNG-URL</label><input name="suche_url" placeholder="https://searx.example">
+        <label>Suchanbieter</label><select name="suche_anbieter"><option value="searxng">SearXNG (eigene Instanz)</option><option value="brave">Brave Search</option><option value="wikipedia">Wikipedia (offizielle API)</option></select>
+        <label>SearXNG-URL</label><input name="suche_url" placeholder="http://searxng:8080">
         <label>Brave-API-Key</label><input name="suche_key" type="password" placeholder="leer = unverändert">
       </form>
       <div class="row" style="margin-top:12px"><button class="btn primary" id="in-save">Speichern</button><span class="muted" id="in-key"></span></div>
@@ -483,6 +491,12 @@ function connectLive() {
 function renderStatus() {
   const s = state;
   $("#version").textContent = "Controller " + s.version;
+  const pb = $("#pause-btn"), banner = $("#pause-banner");
+  pb.classList.toggle("paused", !!s.pause);
+  pb.textContent = s.pause ? "▶ Fortsetzen" : "⏸ Pause";
+  banner.hidden = !s.pause;
+  if (s.pause) banner.textContent = `⏸ Das System ist pausiert seit ${fmtTime(s.pause.seit)} – `
+    + `${(s.pause.skripte || []).length} Skripte eingefroren, keine Zeitpläne, Auslöser, Neustarts oder Aktualisierungen.`;
   const aktiv = s.llm.aktiv === "fallback" && s.llm.fallback ? s.llm.fallback : s.llm.default;
   $("#c-llm").innerHTML = (aktiv.provider === "fake" ? "Test-LLM (fake)" : esc(aktiv.model || "?"))
     + (s.llm.fallback ? ` <span class="badge ${s.llm.aktiv === "fallback" ? "warn" : "ok"}">${s.llm.aktiv === "fallback" ? "Fallback" : "Default"}</span>` : "")
@@ -601,6 +615,15 @@ function startText(x) {
     return zeile(`<span class="muted">nur von Hand</span>`);
   }).join("");
 }
+
+$("#pause-btn").onclick = async () => {
+  const pausiert = state && state.pause;
+  if (!pausiert && !confirm("Das ganze System pausieren?\nAlle Skripte werden eingefroren und nichts startet neu, bis du fortsetzt.")) return;
+  const r = await act(() => rpc(pausiert ? "system.fortsetzen" : "system.pause"),
+                      r => pausiert ? `Fortgesetzt (${(r.fortgesetzt || []).length + (r.gestartet || []).length} Skripte)`
+                                    : `Pausiert (${(r.skripte || []).length} Skripte eingefroren)`);
+  if (r) { state = await rpc("controller.status"); renderStatus(); }
+};
 
 async function rpcAct(method, name, word) { await act(() => rpc(method, {name}), `${name} ${word}`); }
 async function startScript(n) { await act(() => rpc("script.start", {name: n}), `${n} gestartet`); showLog(n); }

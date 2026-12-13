@@ -143,6 +143,9 @@ def ziel_verfolgen(k: dict, st: dict):
     z = lifespace.memory.get(key, None, geteilt=True) if key else None
     if not isinstance(z, dict) or z.get("status") != "offen":
         return
+    energie = float(((kg.selbst("antrieb", {}) or {}).get("bedarf") or {}).get("energie", 0))
+    if energie >= 0.9 and z.get("quelle") not in ("mensch", "admin"):
+        return                                   # eigene Ziele warten, bis wieder Energie da ist
     z["status"] = "in_arbeit"
     lifespace.memory.set(key, z, geteilt=True)
     faehigkeiten = kg.selbst("faehigkeiten", []) or []
@@ -178,11 +181,11 @@ def ziel_verfolgen(k: dict, st: dict):
 
 
 def gedanke_umsetzen(k: dict):
-    """Gedanken mit Absicht werden zu Zielen; bedeutsame Gedanken werden erinnert."""
+    """Absichten aus Gedanken gehen als Anregung an ``neugier`` (das filtert und begrenzt) –
+    Gedanken legen nie selbst Ziele an (sonst Rückkopplungsschleife). Bedeutsames wird erinnert."""
     d = k["daten"]
-    if d.get("absicht") and len(kg.ziele("offen", 10)) < 3:
-        key = kg.ziel_anlegen(str(d["absicht"])[:500], str(d.get("kategorie") or "eigenantrieb"), quelle=k["quelle"])
-        eingang.put({"topic": "ziel.neu", "data": {"key": key}})
+    if d.get("absicht"):
+        lifespace.events.publish("neugier.anregung", {"text": str(d["absicht"])[:400], "quelle": k["quelle"]})
     if k["basis"] >= 0.6:
         kg.merke(k["inhalt"], typ="gedanke", quelle=k["quelle"])
 
@@ -231,7 +234,12 @@ def main():
     lifespace.events.subscribe("vorhersage.ueberraschung",
                                lambda ev: ueberraschung.update({(ev.get("data") or {}).get("quelle"):
                                                                 (ev.get("data") or {}).get("staerke", 0)}))
-    for z in kg.ziele("offen", 5):
+    for z in kg.ziele("in_arbeit", 100):          # beim letzten Lauf hängengeblieben
+        if kg.jetzt() - z.get("erstellt", 0) > 1800:
+            wert = {k: v for k, v in z.items() if k != "key"}
+            wert.update({"status": "gescheitert", "ergebnis": "abgebrochen (Neustart)", "erledigt": kg.jetzt()})
+            lifespace.memory.set(z["key"], wert, geteilt=True)
+    for z in kg.ziele("offen", 3):
         eingang.put({"topic": "ziel.neu", "data": {"key": z["key"]}})
     arbeitsbereich.extend((kg.selbst("arbeitsbereich", []) or [])[-PLAETZE:])
     print("Geist bereit.", flush=True)
