@@ -1,7 +1,8 @@
-"""Sprachausgabe (TTS) mit Piper – lokal, ohne LLM, ohne Netz.
+"""Sprachausgabe (TTS) mit Piper oder Pocket TTS – lokal, ohne LLM, ohne Netz.
 
 Piper läuft als eigenes Programm (``python -m piper_tts``, eigener Prozess; GPL-Programm, nur über seine
 Kommandozeile genutzt) und bleibt zwischen Ansagen geladen: je Eingabezeile schreibt es eine WAV-Datei.
+Pocket-Stimmen (``*-pocket``, siehe ``pocket.py``) laufen ebenso als eigener, geladen bleibender Prozess.
 Texte werden vorher sprechbar gemacht (kein Markdown, keine Links) und satzweise erzeugt – der erste
 Satz klingt schon, während die nächsten entstehen.
 """
@@ -20,7 +21,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import pocket
 from .modelle import STIMMEN, Modelle
+from .vorlesen import ausschreiben
 
 log = logging.getLogger(__name__)
 
@@ -123,6 +126,7 @@ class TTS:
         self.modelle = modelle
         self._proc: asyncio.subprocess.Process | None = None
         self._laufend: tuple | None = None      # (stimme, tempo) des laufenden Prozesses
+        self._port = 0                          # nur Pocket: lokaler Port des Hilfsprozesses
         self._dir: Path | None = None
         self._lock = asyncio.Lock()
         self._zuletzt = 0.0
@@ -140,26 +144,44 @@ class TTS:
     def verfuegbar(cls) -> bool:
         return cls.modul() is not None
 
+    def _hindernis(self) -> str:
+        """Warum die gewählte Stimme hier nicht läuft ("" = läuft)."""
+        if pocket.ist_pocket(self.cfg.stimme):
+            return pocket.hindernis()
+        return "" if self.verfuegbar() else "piper-tts ist nicht installiert (Image neu bauen oder Aktualisierung abwarten)"
+
     def status(self) -> dict:
         return {"aktiv": self.cfg.aktiv, "stimme": self.cfg.stimme, "tempo": self.cfg.tempo,
-                "installiert": self.verfuegbar(), "geladen": bool(self._proc and self._proc.returncode is None),
+                "installiert": not self._hindernis(), "hindernis": self._hindernis(),
+                "geladen": bool(self._proc and self._proc.returncode is None),
                 "modell_vorhanden": self.modelle.vorhanden(f"stimme:{self.cfg.stimme}"), "fehler": self.fehler}
 
     async def _sicherstellen(self):
         if not self.cfg.aktiv:
             raise TTSFehler("Sprachausgabe ist nicht aktiviert")
-        if not self.verfuegbar():
-            raise TTSFehler("piper-tts ist nicht installiert (Image neu bauen oder Aktualisierung abwarten)")
-        soll = (self.cfg.stimme, self.cfg.tempo)
+        if grund := self._hindernis():
+            raise TTSFehler(grund)
+        mit_pocket = pocket.ist_pocket(self.cfg.stimme)
+        # Pocket stellt das Tempo erst am fertigen Satz ein – dafür ist kein Neustart nötig.
+        soll = (self.cfg.stimme, None if mit_pocket else self.cfg.tempo)
         if self._proc and self._proc.returncode is None and self._laufend == soll:
             return
         await self.stop()
         try:
-            await self.modelle.sicherstellen(f"stimme:{self.cfg.stimme}")
+            await self.modelle.sicherstellen(f"stimme:{soll[0]}")
         except Exception as exc:  # noqa: BLE001
             raise TTSFehler(f"Stimme nicht verfügbar: {exc}") from exc
-        modell = self.modelle.pfad(f"stimmen/{self.cfg.stimme}.onnx")
         self._dir = Path(tempfile.mkdtemp(prefix="als-tts-"))
+        if mit_pocket:
+            try:
+                self._proc, self._port = await pocket.starten(self.modelle.pfad("pocket"), soll[0], self._dir)
+            except pocket.PocketFehler as exc:
+                await self._abbruch(str(exc))
+                raise TTSFehler(self.fehler) from exc
+            self._laufend = soll
+            asyncio.create_task(self._leerlauf(self._proc))
+            return
+        modell = self.modelle.pfad(f"stimmen/{soll[0]}.onnx")
         self._proc = await asyncio.create_subprocess_exec(
             sys.executable, "-m", self.modul(), "-m", str(modell), "-d", str(self._dir),
             "--length-scale", f"{1 / self.cfg.tempo:.3f}", stdin=asyncio.subprocess.PIPE,
@@ -175,13 +197,25 @@ class TTS:
 
     async def saetze_erzeugen(self, text: str):
         """Async-Generator: je Satz eine WAV (bytes)."""
-        teile = saetze(sprechtext(text))
+        text = sprechtext(text)
+        if pocket.ist_pocket(self.cfg.stimme):     # vor dem Teilen: „z. B.“ und „3. Mai“ sind kein Satzende
+            text = ausschreiben(text)
+        teile = saetze(text)
         if not teile:
             return
         async with self._lock:
             await self._sicherstellen()
             for satz in teile:
                 self._zuletzt = time.monotonic()
+                if pocket.ist_pocket(self._laufend[0]):
+                    try:
+                        wav = await pocket.sprechen(self._port, satz, self.cfg.tempo, SATZ_TIMEOUT_S)
+                    except pocket.PocketFehler as exc:
+                        await self._abbruch(str(exc))
+                        raise TTSFehler(self.fehler) from exc
+                    self.fehler = ""
+                    yield wav
+                    continue
                 vorher = set(self._dir.iterdir())
                 try:
                     self._proc.stdin.write(satz.encode() + b"\n")
@@ -214,7 +248,10 @@ class TTS:
     async def stop(self):
         proc, self._proc = self._proc, None
         if proc and proc.returncode is None:
-            proc.stdin.close()
+            if proc.stdin:
+                proc.stdin.close()              # Piper endet mit der Eingabe
+            else:
+                proc.terminate()
             try:
                 await asyncio.wait_for(proc.wait(), 5)
             except asyncio.TimeoutError:

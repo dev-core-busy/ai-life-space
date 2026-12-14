@@ -103,8 +103,9 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Interne TLS-Dienste werden über einen eigenen Zertifikatsanker (nur genau dieses Zertifikat) angebunden.
 - **Sinne ohne LLM und Gespräch über Stimme (0.11):** lokal im Container, ohne Netz, jeweils als eigener
   Hilfsprozess des Controllers (ein Absturz trifft nie den Controller, ohne Nutzung wird der Speicher frei).
-  Sprachausgabe mit Piper (`lifespace.lautsprecher.sagen(text)`, deutsche Stimme „thorsten“, satzweise,
-  Markdown und Links werden nicht vorgelesen), lokale Spracherkennung mit faster-whisper (STT-Anbieter
+  Sprachausgabe mit Piper (`lifespace.lautsprecher.sagen(text)`, deutsche Stimmen „thorsten“ und „kerstin“)
+  oder [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) von Kyutai (Stimme „caro“; Modell CC BY 4.0;
+  satzweise, Markdown und Links werden nicht vorgelesen), lokale Spracherkennung mit faster-whisper (STT-Anbieter
   `lokal`), Bildanalyse mit OpenCV (`lifespace.vision.analysieren()`: Personen mit YOLOX, Gesichter mit
   YuNet, Gesichtsmerkmale zum Wiedererkennen mit SFace). Die Modelle lädt der Controller beim ersten
   Gebrauch nach `data/modelle/` – nur aus festen Quellen mit SHA-256-Prüfung bzw. fester Revision.

@@ -562,13 +562,13 @@
         <div class="muted" id="hw-tts-st"></div>
         <form class="grid" data-hw="tts" style="margin-top:12px" autocomplete="off">
           <label>Aktiv</label><input name="aktiv" type="checkbox">
-          <label>Stimme</label><select name="stimme"><option value="de_DE-thorsten-high">Thorsten (männlich, hohe Qualität)</option><option value="de_DE-kerstin-medium">Kerstin (weiblich, warm)</option></select>
-          <label>Sprechtempo</label><input name="tempo" type="number" step="0.05" min="0.5" max="2" title="1.0 = normal, größer = schneller">
+          <label>Stimme</label><select name="stimme"><option value="de_DE-thorsten-high">Thorsten (männlich, hohe Qualität)</option><option value="de_DE-kerstin-medium">Kerstin (weiblich, warm)</option><option value="de_DE-caro-pocket">Caro (weiblich, tief und lebhaft)</option></select>
+          <label>Sprechtempo</label><input name="tempo" type="number" step="0.01" min="0.5" max="2" title="1.0 = normal, größer = schneller">
         </form>
         <div class="row" style="margin-top:12px"><button class="btn primary" data-save="tts">Speichern</button>
           <input id="hw-tts-text" value="Hallo, ich bin der Geist. Ich kann jetzt sprechen." style="flex:1">
           <button class="btn" id="hw-tts-test">Sprechen</button></div>
-        <div class="muted" style="margin-top:6px">Lokal mit Piper, ohne Netz. Die Stimme (Thorsten ≈ 115 MB, Kerstin ≈ 65 MB) lädt beim ersten Gebrauch; ein etwas langsameres Tempo (z. B. 0.9) klingt ruhiger. Braucht einen aktiven Lautsprecher.</div>
+        <div class="muted" style="margin-top:6px">Lokal mit Piper bzw. Pocket TTS von Kyutai (Caro), ohne Netz. Die Stimme (Thorsten ≈ 115 MB, Kerstin ≈ 65 MB, Caro ≈ 235 MB) lädt beim ersten Gebrauch; Caro braucht einen x86-64-Prozessor mit AVX2 und rund 450 MB Arbeitsspeicher; ein etwas langsameres Tempo (z. B. 0.9) klingt ruhiger. Braucht einen aktiven Lautsprecher.</div>
       </div>
       <div class="panel" id="p-vision">
         <h2>Bildanalyse (Personen, Gesichter)</h2>
@@ -1624,7 +1624,7 @@ async function loadHardware() {
     if (st.browser && st.browser.verbunden && !(GER.ws && GER.ws.readyState === 1))
       $("#ger-st").textContent = `Ein anderer Browser dient als Gerät: ${st.browser.name || "?"} (${st.browser.geraete.join(", ")}) – „Verbinden“ übernimmt.`;
     const mod = st.modelle || {}, ld = n => mod[n] ? (mod[n].vorhanden ? "Modell vorhanden" : mod[n].zustand === "laedt" ? `Modell lädt (${mod[n].mb} MB) …` : `Modell noch nicht geladen (${mod[n].mb} MB)`) + (String(mod[n].zustand || "").startsWith("fehler") ? " · " + mod[n].zustand : "") : "";
-    if (st.tts) $("#hw-tts-st").textContent = (st.tts.aktiv ? "aktiv" : "nicht aktiviert") + (st.tts.installiert ? "" : " · piper-tts fehlt (Image neu bauen)")
+    if (st.tts) $("#hw-tts-st").textContent = (st.tts.aktiv ? "aktiv" : "nicht aktiviert") + (st.tts.installiert ? "" : " · " + st.tts.hindernis)
       + " · " + ld("stimme:" + st.tts.stimme) + (st.tts.geladen ? " · geladen" : "") + (st.tts.fehler ? " · Fehler: " + st.tts.fehler : "");
     if (st.vision) $("#hw-vision-st").textContent = (st.vision.aktiv ? "aktiv" : "nicht aktiviert") + (st.vision.installiert ? "" : " · OpenCV fehlt (Image neu bauen)")
       + " · " + ld("vision") + (st.vision.geladen ? ` · läuft · ${st.vision.analysen} Analysen, zuletzt ${st.vision.letzte_ms} ms` : "") + (st.vision.fehler ? " · Fehler: " + st.vision.fehler : "");

@@ -7,6 +7,8 @@ nie selbst Modelle; sie nutzen die Dienste des Controllers.
 Herkunft und Lizenzen:
   YuNet (Gesichter finden), SFace (Gesichtsmerkmale), YOLOX-S (Personen finden) – OpenCV Zoo,
   MIT bzw. Apache 2.0.  Stimmen „thorsten“ und „kerstin“ – Piper-Stimmen, Datensätze CC0.  faster-whisper – MIT.
+  Stimme „caro“ – Pocket TTS von Kyutai: Programm MIT, Modell CC BY 4.0 (Namensnennung: Kyutai),
+  Stimmvorlage „caro_davy“ aus Voice-Zero (LibriVox), CC0.
 """
 
 from __future__ import annotations
@@ -23,6 +25,8 @@ log = logging.getLogger(__name__)
 
 ZOO = "https://github.com/opencv/opencv_zoo/raw/main/models"
 PIPER = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
+POCKET = ("https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/resolve/"
+          "0fc18535ef60b43603130f82832a2b6dbbe6b04b/languages/german")
 
 
 @dataclass(frozen=True)
@@ -58,6 +62,18 @@ KATALOG: dict[str, tuple[Datei, ...]] = {
         Datei("stimmen/de_DE-kerstin-medium.onnx.json",
               f"{PIPER}/de/de_DE/kerstin/medium/de_DE-kerstin-medium.onnx.json",
               "cf620f4fa16400f7e49d16b08fda3979d50f12d245870c0657e3b2e7ebf05081", 6_390),
+    ),
+    "stimme:de_DE-caro-pocket": (
+        Datei("pocket/pocket-tts-3.3.0-x86_64.tar.gz",
+              "https://github.com/kyutai-labs/pocket-tts/releases/download/v4.0.1/"
+              "pocket-tts-3.3.0-x86_64-unknown-linux-gnu.tar.gz",
+              "9abff0aa138a804e44052952d8c3bdaae247fb267ca8f4b83fe178897d1a0559", 8_641_335),
+        Datei("pocket/german.safetensors", f"{POCKET}/model.safetensors",
+              "9fe42605604832349e3f495177bde56b77ae8fee73b2ed4b63236092ccde7621", 219_029_196),
+        Datei("pocket/german-tokenizer.json", f"{POCKET}/tokenizer.json",
+              "2d77849811e3d1b6ae80e5b11b203f57e1847901104d8a0573b34f46f8dddb53", 245_966),
+        Datei("pocket/caro.safetensors", f"{POCKET}/embeddings/caro_davy.safetensors",
+              "1f19753a2d06366db2dc261bf9026f582836cde579fea9857a21e9f28c474362", 5_064_504),
     ),
 }
 STIMMEN = tuple(k.split(":", 1)[1] for k in KATALOG if k.startswith("stimme:"))

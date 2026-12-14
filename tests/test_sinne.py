@@ -17,6 +17,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import wave
@@ -26,12 +27,13 @@ from pathlib import Path
 import pytest
 
 import lifespace
-from controller import modelle as modelle_mod
+from controller import modelle as modelle_mod, pocket
 from controller.hardware import (HardwareConfig, HardwareError, HardwareHub, Lautsprecher, LautsprecherConfig,
                                  STTConfig, pcm_to_wav)
 from controller.modelle import Datei, ModellFehler, Modelle
-from controller.tts import TTS, TTSConfig, _wav_fertig, saetze, sprechtext
+from controller.tts import TTS, TTSConfig, TTSFehler, _wav_fertig, saetze, sprechtext
 from controller.vision import VisionConfig
+from controller.vorlesen import ausschreiben
 from controller.worker import Worker, WorkerFehler
 from lifespace.client import Client, LifespaceError
 
@@ -301,15 +303,132 @@ def test_einstellungen_tts_vision_und_lokales_stt(ctl, tmp_path):
         admin.close()
 
 
+# --------------------------------------------------------------------------- Pocket TTS (Stimme „caro“)
+CARO = "de_DE-caro-pocket"
+needs_pocket = pytest.mark.skipif(bool(pocket.hindernis()), reason=pocket.hindernis() or "läuft")
+
+# Ersatzprogramm: gleiche Aufrufe und Antworten wie ``pocket-tts serve``, WAV-Kopf mit falscher Länge (gestreamt).
+FALSCHES_POCKET = '''#!{python}
+import struct, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+a = lambda name: sys.argv[sys.argv.index(name) + 1]
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *x): pass
+    def antwort(self, code, daten):
+        self.send_response(code); self.send_header("Content-Length", str(len(daten))); self.end_headers(); self.wfile.write(daten)
+    def do_GET(self): self.antwort(200, b"ok")
+    def do_POST(self):
+        text = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        if "kaputt" in text: return self.antwort(500, b"Fehler im Modell")
+        pcm = struct.pack("<h", 8000) * 24000
+        self.antwort(200, b"RIFF" + struct.pack("<I", 0xFFFFFFFF) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 24000, 48000, 2, 16)
+                     + b"data" + struct.pack("<I", 0xFFFFFFFF) + pcm)
+{start}
+HTTPServer((a("--host"), int(a("--port"))), H).serve_forever()
+'''
+
+
+def pocket_modelle(tmp_path, start="") -> Modelle:
+    """Modellverzeichnis mit Ersatzprogramm im Archiv."""
+    ordner = tmp_path / "modelle" / "pocket"
+    ordner.mkdir(parents=True)
+    programm = FALSCHES_POCKET.replace("{python}", sys.executable).replace("{start}", start).encode()
+    with tarfile.open(ordner / "pocket-tts-x.tar.gz", "w:gz") as tar:
+        for name, daten in (("../../boese", b"x"), ("p/LICENSE", b"MIT"), ("p/pocket-tts", programm)):
+            info = tarfile.TarInfo(name)
+            info.size = len(daten)
+            tar.addfile(info, io.BytesIO(daten))
+    m = Modelle(tmp_path / "modelle")
+
+    async def da(name):
+        return ordner
+    m.sicherstellen = da
+    return m
+
+
+def wav_werte(wav: bytes) -> tuple[int, int, int]:
+    with wave.open(io.BytesIO(wav)) as w:
+        pcm = w.readframes(w.getnframes())
+        return w.getframerate(), w.getnframes(), max(struct.unpack(f"<{len(pcm) // 2}h", pcm))
+
+
+@needs_pocket
+def test_pocket_spricht_satzweise_mit_tempo_und_pegel(tmp_path):
+    async def go():
+        tts = TTS(TTSConfig(aktiv=True, stimme=CARO), pocket_modelle(tmp_path))
+        try:
+            wavs = [w async for w in tts.saetze_erzeugen("Das ist der erste längere Satz. Und das ist der zweite Satz.")]
+            assert len(wavs) == 2
+            rate, rahmen, spitze = wav_werte(wavs[0])
+            assert (rate, rahmen) == (24000, 24000) and spitze > 30000      # richtiger Kopf, voll ausgesteuert
+            proc, ordner = tts._proc, tts._dir
+            assert tts.status()["geladen"] and not (tmp_path / "boese").exists()
+            tts.cfg = TTSConfig(aktiv=True, stimme=CARO, tempo=0.5)          # Tempo ohne Neustart
+            wavs = [w async for w in tts.saetze_erzeugen("Und jetzt ganz langsam gesprochen.")]
+            assert tts._proc is proc and 46000 < wav_werte(wavs[0])[1] < 50000
+        finally:
+            await tts.stop()
+        assert proc.returncode is not None and not ordner.exists()
+    run(go())
+
+
+@needs_pocket
+def test_pocket_fehler_werden_gemeldet(tmp_path):
+    async def go():
+        tts = TTS(TTSConfig(aktiv=True, stimme=CARO), pocket_modelle(tmp_path))
+        with pytest.raises(TTSFehler, match="HTTP 500 Fehler im Modell"):
+            [w async for w in tts.saetze_erzeugen("Das ist kaputt.")]
+        assert tts._proc is None and "500" in tts.status()["fehler"]
+        assert [w async for w in tts.saetze_erzeugen("Danach geht es wieder.")] and not tts.status()["fehler"]
+        await tts.stop()
+        tts = TTS(TTSConfig(aktiv=True, stimme=CARO), pocket_modelle(tmp_path / "b", "sys.exit('Modell unlesbar')"))
+        with pytest.raises(TTSFehler, match="startet nicht: Modell unlesbar"):
+            [w async for w in tts.saetze_erzeugen("Hallo.")]
+        assert tts._proc is None and tts._dir is None
+    run(go())
+
+
+def test_pocket_nennt_hindernis(tmp_path, monkeypatch):
+    monkeypatch.setattr(pocket, "hindernis", lambda: "Diese Stimme braucht einen Prozessor mit AVX2")
+    tts = TTS(TTSConfig(aktiv=True, stimme=CARO), Modelle(tmp_path))
+    assert tts.status()["installiert"] is False and "AVX2" in tts.status()["hindernis"]
+    with pytest.raises(TTSFehler, match="AVX2"):
+        run(tts._sicherstellen())
+
+
+@pytest.mark.parametrize("text, erwartet", [
+    ("Um 14:30 Uhr, um 8:00 und um 1:05.", "Um vierzehn Uhr dreißig, um acht Uhr und um ein Uhr fünf."),
+    ("Es kostet 3,50 € oder 1 €, circa 20 %.", "Es kostet drei Euro fünfzig oder ein Euro, circa zwanzig Prozent."),
+    ("Am 14.12.2026, der 3. Mai und 1.1.", "Am vierzehnten Dezember zweitausendsechsundzwanzig, der dritte Mai und erster Januar."),
+    ("1984 und 1.234.567 und 2,75", "neunzehnhundertvierundachtzig und eine Million zweihundertvierunddreißigtausend"
+     "fünfhundertsiebenundsechzig und zwei Komma sieben fünf"),
+    ("Version 0.11.3, Teil3, 0171 und 101", "Version null Punkt elf Punkt drei, Teil drei, null eins sieben eins und einhunderteins"),
+    ("Bei -5 °C und 3–5 km, z. B. heute bzw. morgen.", "Bei minus fünf Grad Celsius und drei bis fünf Kilometer, "
+     "zum Beispiel heute beziehungsweise morgen."),
+    ("Ich habe 21 Ideen und 7.", "Ich habe einundzwanzig Ideen und sieben."),
+    ("Die KI-Frage an das LLM: NEIN, 2 GB.", "Die Ka-I-Frage an das Ell-Ell-Emm: NEIN, zwei Gigabyte."),
+    ("Ganz ohne Zahlen bleibt alles.", "Ganz ohne Zahlen bleibt alles."),
+])
+def test_ausschreiben_fuer_pocket(text, erwartet):
+    assert ausschreiben(text) == erwartet
+
+
+def test_jede_stimme_steht_in_der_oberflaeche():
+    html = (ROOT / "controller/static/index.html").read_text(encoding="utf-8")
+    assert all(f'<option value="{s}">' in html for s in modelle_mod.STIMMEN)
+
+
 # --------------------------------------------------------------------------- echte Modelle (nur lokal)
 @needs_modelle
-def test_echt_sprechen_und_wieder_erkennen(tmp_path):
-    """Piper spricht einen Satz, faster-whisper erkennt ihn wieder."""
+@pytest.mark.parametrize("stimme", ["de_DE-thorsten-high", CARO])
+def test_echt_sprechen_und_wieder_erkennen(tmp_path, stimme):
+    """Die Stimme spricht einen Satz, faster-whisper erkennt ihn wieder."""
     async def go():
         data = tmp_path / "data"
         data.mkdir()
         (data / "modelle").symlink_to(Path(MODELLE).resolve())
-        hub = HardwareHub(HardwareConfig(lautsprecher=LautsprecherConfig(aktiv=True), tts=TTSConfig(aktiv=True),
+        hub = HardwareHub(HardwareConfig(lautsprecher=LautsprecherConfig(aktiv=True),
+                                         tts=TTSConfig(aktiv=True, stimme=stimme),
                                          stt=STTConfig(anbieter="lokal", lokal_modell="small")), data)
         try:
             wavs = [w async for w in hub.tts.saetze_erzeugen("Guten Morgen, wie geht es dir heute?")]
