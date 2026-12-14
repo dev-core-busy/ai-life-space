@@ -3,6 +3,7 @@
 * ``GET /``            – die Oberfläche (controller/static/index.html)
 * ``POST /api/rpc``    – ``{"method": ..., "params": {...}}`` → dieselben Methoden wie der Admin-Socket
 * ``WS /api/live``     – schickt alle 2 s den Controller-Status (Live-Monitoring)
+* ``WS /api/geraet``   – dieser Browser als Kamera, Mikrofon, Lautsprecher (``hardware.BrowserGeraete``)
 
 Alles außer der Anmeldeseite und ``/api/anmeldung*`` verlangt eine Sitzung (``controller/anmeldung.py``).
 Ohne Sitzung liefert ``GET /`` die Anmeldeseite (Status 200 – die Supervisor-Prüfung bleibt gültig).
@@ -11,6 +12,7 @@ Ohne Sitzung liefert ``GET /`` die Anmeldeseite (Status 200 – die Supervisor-P
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -20,6 +22,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from lifespace import protocol
 
 from .anmeldung import SITZUNG_S
+from .hardware import HardwareError
 from .ipc import RpcError
 
 STATIC = Path(__file__).parent / "static"
@@ -29,6 +32,27 @@ OFFEN = {"/", "/api/anmeldung", "/api/anmelden", "/api/abmelden", "/api/einricht
 # Darf nur lokal (alsctl) bzw. über /api/passwort mit altem Passwort geändert werden:
 NUR_ADMIN_SOCKET = {"anmeldung.passwort_setzen", "anmeldung.status"}
 FEHLER_PAUSE_S = 1.0
+HALLO_TIMEOUT_S = 10.0
+
+
+class _WsVerbindung:
+    """Sendet aus mehreren Aufgaben nacheinander über einen WebSocket."""
+
+    def __init__(self, ws: WebSocket):
+        self.ws = ws
+        self._lock = asyncio.Lock()
+
+    async def send_json(self, daten: dict):
+        async with self._lock:
+            await self.ws.send_json(daten)
+
+    async def send_bytes(self, daten: bytes):
+        async with self._lock:
+            await self.ws.send_bytes(daten)
+
+    async def close(self, code: int = 1000):
+        async with self._lock:
+            await self.ws.close(code=code)
 
 
 def _https(request) -> bool:
@@ -162,6 +186,40 @@ def create_app(controller) -> FastAPI:
                 await asyncio.sleep(LIVE_INTERVAL)
         except (WebSocketDisconnect, RuntimeError):
             pass
+
+    @app.websocket("/api/geraet")
+    async def geraet(ws: WebSocket):
+        """Erste Nachricht ``{"typ": "hallo", "geraete": [...], "name": ...}``, danach Binärrahmen (Ton,
+        Bilder) und ``{"typ": "fertig", "id": n}`` nach einer Wiedergabe."""
+        if not angemeldet(ws) or not _gleicher_ursprung(ws.headers):
+            await ws.close(code=4401)
+            return
+        await ws.accept()
+        browser = controller.hardware.browser
+        verbindung = _WsVerbindung(ws)
+        try:
+            hallo = await asyncio.wait_for(ws.receive_json(), HALLO_TIMEOUT_S)
+            if not isinstance(hallo, dict) or hallo.get("typ") != "hallo" or not isinstance(hallo.get("geraete"), list):
+                await ws.close(code=4400)
+                return
+            await browser.verbinden(verbindung, [str(g) for g in hallo["geraete"]], str(hallo.get("name") or ""))
+            while True:
+                m = await ws.receive()
+                if m["type"] == "websocket.disconnect":
+                    break
+                if m.get("bytes"):
+                    browser.empfangen(verbindung, m["bytes"])
+                elif m.get("text"):
+                    try:
+                        daten = json.loads(m["text"])
+                    except ValueError:
+                        continue
+                    if isinstance(daten, dict):
+                        browser.nachricht(verbindung, daten)
+        except (WebSocketDisconnect, RuntimeError, asyncio.TimeoutError, ValueError, HardwareError):
+            pass
+        finally:
+            await browser.trennen(verbindung)
 
     return app
 

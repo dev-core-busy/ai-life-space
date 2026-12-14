@@ -96,6 +96,10 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Warteschlange mit Prioritäten), STT (`lifespace.stt.transkribieren`; Fern-Dienst wie jarvis oder
   Whisper-API) und Vision (`lifespace.llm.see(bild, frage)`). Jedes Gerät ist standardmäßig aus und
   hat eine Simulation; echte Geräte über ffmpeg (ALSA/PulseAudio/V4L2), im Container per `devices:`.
+  Alternativ dient der Browser, in dem die Weboberfläche offen ist, als Kamera, Mikrofon und
+  Lautsprecher (Konfiguration → Hardware → „Dieser Browser als Gerät“): Quelle `browser` ersetzt die
+  Geräte des Docker-Systems ganz, `browser_vorrang` nur solange der Browser verbunden ist. Kamera und
+  Mikrofon gibt der Browser nur über HTTPS frei (z. B. `tailscale serve --bg --https=443 http://127.0.0.1:8080`).
   Interne TLS-Dienste werden über einen eigenen Zertifikatsanker (nur genau dieses Zertifikat) angebunden.
 - **Gedächtnis** (`lifespace.memory`), **Ereignisse** (`lifespace.events`, Auslöser im Manifest),
   **Zeitpläne** (Cron im Manifest) und **neue Skripte** (`lifespace.process.spawn`).

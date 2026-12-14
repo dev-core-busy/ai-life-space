@@ -453,6 +453,22 @@
     <div class="panel gruppe" id="g-hardware">
       <h2>Hardware <span class="muted" style="font-weight:400">– Kamera, Mikrofon, Lautsprecher, Spracherkennung</span></h2>
       <div class="gruppe-inhalt">
+      <div class="panel" id="p-browser-geraet">
+        <h2>Dieser Browser als Gerät</h2>
+        <p class="muted">Kamera, Mikrofon und Lautsprecher dieses Browsers ersetzen die Geräte des Docker-Systems –
+          ganz (Quelle „Browser“) oder nur solange er verbunden ist (Haken „Browser hat Vorrang“ beim Gerät).
+          Es dient immer nur ein Browser als Gerät; die Seite muss geöffnet bleiben. Kamera und Mikrofon gibt der
+          Browser nur über HTTPS (oder auf localhost) frei.</p>
+        <div class="row">
+          <label><input type="checkbox" id="ger-mikrofon" checked> Mikrofon</label>
+          <label><input type="checkbox" id="ger-kamera"> Kamera</label>
+          <label><input type="checkbox" id="ger-lautsprecher" checked> Lautsprecher</label>
+          <button class="btn primary" id="ger-verbinden">Verbinden</button>
+          <button class="btn" id="ger-trennen" style="display:none">Trennen</button>
+        </div>
+        <div class="muted" id="ger-st" style="margin-top:8px"></div>
+        <video id="ger-video" muted playsinline style="display:none"></video>
+      </div>
       <div class="panel" id="p-kamera">
         <h2>Kamera</h2>
         <div class="row"><button class="btn primary" id="hw-foto">Foto aufnehmen</button>
@@ -460,7 +476,8 @@
         <img id="hw-bild" alt="" style="display:none;max-width:100%;margin-top:10px;border-radius:6px;border:1px solid var(--line)">
         <form class="grid" data-hw="kamera" style="margin-top:12px" autocomplete="off">
           <label>Aktiv</label><input name="aktiv" type="checkbox">
-          <label>Quelle</label><select name="quelle"><option value="sim">Simulation</option><option value="v4l2">V4L2 (echte Kamera)</option></select>
+          <label>Quelle</label><select name="quelle"><option value="sim">Simulation</option><option value="v4l2">V4L2 (echte Kamera)</option><option value="browser">Browser (Weboberfläche)</option></select>
+          <label>Browser hat Vorrang</label><input name="browser_vorrang" type="checkbox" title="Solange ein Browser als Kamera verbunden ist, liefert er die Bilder">
           <label>Gerät</label><input name="geraet" placeholder="/dev/video0">
           <label>Breite × Höhe</label><div class="row"><input name="breite" type="number" style="width:110px"><input name="hoehe" type="number" style="width:110px"></div>
           <label>Bilder/s</label><input name="fps" type="number" min="1" max="60">
@@ -479,7 +496,8 @@
         <div id="hw-mic-res" style="margin-top:8px"></div>
         <form class="grid" data-hw="mikrofon" style="margin-top:12px" autocomplete="off">
           <label>Aktiv</label><input name="aktiv" type="checkbox">
-          <label>Quelle</label><select name="quelle"><option value="sim">Simulation</option><option value="alsa">ALSA</option><option value="pulse">PulseAudio/PipeWire</option></select>
+          <label>Quelle</label><select name="quelle"><option value="sim">Simulation</option><option value="alsa">ALSA</option><option value="pulse">PulseAudio/PipeWire</option><option value="browser">Browser (Weboberfläche)</option></select>
+          <label>Browser hat Vorrang</label><input name="browser_vorrang" type="checkbox" title="Solange ein Browser als Mikrofon verbunden ist, liefert er den Ton">
           <label>Gerät</label><input name="geraet" placeholder="default oder hw:0">
           <label>Dauerhaft zuhören</label><input name="zuhoeren" type="checkbox">
           <label>Sprachschwelle (Pegel)</label><input name="sprach_schwelle" type="number">
@@ -496,7 +514,8 @@
           <span class="muted" id="hw-ls-st"></span></div>
         <form class="grid" data-hw="lautsprecher" style="margin-top:12px" autocomplete="off">
           <label>Aktiv</label><input name="aktiv" type="checkbox">
-          <label>Quelle</label><select name="quelle"><option value="sim">Simulation</option><option value="alsa">ALSA</option><option value="pulse">PulseAudio/PipeWire</option></select>
+          <label>Quelle</label><select name="quelle"><option value="sim">Simulation</option><option value="alsa">ALSA</option><option value="pulse">PulseAudio/PipeWire</option><option value="browser">Browser (Weboberfläche)</option></select>
+          <label>Browser hat Vorrang</label><input name="browser_vorrang" type="checkbox" title="Solange ein Browser als Lautsprecher verbunden ist, spielt er ab">
           <label>Gerät</label><input name="geraet" placeholder="default">
           <label>Lautstärke (1.0 = 100 %)</label><input name="lautstaerke" type="number" step="0.05" min="0" max="2">
           <label>Höchste Lautstärke</label><input name="max_lautstaerke" type="number" step="0.05" min="0" max="2">
@@ -1490,9 +1509,13 @@ setInterval(() => { if (currentTab === "geist") loadChat(); }, 2000);
 setInterval(() => { if (currentTab === "geist") loadGeist(); }, 15000);
 
 // Hardware
+const QUELLEN = {sim: "Simulation", browser: "Browser"};
 function stText(d) {
   if (!d.aktiv) return "nicht aktiviert";
-  return `${d.quelle === "sim" ? "Simulation" : d.quelle}${d.offen ? " · geöffnet" : ""}${d.fehler ? " · Fehler: " + d.fehler : ""}`;
+  const q = d.quelle_aktiv === undefined ? d.quelle : d.quelle_aktiv;
+  const name = q ? (QUELLEN[q] || q) : "keine Quelle (kein Browser verbunden)";
+  const ersatz = q === "browser" && d.quelle !== "browser" ? ` statt ${QUELLEN[d.quelle] || d.quelle}` : "";
+  return `${name}${ersatz}${d.offen ? " · geöffnet" : ""}${d.fehler ? " · Fehler: " + d.fehler : ""}`;
 }
 async function loadHardware() {
   const [st, c] = await Promise.all([act(() => rpc("hardware.status")), act(() => rpc("config.get"))]);
@@ -1501,6 +1524,8 @@ async function loadHardware() {
     $("#hw-mic-st").textContent = stText(st.mikrofon) + (st.mikrofon.offen ? ` · Pegel ${st.mikrofon.pegel}` : "") + (st.mikrofon.zuhoeren ? " · hört zu" : "");
     $("#hw-ls-st").textContent = stText(st.lautsprecher) + (st.lautsprecher.spielt ? ` · spielt (${st.lautsprecher.spielt.skript})` : "")
       + (st.lautsprecher.warteschlange ? ` · ${st.lautsprecher.warteschlange} in der Warteschlange` : "");
+    if (st.browser && st.browser.verbunden && !(GER.ws && GER.ws.readyState === 1))
+      $("#ger-st").textContent = `Ein anderer Browser dient als Gerät: ${st.browser.name || "?"} (${st.browser.geraete.join(", ")}) – „Verbinden“ übernimmt.`;
     $("#hw-stt-st").textContent = `Anbieter: ${st.stt.anbieter}${st.stt.url ? " · " + st.stt.url : ""}${st.stt.token_gesetzt ? " · Token gesetzt" : ""}${st.stt.letzter_fehler ? " · letzter Fehler: " + st.stt.letzter_fehler : ""}`;
   }
   if (c) document.querySelectorAll("form[data-hw]").forEach(f => fillForm(f, c[f.dataset.hw] || {}));
@@ -1529,6 +1554,166 @@ $("#hw-stt-cert").onclick = async () => {
   if (await act(() => rpc("stt.zertifikat_holen", {bestaetigen: r.fingerprint, ...(url ? {url} : {})}), "Zertifikat übernommen")) loadHardware();
 };
 $("#hw-ton").onclick = () => act(() => rpc("lautsprecher.testton"), "Testton eingereiht");
+
+// Dieser Browser als Gerät (WS /api/geraet): Ton als PCM 16 kHz, Bilder als JPEG + 64×48-Graubild
+const GER = {ws: null, stream: null, ctx: null, timer: null, quelle: null, kopf: null, bedarf: {}, gewollt: false,
+             kamera: {breite: 640, hoehe: 480, fps: 5, jpeg_qualitaet: 0.85}, fehler: ""};
+const GER_WORKLET = `class P extends AudioWorkletProcessor {
+  constructor() { super(); this.r = sampleRate / 16000; this.p = 0; this.sum = 0; this.n = 0; this.buf = new Int16Array(1600); this.k = 0; }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0]; if (!ch) return true;
+    for (let i = 0; i < ch.length; i++) {
+      this.sum += ch[i]; this.n++; this.p += 1;
+      if (this.p >= this.r) {
+        this.p -= this.r; const v = Math.max(-1, Math.min(1, this.sum / this.n)); this.sum = 0; this.n = 0;
+        this.buf[this.k++] = v * 32767;
+        if (this.k === this.buf.length) { this.port.postMessage(this.buf.slice()); this.k = 0; }
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("als-mikrofon", P);`;
+function gerWahl() { return ["mikrofon", "kamera", "lautsprecher"].filter(g => $("#ger-" + g).checked); }
+function gerSenden(art, daten) {
+  const ws = GER.ws;
+  if (!ws || ws.readyState !== 1 || ws.bufferedAmount > 2e6) return;
+  const b = new Uint8Array(daten.byteLength + 1); b[0] = art; b.set(new Uint8Array(daten), 1); ws.send(b);
+}
+function gerStatus() {
+  const verbunden = GER.ws && GER.ws.readyState === 1;
+  $("#ger-verbinden").style.display = GER.gewollt ? "none" : "";
+  $("#ger-trennen").style.display = GER.gewollt ? "" : "none";
+  const teile = [];
+  if (verbunden) {
+    teile.push("verbunden als " + GER.geraete.map(g => g[0].toUpperCase() + g.slice(1)).join(", "));
+    const s = Object.keys(GER.bedarf).filter(k => GER.bedarf[k]);
+    teile.push(s.length ? "sendet: " + s.join(", ") : "wartet auf Bedarf");
+    if (GER.ctx && GER.ctx.state !== "running") teile.push("Ton wartet auf einen Klick in die Seite");
+  } else if (GER.gewollt) teile.push("verbinde …");
+  if (GER.fehler) teile.push(GER.fehler);
+  $("#ger-st").textContent = teile.join(" · ");
+}
+function gerKamera() {
+  clearInterval(GER.timer); GER.timer = null;
+  if (!GER.bedarf.kamera || !GER.stream || !GER.stream.getVideoTracks().length) return;
+  const v = $("#ger-video"), k = GER.kamera;
+  const gross = document.createElement("canvas"), klein = document.createElement("canvas");
+  gross.width = k.breite; gross.height = k.hoehe; klein.width = 64; klein.height = 48;
+  const gk = klein.getContext("2d", {willReadFrequently: true});
+  let unterwegs = false;
+  GER.timer = setInterval(() => {
+    if (unterwegs || v.readyState < 2) return;
+    unterwegs = true;
+    gross.getContext("2d").drawImage(v, 0, 0, k.breite, k.hoehe);
+    gross.toBlob(async blob => {
+      try {
+        if (blob) gerSenden(2, await blob.arrayBuffer());
+        gk.drawImage(v, 0, 0, 64, 48);
+        const px = gk.getImageData(0, 0, 64, 48).data, grau = new Uint8Array(64 * 48);
+        for (let i = 0; i < grau.length; i++) grau[i] = (px[i * 4] * 77 + px[i * 4 + 1] * 150 + px[i * 4 + 2] * 29) >> 8;
+        gerSenden(3, grau.buffer);
+      } finally { unterwegs = false; }
+    }, "image/jpeg", k.jpeg_qualitaet);
+  }, 1000 / Math.max(1, k.fps));
+}
+async function gerAbspielen(kopf, daten) {
+  const fertig = fehler => GER.ws && GER.ws.readyState === 1 && GER.ws.send(JSON.stringify({typ: "fertig", id: kopf.id, ...(fehler ? {fehler} : {})}));
+  try {
+    const ctx = GER.ctx;
+    if (ctx.state !== "running") await Promise.race([ctx.resume(), new Promise(r => setTimeout(r, 300))]);
+    if (ctx.state !== "running") return fertig("Wiedergabe blockiert – einmal in die Seite klicken");
+    const pcm = new Int16Array(daten), buf = ctx.createBuffer(1, Math.max(1, pcm.length), kopf.rate || 16000), f = buf.getChannelData(0);
+    for (let i = 0; i < pcm.length; i++) f[i] = pcm[i] / 32768;
+    const src = ctx.createBufferSource(), gain = ctx.createGain();
+    gain.gain.value = kopf.lautstaerke ?? 1; src.buffer = buf; src.connect(gain).connect(ctx.destination);
+    src.onended = () => { if (GER.quelle === src) GER.quelle = null; fertig(); };
+    GER.quelle = src; src.start();
+  } catch (e) { fertig(String(e.message || e)); }
+}
+function gerAufraeumen() {
+  clearInterval(GER.timer); GER.timer = null;
+  if (GER.stream) GER.stream.getTracks().forEach(t => t.stop());
+  if (GER.ctx) GER.ctx.close().catch(() => {});
+  GER.stream = GER.ctx = GER.quelle = GER.kopf = null; GER.bedarf = {};
+  $("#ger-video").srcObject = null;
+}
+async function gerVerbinden() {
+  const geraete = gerWahl();
+  if (!geraete.length) return toast("Mindestens ein Gerät auswählen", true);
+  const medien = geraete.includes("mikrofon") || geraete.includes("kamera");
+  if (medien && (!window.isSecureContext || !navigator.mediaDevices)) {
+    return toast("Kamera und Mikrofon gibt der Browser nur über HTTPS frei – die Seite über https:// öffnen", true);
+  }
+  gerAufraeumen(); GER.fehler = ""; GER.gewollt = true; GER.geraete = geraete;
+  localStorage.setItem("als-geraet", JSON.stringify(geraete));
+  gerStatus();
+  try {
+    GER.ctx = new AudioContext();
+    if (medien) {
+      GER.stream = await navigator.mediaDevices.getUserMedia({
+        audio: geraete.includes("mikrofon") ? {channelCount: 1, echoCancellation: true, noiseSuppression: true} : false,
+        video: geraete.includes("kamera") ? {width: {ideal: GER.kamera.breite}, height: {ideal: GER.kamera.hoehe}} : false});
+    }
+    if (geraete.includes("mikrofon")) {
+      const url = URL.createObjectURL(new Blob([GER_WORKLET], {type: "text/javascript"}));
+      await GER.ctx.audioWorklet.addModule(url); URL.revokeObjectURL(url);
+      const node = new AudioWorkletNode(GER.ctx, "als-mikrofon"), stumm = GER.ctx.createGain();
+      stumm.gain.value = 0;
+      GER.ctx.createMediaStreamSource(GER.stream).connect(node).connect(stumm).connect(GER.ctx.destination);
+      node.port.onmessage = e => { if (GER.bedarf.mikrofon) gerSenden(1, e.data.buffer); };
+    }
+    if (geraete.includes("kamera")) { const v = $("#ger-video"); v.srcObject = GER.stream; await v.play().catch(() => {}); }
+  } catch (e) {
+    GER.gewollt = false; gerAufraeumen(); GER.fehler = "Gerät nicht verfügbar: " + (e.message || e.name); gerStatus();
+    return toast(GER.fehler, true);
+  }
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/geraet");
+  ws.binaryType = "arraybuffer"; GER.ws = ws;
+  ws.onopen = () => {
+    const ua = navigator.userAgent, br = (/(Firefox|Edg|Chrome|Safari)\/\d+/.exec(ua) || ["Browser"])[0],
+      os = (/Android|iPhone|iPad|Windows|Mac OS X|Linux/.exec(ua) || [""])[0], name = br + (os ? " · " + os : "");
+    ws.send(JSON.stringify({typ: "hallo", geraete, name}));
+  };
+  ws.onmessage = e => {
+    if (typeof e.data !== "string") {
+      if (GER.kopf) { const k = GER.kopf; GER.kopf = null; gerAbspielen(k, e.data); }
+      return;
+    }
+    const m = JSON.parse(e.data);
+    if (m.typ === "bereit") { GER.bedarf = {...m.bedarf}; GER.kamera = m.kamera || GER.kamera; gerKamera(); }
+    else if (m.typ === "bedarf") { Object.assign(GER.bedarf, m); delete GER.bedarf.typ; gerKamera(); }
+    else if (m.typ === "konfig") { GER.kamera = m.kamera || GER.kamera; gerKamera(); }
+    else if (m.typ === "wiedergabe") GER.kopf = m;
+    else if (m.typ === "stopp" && GER.quelle) { try { GER.quelle.stop(); } catch (_) {} }
+    gerStatus();
+  };
+  ws.onclose = e => {
+    if (GER.ws !== ws) return;
+    GER.ws = null; GER.bedarf = {};
+    clearInterval(GER.timer); GER.timer = null;
+    if (e.code === 4409) { GER.gewollt = false; gerAufraeumen(); GER.fehler = "Ein anderer Browser dient jetzt als Gerät"; }
+    else if (e.code === 4401) { GER.gewollt = false; gerAufraeumen(); GER.fehler = "Nicht angemeldet"; }
+    else if (GER.gewollt) { GER.fehler = "Verbindung unterbrochen – neuer Versuch in 5 s"; setTimeout(() => GER.gewollt && !GER.ws && gerVerbinden(), 5000); }
+    gerStatus();
+  };
+}
+function gerTrennen() {
+  GER.gewollt = false; localStorage.removeItem("als-geraet");
+  const ws = GER.ws; GER.ws = null; if (ws) ws.close();
+  gerAufraeumen(); GER.fehler = ""; gerStatus();
+}
+$("#ger-verbinden").onclick = gerVerbinden;
+$("#ger-trennen").onclick = gerTrennen;
+document.addEventListener("pointerdown", () => { if (GER.ctx && GER.ctx.state !== "running") GER.ctx.resume().then(gerStatus, () => {}); });
+try {
+  const gemerkt = JSON.parse(localStorage.getItem("als-geraet") || "null");
+  if (Array.isArray(gemerkt) && gemerkt.length) {
+    ["mikrofon", "kamera", "lautsprecher"].forEach(g => $("#ger-" + g).checked = gemerkt.includes(g));
+    gerVerbinden();
+  }
+} catch (_) {}
+gerStatus();
 $("#hw-ton-stopp").onclick = () => act(() => rpc("lautsprecher.stopp"), r => r.gestoppt ? "gestoppt" : "nichts zu stoppen");
 
 // Pakete

@@ -78,8 +78,9 @@ suche_url = "http://searxng:8080"   # nur searxng
 # Jedes Gerät ist standardmäßig aus. quelle = "sim" simuliert das Gerät (ohne Hardware).
 [mikrofon]
 aktiv = false
-quelle = "sim"            # sim | alsa | pulse
+quelle = "sim"            # sim | alsa | pulse | browser (Weboberfläche als Gerät, nur über HTTPS)
 geraet = "default"        # z. B. hw:0
+browser_vorrang = false   # verbundener Browser ersetzt die Quelle, solange er verbunden ist
 zuhoeren = false          # dauerhaft lauschen → Ereignisse mikrofon.sprache/.transkript/.weckwort
 sprach_schwelle = 500
 stille_ms = 800
@@ -87,8 +88,9 @@ weckwort = ""
 
 [kamera]
 aktiv = false
-quelle = "sim"            # sim | v4l2
+quelle = "sim"            # sim | v4l2 | browser
 geraet = "/dev/video0"
+browser_vorrang = false
 breite = 640
 hoehe = 480
 fps = 10
@@ -97,9 +99,10 @@ bewegung_schwelle = 12.0
 
 [lautsprecher]
 aktiv = false
-quelle = "sim"            # sim | alsa | pulse
+quelle = "sim"            # sim | alsa | pulse | browser
 geraet = "default"
 lautstaerke = 1.0
+browser_vorrang = false
 
 [stt]
 # fern: WebSocket-Dienst wie in jarvis (wss://…/ws/stt, Token in secrets.toml [stt] token)

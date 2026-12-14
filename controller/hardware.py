@@ -4,6 +4,11 @@ Nur der Controller öffnet Geräte – jeweils genau einmal – und verteilt die
 Abonnenten. Echte Geräte laufen über ffmpeg (ALSA/PulseAudio/V4L2), jedes Gerät hat
 zusätzlich eine Simulation (``quelle = "sim"``) für Entwicklung und Tests ohne Hardware.
 
+Ein angemeldeter Browser kann über ``WS /api/geraet`` Kamera, Mikrofon und Lautsprecher stellen
+(``BrowserGeraete``): ``quelle = "browser"`` nur der Browser, ``browser_vorrang = true`` der Browser,
+solange er verbunden ist, sonst die eingestellte Quelle. Auch dann öffnet nur der Controller das
+Gerät (ein Browser zur Zeit) und verteilt an alle Abonnenten.
+
 Auslöser (Ereignisse über den Bus):
   mikrofon.sprache      Äußerung erkannt (Sprachaktivität)        {dauer_ms}
   mikrofon.transkript   Text der Äußerung (über das STT)          {text}
@@ -36,8 +41,11 @@ RATE = 16000                       # Mikrofon/STT: PCM s16le, mono, 16 kHz
 CHUNK_MS = 100
 CHUNK_BYTES = RATE * 2 * CHUNK_MS // 1000
 IDLE_STOP_S = 30.0                 # Gerät ohne Nutzer so lange offen halten
-AUDIO_SOURCES = ("sim", "alsa", "pulse")
-CAMERA_SOURCES = ("sim", "v4l2")
+AUDIO_SOURCES = ("sim", "alsa", "pulse", "browser")
+CAMERA_SOURCES = ("sim", "v4l2", "browser")
+BROWSER_GERAETE = ("mikrofon", "kamera", "lautsprecher")
+BROWSER_TIMEOUT_S = 5.0            # so lange ohne Daten vom Browser → Gerät meldet einen Fehler
+B_TON, B_JPEG, B_GRAU = 1, 2, 3    # Binärrahmen vom Browser: 1 Byte Art + Nutzdaten
 STT_PROVIDERS = ("", "fern", "openai", "fake")
 
 
@@ -57,6 +65,7 @@ class MikrofonConfig:
     min_sprache_ms: int = 300
     max_aeusserung_s: int = 30
     weckwort: str = ""
+    browser_vorrang: bool = False  # verbundener Browser ersetzt die Quelle, solange er verbunden ist
 
     def __post_init__(self):
         if self.quelle not in AUDIO_SOURCES:
@@ -75,6 +84,7 @@ class KameraConfig:
     bewegung: bool = False
     bewegung_schwelle: float = 12.0
     bewegung_pause_s: float = 5.0
+    browser_vorrang: bool = False
 
     def __post_init__(self):
         if self.quelle not in CAMERA_SOURCES:
@@ -88,6 +98,7 @@ class LautsprecherConfig:
     geraet: str = "default"
     lautstaerke: float = 1.0       # 0.0 … 2.0
     max_lautstaerke: float = 1.5
+    browser_vorrang: bool = False
 
     def __post_init__(self):
         if self.quelle not in AUDIO_SOURCES:
@@ -183,12 +194,194 @@ class _Fanout:
             q.put_nowait(item)
 
 
+def _einreihen(q: asyncio.Queue, item):
+    if q.full():
+        try:
+            q.get_nowait()
+        except asyncio.QueueEmpty:
+            pass
+    q.put_nowait(item)
+
+
+# --------------------------------------------------------------------------- Browser als Gerät
+def effektive_quelle(cfg, name: str, browser: "BrowserGeraete | None") -> str:
+    """Quelle, die ein Gerät jetzt benutzt: der Browser (falls gewollt und verbunden) oder die eingestellte."""
+    if browser and browser.bietet(name) and (cfg.quelle == "browser" or cfg.browser_vorrang):
+        return "browser"
+    if cfg.quelle == "browser":
+        raise HardwareError(f"Kein Browser als {name.capitalize()} verbunden")
+    return cfg.quelle
+
+
+def _aktive_quelle(cfg, name: str, browser) -> str | None:
+    try:
+        return effektive_quelle(cfg, name, browser)
+    except HardwareError:
+        return None
+
+
+class BrowserGeraete:
+    """Ein angemeldeter Browser als Kamera, Mikrofon und/oder Lautsprecher (``WS /api/geraet``).
+
+    Genau ein Browser zur Zeit; ein neuer löst den alten ab. Der Browser sendet nur, solange ein Gerät
+    gebraucht wird (Nachricht ``bedarf``). ``verbindung`` braucht ``send_json``, ``send_bytes``, ``close``.
+    """
+
+    def __init__(self, on_wechsel=None):
+        self.on_wechsel = on_wechsel           # async () – Geräte neu öffnen, wenn sich die Quelle ändert
+        self.verbindung = None
+        self.geraete: set[str] = set()
+        self.name = ""
+        self.seit = 0.0
+        self.kamera: KameraConfig | None = None
+        self.bedarf: dict[str, bool] = {g: False for g in ("mikrofon", "kamera")}
+        self.audio: asyncio.Queue[bytes] = asyncio.Queue(50)
+        self.bilder: asyncio.Queue[tuple[str, bytes]] = asyncio.Queue(10)
+        self._wiedergaben: dict[int, asyncio.Future] = {}
+        self._nr = 0
+
+    def bietet(self, name: str) -> bool:
+        return self.verbindung is not None and name in self.geraete
+
+    def status(self) -> dict:
+        return {"verbunden": self.verbindung is not None, "name": self.name, "seit": self.seit or None,
+                "geraete": sorted(self.geraete), "sendet": sorted(g for g, an in self.bedarf.items() if an)}
+
+    def _kamera_konfig(self) -> dict:
+        k = self.kamera or KameraConfig()
+        return {"breite": k.breite, "hoehe": k.hoehe, "fps": max(1, min(k.fps, 15)),
+                "jpeg_qualitaet": round(max(0.3, 1 - (k.qualitaet - 2) / 40), 2)}
+
+    async def _senden(self, nachricht: dict | bytes):
+        v = self.verbindung
+        if v is None:
+            raise HardwareError("Kein Browser verbunden")
+        try:
+            if isinstance(nachricht, bytes):
+                await v.send_bytes(nachricht)
+            else:
+                await v.send_json(nachricht)
+        except Exception as exc:  # noqa: BLE001
+            raise HardwareError(f"Browser nicht erreichbar: {exc}") from exc
+
+    async def verbinden(self, verbindung, geraete, name: str = ""):
+        alt = self.verbindung
+        self.verbindung = verbindung
+        self.geraete = {g for g in (geraete or []) if g in BROWSER_GERAETE}
+        self.name, self.seit = str(name or "")[:80], time.time()
+        for q in (self.audio, self.bilder):
+            while not q.empty():
+                q.get_nowait()
+        if alt is not None:
+            self._abbrechen("Ein anderer Browser hat übernommen")
+            try:
+                await alt.close(4409)
+            except Exception:  # noqa: BLE001
+                pass
+        log.info("Browser als Gerät verbunden: %s (%s)", self.name or "?", ", ".join(sorted(self.geraete)) or "-")
+        await self._senden({"typ": "bereit", "geraete": sorted(self.geraete), "bedarf": self.bedarf,
+                            "kamera": self._kamera_konfig()})
+        await self._wechsel()
+
+    async def trennen(self, verbindung):
+        if verbindung is not self.verbindung:
+            return
+        self.verbindung, self.geraete = None, set()
+        self._abbrechen("Browser wurde getrennt")
+        log.info("Browser als Gerät getrennt")
+        await self._wechsel()
+
+    async def _wechsel(self):
+        if self.on_wechsel:
+            try:
+                await self.on_wechsel()
+            except Exception:  # noqa: BLE001
+                log.exception("Wechsel der Gerätequelle")
+
+    def _abbrechen(self, grund: str):
+        for fut in self._wiedergaben.values():
+            if not fut.done():
+                fut.set_exception(HardwareError(grund))
+        self._wiedergaben.clear()
+
+    def empfangen(self, verbindung, daten: bytes):
+        """Binärrahmen vom Browser: Ton (PCM s16le 16 kHz mono), JPEG oder Graubild für die Bewegung."""
+        if verbindung is not self.verbindung or len(daten) < 2:
+            return
+        art, nutz = daten[0], bytes(daten[1:])
+        if art == B_TON and "mikrofon" in self.geraete:
+            _einreihen(self.audio, nutz[: len(nutz) // 2 * 2])
+        elif art == B_JPEG and "kamera" in self.geraete:
+            _einreihen(self.bilder, ("jpeg", nutz))
+        elif art == B_GRAU and "kamera" in self.geraete:
+            _einreihen(self.bilder, ("grau", nutz))
+
+    def nachricht(self, verbindung, m: dict):
+        if verbindung is not self.verbindung or m.get("typ") != "fertig":
+            return
+        try:
+            fut = self._wiedergaben.pop(int(m.get("id")), None)
+        except (TypeError, ValueError):
+            return
+        if fut and not fut.done():
+            if m.get("fehler"):
+                fut.set_exception(HardwareError(f"Browser: {str(m['fehler'])[:200]}"))
+            else:
+                fut.set_result(True)
+
+    async def setze_bedarf(self, name: str, an: bool):
+        if self.bedarf.get(name) == an:
+            return
+        self.bedarf[name] = an
+        if self.verbindung is not None:
+            try:
+                await self._senden({"typ": "bedarf", name: an})
+            except HardwareError as exc:
+                log.warning("%s", exc)
+
+    async def konfig_senden(self, kamera: KameraConfig):
+        self.kamera = kamera
+        if self.verbindung is not None:
+            try:
+                await self._senden({"typ": "konfig", "kamera": self._kamera_konfig()})
+            except HardwareError as exc:
+                log.warning("%s", exc)
+
+    async def abspielen(self, pcm: bytes, lautstaerke: float):
+        if not self.bietet("lautsprecher"):
+            raise HardwareError("Kein Browser als Lautsprecher verbunden")
+        self._nr += 1
+        nr = self._nr
+        fut = asyncio.get_running_loop().create_future()
+        self._wiedergaben[nr] = fut
+        try:
+            await self._senden({"typ": "wiedergabe", "id": nr, "lautstaerke": round(lautstaerke, 3), "rate": RATE})
+            await self._senden(pcm)
+            await asyncio.wait_for(fut, len(pcm) / (RATE * 2) + 10)
+        except asyncio.TimeoutError as exc:
+            raise HardwareError("Browser meldet das Ende der Wiedergabe nicht") from exc
+        finally:
+            self._wiedergaben.pop(nr, None)
+
+    async def stoppen(self) -> bool:
+        if not self._wiedergaben or self.verbindung is None:
+            return False
+        try:
+            await self._senden({"typ": "stopp"})
+        except HardwareError:
+            return False
+        return True
+
+
 # --------------------------------------------------------------------------- Mikrofon
 class Mikrofon:
     def __init__(self, cfg: MikrofonConfig, on_utterance=None):
         self.cfg = cfg
         self.fan = _Fanout(200)
         self.on_utterance = on_utterance       # async (pcm) – vom Hub (VAD → STT → Ereignisse)
+        self.browser: BrowserGeraete | None = None
+        self.quelle_laufend: str | None = None
+        self._wechsel = False
         self._task: asyncio.Task | None = None
         self._proc: asyncio.subprocess.Process | None = None
         self._users = 0
@@ -202,7 +395,8 @@ class Mikrofon:
 
     def status(self) -> dict:
         return {"aktiv": self.cfg.aktiv, "quelle": self.cfg.quelle, "offen": self.running,
-                "zuhoeren": self.cfg.zuhoeren, "pegel": round(self.pegel), "fehler": self.fehler}
+                "quelle_aktiv": self.quelle_laufend if self.running else _aktive_quelle(self.cfg, "mikrofon", self.browser),
+                "browser_vorrang": self.cfg.browser_vorrang, "zuhoeren": self.cfg.zuhoeren, "pegel": round(self.pegel), "fehler": self.fehler}
 
     def ensure(self):
         if not self.cfg.aktiv:
@@ -211,8 +405,19 @@ class Mikrofon:
         if not self.running:
             self._task = asyncio.create_task(self._run())
 
-    async def _chunks(self):
-        if self.cfg.quelle == "sim":
+    async def _chunks(self, quelle: str):
+        if quelle == "browser":
+            buf = bytearray()
+            while True:
+                try:
+                    buf += await asyncio.wait_for(self.browser.audio.get(), BROWSER_TIMEOUT_S)
+                except asyncio.TimeoutError as exc:
+                    raise HardwareError("Browser liefert keinen Ton (Mikrofon gesperrt oder Seite wartet auf "
+                                        "einen Klick?)") from exc
+                while len(buf) >= CHUNK_BYTES:
+                    yield bytes(buf[:CHUNK_BYTES])
+                    del buf[:CHUNK_BYTES]
+        elif quelle == "sim":
             # 1 s Ton (440 Hz), 1,5 s Stille – genug für Sprachaktivität und Aufnahmen
             t = 0
             while True:
@@ -230,7 +435,7 @@ class Mikrofon:
             if not shutil.which("ffmpeg"):
                 raise HardwareError("ffmpeg fehlt")
             self._proc = await asyncio.create_subprocess_exec(
-                "ffmpeg", "-nostdin", "-loglevel", "error", "-f", self.cfg.quelle, "-i", self.cfg.geraet,
+                "ffmpeg", "-nostdin", "-loglevel", "error", "-f", quelle, "-i", self.cfg.geraet,
                 "-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:1",
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             while True:
@@ -244,8 +449,12 @@ class Mikrofon:
     async def _run(self):
         self.fehler = ""
         speech, silence_ms, speech_ms = bytearray(), 0, 0
+        self.quelle_laufend = None
         try:
-            async for chunk in self._chunks():
+            self.quelle_laufend = effektive_quelle(self.cfg, "mikrofon", self.browser)
+            if self.quelle_laufend == "browser":
+                await self.browser.setze_bedarf("mikrofon", True)
+            async for chunk in self._chunks(self.quelle_laufend):
                 self.pegel = rms(chunk)
                 self.fan.push(chunk)
                 if self.cfg.zuhoeren and self.on_utterance:
@@ -266,6 +475,8 @@ class Mikrofon:
             self.fehler = str(exc)
             log.error("Mikrofon: %s", exc)
         finally:
+            if self.quelle_laufend == "browser":
+                await self.browser.setze_bedarf("mikrofon", False)
             await self._kill()
 
     async def _kill(self):
@@ -280,15 +491,19 @@ class Mikrofon:
         q = self.fan.add()
         need = int(seconds * RATE * 2)
         buf = bytearray()
+        frist = time.monotonic() + 5
         try:
             while len(buf) < need:
-                if not self.running:
+                if not self.running and not self._wechsel:
                     raise HardwareError(self.fehler or "Mikrofon wurde beendet")
                 try:
-                    buf += await asyncio.wait_for(q.get(), 5)
+                    buf += await asyncio.wait_for(q.get(), 0.25)
                 except asyncio.TimeoutError as exc:
-                    raise HardwareError(self.fehler or "Mikrofon liefert keine Daten") from exc
+                    if time.monotonic() > frist:
+                        raise HardwareError(self.fehler or "Mikrofon liefert keine Daten") from exc
+                    continue
                 self._last_use = time.monotonic()
+                frist = self._last_use + 5
         finally:
             self.fan.remove(q)
         return bytes(buf[:need])
@@ -301,6 +516,15 @@ class Mikrofon:
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
         await self._kill()
+
+    async def neu_oeffnen(self):
+        """Quelle gewechselt: schließen und gleich wieder öffnen – Abonnenten (Aufnahmen) bleiben."""
+        self._wechsel = True
+        try:
+            await self.stop()
+        finally:
+            self._wechsel = False
+        self._task = asyncio.create_task(self._run())
 
 
 # --------------------------------------------------------------------------- Kamera
@@ -318,6 +542,8 @@ class Kamera:
         self.cfg = cfg
         self.fan = _Fanout(5)
         self.on_motion = on_motion             # async (staerke)
+        self.browser: BrowserGeraete | None = None
+        self.quelle_laufend: str | None = None
         self.last_frame: bytes | None = None
         self.last_ts = 0.0
         self._task: asyncio.Task | None = None
@@ -334,7 +560,8 @@ class Kamera:
 
     def status(self) -> dict:
         return {"aktiv": self.cfg.aktiv, "quelle": self.cfg.quelle, "offen": self.running,
-                "bilder": self.frames, "letztes_bild": self.last_ts or None, "bewegung": self.cfg.bewegung,
+                "quelle_aktiv": self.quelle_laufend if self.running else _aktive_quelle(self.cfg, "kamera", self.browser),
+                "browser_vorrang": self.cfg.browser_vorrang, "bilder": self.frames, "letztes_bild": self.last_ts or None, "bewegung": self.cfg.bewegung,
                 "fehler": self.fehler}
 
     def ensure(self):
@@ -357,9 +584,45 @@ class Kamera:
 
     async def _run(self):
         self.fehler = ""
+        self.quelle_laufend = None
+        try:
+            self.quelle_laufend = effektive_quelle(self.cfg, "kamera", self.browser)
+            if self.quelle_laufend == "browser":
+                await self.browser.setze_bedarf("kamera", True)
+                await self._run_browser()
+            else:
+                await self._run_ffmpeg()
+        except HardwareError as exc:
+            self.fehler = str(exc)
+            log.error("Kamera: %s", exc)
+        finally:
+            if self.quelle_laufend == "browser":
+                await self.browser.setze_bedarf("kamera", False)
+
+    def _idle(self) -> bool:
+        return not self.fan.subs and not self.cfg.bewegung and time.monotonic() - self._last_use > IDLE_STOP_S
+
+    def _bild(self, frame: bytes):
+        self.last_frame, self.last_ts = frame, time.time()
+        self.frames += 1
+        self.fan.push(frame)
+
+    async def _run_browser(self):
+        while True:
+            try:
+                art, daten = await asyncio.wait_for(self.browser.bilder.get(), BROWSER_TIMEOUT_S)
+            except asyncio.TimeoutError as exc:
+                raise HardwareError("Browser liefert keine Bilder (Kamera gesperrt oder Seite im Hintergrund?)") from exc
+            if art == "jpeg" and daten[:2] == b"\xff\xd8":
+                self._bild(daten)
+            elif art == "grau" and len(daten) == MOTION_W * MOTION_H:
+                self._grau(daten)
+            if self._idle():
+                break
+
+    async def _run_ffmpeg(self):
         if not shutil.which("ffmpeg"):
-            self.fehler = "ffmpeg fehlt"
-            return
+            raise HardwareError("ffmpeg fehlt")
         r, w = os.pipe()
         try:
             self._proc = await asyncio.create_subprocess_exec(
@@ -386,17 +649,11 @@ class Kamera:
                             break
                         frame = bytes(buf[start:end + 2])
                         del buf[:end + 2]
-                        self.last_frame, self.last_ts = frame, time.time()
-                        self.frames += 1
-                        self.fan.push(frame)
-                    idle = time.monotonic() - self._last_use > IDLE_STOP_S
-                    if not self.fan.subs and not self.cfg.bewegung and idle:
+                        self._bild(frame)
+                    if self._idle():
                         break
             finally:
                 gray_task.cancel()
-        except HardwareError as exc:
-            self.fehler = str(exc)
-            log.error("Kamera: %s", exc)
         finally:
             for fd in (r, w):
                 if fd >= 0:
@@ -413,13 +670,16 @@ class Kamera:
                 gray = await reader.readexactly(size)
             except (asyncio.IncompleteReadError, asyncio.CancelledError):
                 return
-            if self.cfg.bewegung and self._prev_gray is not None and self.on_motion:
-                score = motion_score(self._prev_gray, gray)
-                now = time.monotonic()
-                if score >= self.cfg.bewegung_schwelle and now - self._last_motion >= self.cfg.bewegung_pause_s:
-                    self._last_motion = now
-                    _im_hintergrund(self.on_motion(round(score, 1)))
-            self._prev_gray = gray
+            self._grau(gray)
+
+    def _grau(self, gray: bytes):
+        if self.cfg.bewegung and self._prev_gray is not None and self.on_motion:
+            score = motion_score(self._prev_gray, gray)
+            now = time.monotonic()
+            if score >= self.cfg.bewegung_schwelle and now - self._last_motion >= self.cfg.bewegung_pause_s:
+                self._last_motion = now
+                _im_hintergrund(self.on_motion(round(score, 1)))
+        self._prev_gray = gray
 
     async def snapshot(self, timeout: float = 10.0) -> bytes:
         self.ensure()
@@ -440,6 +700,11 @@ class Kamera:
                 await self._task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
+
+    async def neu_oeffnen(self):
+        await self.stop()
+        self._prev_gray = None
+        self._task = asyncio.create_task(self._run())
 
 
 # --------------------------------------------------------------------------- Lautsprecher
@@ -469,6 +734,7 @@ class Lautsprecher:
     def __init__(self, cfg: LautsprecherConfig, sim_dir: Path):
         self.cfg = cfg
         self.sim_dir = sim_dir
+        self.browser: BrowserGeraete | None = None
         self.queue: asyncio.PriorityQueue[_Playback] = asyncio.PriorityQueue()
         self._seq = 0
         self._worker: asyncio.Task | None = None
@@ -478,6 +744,8 @@ class Lautsprecher:
 
     def status(self) -> dict:
         return {"aktiv": self.cfg.aktiv, "quelle": self.cfg.quelle, "lautstaerke": self.cfg.lautstaerke,
+                "quelle_aktiv": _aktive_quelle(self.cfg, "lautsprecher", self.browser),
+                "browser_vorrang": self.cfg.browser_vorrang,
                 "spielt": self.current, "warteschlange": self.queue.qsize()}
 
     async def play(self, audio: bytes, script: str, prioritaet: int = 5, lautstaerke: float = 1.0,
@@ -520,7 +788,11 @@ class Lautsprecher:
                 self.current = None
 
     async def _output(self, pcm: bytes, volume: float):
-        if self.cfg.quelle == "sim":
+        quelle = effektive_quelle(self.cfg, "lautsprecher", self.browser)
+        if quelle == "browser":
+            await self.browser.abspielen(pcm, volume)
+            return
+        if quelle == "sim":
             self.sim_dir.mkdir(parents=True, exist_ok=True)
             scaled = struct.pack(f"<{len(pcm) // 2}h", *(max(-32768, min(32767, int(s * volume)))
                                                           for s in struct.unpack(f"<{len(pcm) // 2}h", pcm)))
@@ -531,7 +803,7 @@ class Lautsprecher:
             raise HardwareError("ffmpeg fehlt")
         self._proc = await asyncio.create_subprocess_exec(
             "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "s16le", "-ar", str(RATE), "-ac", "1",
-            "-i", "pipe:0", "-af", f"volume={volume:.2f}", "-f", self.cfg.quelle, self.cfg.geraet,
+            "-i", "pipe:0", "-af", f"volume={volume:.2f}", "-f", quelle, self.cfg.geraet,
             stdin=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         _, err = await self._proc.communicate(pcm)
         rc = self._proc.returncode
@@ -543,6 +815,8 @@ class Lautsprecher:
         if self._proc and self._proc.returncode is None:
             self._proc.kill()
             return True
+        if self.browser and self.current:
+            return await self.browser.stoppen()
         return False
 
     async def stop(self):
@@ -666,6 +940,10 @@ class HardwareHub:
         self.mikrofon = Mikrofon(cfg.mikrofon, on_utterance=self._utterance)
         self.kamera = Kamera(cfg.kamera, on_motion=self._motion)
         self.lautsprecher = Lautsprecher(cfg.lautsprecher, data_dir / "lautsprecher")
+        self.browser = BrowserGeraete(on_wechsel=self._browser_wechsel)
+        self.browser.kamera = cfg.kamera
+        for geraet in (self.mikrofon, self.kamera, self.lautsprecher):
+            geraet.browser = self.browser
 
     async def reconfigure(self, cfg: HardwareConfig):
         """Neue Einstellungen übernehmen; geänderte oder abgeschaltete Geräte neu öffnen bzw. schließen."""
@@ -679,6 +957,8 @@ class HardwareHub:
         if old.kamera != cfg.kamera:
             await self.kamera.stop()
         self.kamera.cfg = cfg.kamera
+        if old.kamera != cfg.kamera:
+            await self.browser.konfig_senden(cfg.kamera)
         await self.start()
 
     async def start(self):
@@ -693,9 +973,18 @@ class HardwareHub:
         await self.kamera.stop()
         await self.lautsprecher.stop()
 
+    async def _browser_wechsel(self):
+        """Browser verbunden oder getrennt: laufende Geräte mit geänderter Quelle neu öffnen."""
+        for geraet, name in ((self.mikrofon, "mikrofon"), (self.kamera, "kamera")):
+            neu = _aktive_quelle(geraet.cfg, name, self.browser)
+            if geraet.running and geraet.quelle_laufend != neu:
+                await geraet.neu_oeffnen()
+        await self.start()
+
     def status(self) -> dict:
         return {"mikrofon": self.mikrofon.status(), "kamera": self.kamera.status(),
-                "lautsprecher": self.lautsprecher.status(), "stt": self.stt.status()}
+                "lautsprecher": self.lautsprecher.status(), "stt": self.stt.status(),
+                "browser": self.browser.status()}
 
     async def _emit(self, topic: str, data: dict):
         if self.publish:
