@@ -333,7 +333,7 @@ def pocket_modelle(tmp_path, start="") -> Modelle:
     ordner = tmp_path / "modelle" / "pocket"
     ordner.mkdir(parents=True)
     programm = FALSCHES_POCKET.replace("{python}", sys.executable).replace("{start}", start).encode()
-    with tarfile.open(ordner / "pocket-tts-x.tar.gz", "w:gz") as tar:
+    with tarfile.open(ordner / Path(modelle_mod.POCKET_PROGRAMM[modelle_mod.maschine()].pfad).name, "w:gz") as tar:
         for name, daten in (("../../boese", b"x"), ("p/LICENSE", b"MIT"), ("p/pocket-tts", programm)):
             info = tarfile.TarInfo(name)
             info.size = len(daten)
@@ -411,6 +411,24 @@ def test_pocket_nennt_hindernis(tmp_path, monkeypatch):
 ])
 def test_ausschreiben_fuer_pocket(text, erwartet):
     assert ausschreiben(text) == erwartet
+
+
+@pytest.mark.parametrize("name, flags, erwartet", [
+    ("x86_64", "fpu avx2 sse", ""), ("x86_64", "fpu sse", "AVX2"), ("aarch64", "fp asimd", ""), ("arm64", "", ""),
+    ("armv7l", "", "ARM64"), ("riscv64", "", "ARM64")])
+def test_pocket_je_prozessor(monkeypatch, name, flags, erwartet):
+    monkeypatch.setattr(modelle_mod.platform, "machine", lambda: name)
+    monkeypatch.setattr(pocket.Path, "read_text", lambda self, *a, **k: flags)
+    monkeypatch.setattr(pocket.shutil, "which", lambda p: "/usr/bin/" + p)
+    grund = pocket.hindernis.__wrapped__()
+    assert (erwartet in grund) if erwartet else grund == ""
+
+
+def test_pocket_programm_passt_zum_prozessor():
+    for name, d in modelle_mod.POCKET_PROGRAMM.items():
+        assert name in d.pfad and name in d.url and len(d.sha256) == 64
+    assert modelle_mod.KATALOG[f"stimme:{CARO}"][0] is modelle_mod.POCKET_PROGRAMM.get(
+        modelle_mod.maschine(), modelle_mod.POCKET_PROGRAMM["x86_64"])
 
 
 def test_jede_stimme_steht_in_der_oberflaeche():

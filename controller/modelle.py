@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import platform
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,12 +30,28 @@ POCKET = ("https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/resolv
           "0fc18535ef60b43603130f82832a2b6dbbe6b04b/languages/german")
 
 
+def maschine() -> str:
+    """Prozessorart in einheitlicher Schreibweise: „x86_64“, „aarch64“ (z. B. Raspberry Pi) …"""
+    name = platform.machine().lower()
+    return {"amd64": "x86_64", "arm64": "aarch64"}.get(name, name)
+
+
 @dataclass(frozen=True)
 class Datei:
     pfad: str          # relativ zu data/modelle
     url: str
     sha256: str
     groesse: int
+
+
+_POCKET_VERSION = "https://github.com/kyutai-labs/pocket-tts/releases/download/v4.0.1/pocket-tts-3.3.0-{}-unknown-linux-gnu.tar.gz"
+# Fertiges Programm je Prozessorart (der Name enthält sie: ein umgezogenes data/ lädt die passende nach)
+POCKET_PROGRAMM = {
+    "x86_64": Datei("pocket/pocket-tts-3.3.0-x86_64.tar.gz", _POCKET_VERSION.format("x86_64"),
+                    "9abff0aa138a804e44052952d8c3bdaae247fb267ca8f4b83fe178897d1a0559", 8_641_335),
+    "aarch64": Datei("pocket/pocket-tts-3.3.0-aarch64.tar.gz", _POCKET_VERSION.format("aarch64"),
+                     "2b9a727bffd86ea6d73370d675cbd91a7db118f11b7f5a60343c2d5da12b187a", 8_172_287),
+}
 
 
 KATALOG: dict[str, tuple[Datei, ...]] = {
@@ -64,10 +81,8 @@ KATALOG: dict[str, tuple[Datei, ...]] = {
               "cf620f4fa16400f7e49d16b08fda3979d50f12d245870c0657e3b2e7ebf05081", 6_390),
     ),
     "stimme:de_DE-caro-pocket": (
-        Datei("pocket/pocket-tts-3.3.0-x86_64.tar.gz",
-              "https://github.com/kyutai-labs/pocket-tts/releases/download/v4.0.1/"
-              "pocket-tts-3.3.0-x86_64-unknown-linux-gnu.tar.gz",
-              "9abff0aa138a804e44052952d8c3bdaae247fb267ca8f4b83fe178897d1a0559", 8_641_335),
+        # Andere Prozessoren: pocket.hindernis() meldet es, bevor etwas geladen wird.
+        POCKET_PROGRAMM.get(maschine(), POCKET_PROGRAMM["x86_64"]),
         Datei("pocket/german.safetensors", f"{POCKET}/model.safetensors",
               "9fe42605604832349e3f495177bde56b77ae8fee73b2ed4b63236092ccde7621", 219_029_196),
         Datei("pocket/german-tokenizer.json", f"{POCKET}/tokenizer.json",

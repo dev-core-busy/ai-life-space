@@ -11,7 +11,6 @@ import asyncio
 import functools
 import io
 import os
-import platform
 import shutil
 import socket
 import struct
@@ -22,6 +21,8 @@ from pathlib import Path
 
 import httpx
 import numpy as np
+
+from .modelle import POCKET_PROGRAMM, maschine
 
 START_TIMEOUT_S = 60
 SPITZE = 0.95              # Zielpegel je Satz (Piper steuert ebenfalls voll aus)
@@ -100,10 +101,10 @@ def ist_pocket(stimme: str) -> bool:
 @functools.lru_cache(maxsize=1)
 def hindernis() -> str:
     """Warum Pocket TTS auf diesem Rechner nicht läuft ("" = läuft)."""
-    if platform.machine() not in ("x86_64", "AMD64"):
-        return f"Diese Stimme braucht einen x86-64-Prozessor (hier: {platform.machine()})"
+    if maschine() not in POCKET_PROGRAMM:
+        return f"Diese Stimme braucht einen Prozessor mit x86-64 oder ARM64 (hier: {maschine()})"
     try:
-        if "avx2" not in Path("/proc/cpuinfo").read_text().split():
+        if maschine() == "x86_64" and "avx2" not in Path("/proc/cpuinfo").read_text().split():
             return "Diese Stimme braucht einen Prozessor mit AVX2"
     except OSError:
         pass
@@ -113,7 +114,7 @@ def hindernis() -> str:
 def _vorbereiten(modelle: Path, stimme: str, arbeit: Path) -> list[str]:
     """Programm auspacken und Konfiguration schreiben; gibt den Programmaufruf (ohne Port) zurück."""
     programm = arbeit / "pocket-tts"
-    with tarfile.open(next(modelle.glob("pocket-tts-*.tar.gz"))) as tar:
+    with tarfile.open(modelle / Path(POCKET_PROGRAMM[maschine()].pfad).name) as tar:
         # Nur diese eine Datei, unter festem Namen – Pfade aus dem Archiv werden nie benutzt.
         eintrag = next(m for m in tar if m.isfile() and m.name.rsplit("/", 1)[-1] == "pocket-tts")
         with open(programm, "wb") as fh:

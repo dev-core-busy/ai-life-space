@@ -116,7 +116,7 @@ lokal_modell = "small"    # tiny | base | small | medium | large-v3 (small ≈ 0
 [tts]
 # Sprachausgabe, lokal (Stimme ≈ 65–235 MB, lädt beim ersten Gebrauch). Braucht [lautsprecher].
 # Piper: "de_DE-thorsten-high" (männlich), "de_DE-kerstin-medium" (weiblich)
-# Pocket TTS: "de_DE-caro-pocket" (weiblich, tief; x86-64 mit AVX2, ≈ 450 MB RAM)
+# Pocket TTS: "de_DE-caro-pocket" (weiblich, tief; x86-64 mit AVX2 oder ARM64, ≈ 450 MB RAM)
 aktiv = false
 stimme = "de_DE-thorsten-high"
 tempo = 1.0               # 0.5 … 2.0, größer = schneller
