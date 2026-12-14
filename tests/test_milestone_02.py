@@ -340,7 +340,7 @@ def test_web_ui_and_api(make_config, controller_factory, tmp_path):
         assert httpx.post(base + "/api/rpc", json={"method": "controller.status"}).status_code == 401
         rc.controller.anmeldung.setze_passwort("geheim-123")
         web = httpx.Client(base_url=base, timeout=30)
-        assert web.post("/api/anmelden", json={"passwort": "geheim-123"}).status_code == 200
+        assert web.post("/api/anmelden", json={"benutzer": "admin", "passwort": "geheim-123"}).status_code == 200
         assert 'id="abmelden"' in web.get("/").text
         r = web.post("/api/rpc", json={"method": "controller.status"}).json()["result"]
         assert r["llm"]["provider"] == "fake" and r["scripts"][0]["name"] == "s"

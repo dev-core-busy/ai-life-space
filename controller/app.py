@@ -171,8 +171,7 @@ class Controller:
         self._tasks.append(asyncio.create_task(self._web_server.serve()))
         log.info("Weboberfläche: http://%s:%d/", self.cfg.web.host, self.cfg.web.port)
         if not self.anmeldung.eingerichtet:
-            log.warning("Weboberfläche ohne Passwort – Einrichtungscode: %s (auch in %s; "
-                        "oder: alsctl passwort)", self.anmeldung.einrichtungscode(), self.anmeldung.code_pfad)
+            log.warning("Weboberfläche ohne Passwort – „admin“ legt es bei der ersten Anmeldung fest")
 
     async def _watch_mount(self):
         """Fehlt das Netzlaufwerk, werden laufende Skripte gestoppt."""
@@ -979,8 +978,7 @@ class Controller:
 
     # Nur über den lokalen Admin-Socket (web.NUR_ADMIN_SOCKET sperrt sie in /api/rpc).
     async def _a_anm_status(self, ctx, params):
-        return {"eingerichtet": self.anmeldung.eingerichtet,
-                "einrichtungscode": self.anmeldung.einrichtungscode()}
+        return {"eingerichtet": self.anmeldung.eingerichtet}
 
     async def _a_anm_setzen(self, ctx, params):
         try:

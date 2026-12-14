@@ -78,26 +78,21 @@ def create_app(controller) -> FastAPI:
         if warten:
             return JSONResponse({"error": f"Zu viele Fehlversuche – in {warten} s wieder möglich"}, 429)
         body = await _json(request)
-        if anm.pruefe_passwort(body.get("passwort")):
+        if anm.pruefe_benutzer(body.get("benutzer")) and anm.pruefe_passwort(body.get("passwort")):
             anm.erfolg()
             return mit_sitzung(request, JSONResponse({"ok": True}))
         anm.fehlversuch()
         await asyncio.sleep(FEHLER_PAUSE_S)
-        meldung = "Noch kein Passwort festgelegt" if not anm.eingerichtet else "Passwort falsch"
-        return JSONResponse({"error": meldung}, 401)
+        return JSONResponse({"error": "Benutzer oder Passwort falsch"}, 401)
 
     @app.post("/api/einrichten")
     async def einrichten(request: Request):
+        """Erste Anmeldung: admin legt sein Passwort fest (nur solange keins gesetzt ist)."""
         if anm.eingerichtet:
             return JSONResponse({"error": "Passwort ist bereits festgelegt"}, 409)
-        warten = anm.gesperrt_s()
-        if warten:
-            return JSONResponse({"error": f"Zu viele Fehlversuche – in {warten} s wieder möglich"}, 429)
         body = await _json(request)
-        if not anm.pruefe_code(body.get("code")):
-            anm.fehlversuch()
-            await asyncio.sleep(FEHLER_PAUSE_S)
-            return JSONResponse({"error": "Einrichtungscode falsch"}, 401)
+        if not anm.pruefe_benutzer(body.get("benutzer")):
+            return JSONResponse({"error": "Unbekannter Benutzer"}, 401)
         try:
             anm.setze_passwort(body.get("passwort"))
         except ValueError as exc:

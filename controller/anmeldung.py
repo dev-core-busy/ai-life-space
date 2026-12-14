@@ -3,10 +3,8 @@
 * Passwort als scrypt-Hash in ``data/web-anmeldung.json`` (0600) zusammen mit dem
   Sitzungsschlüssel. Ein neues Passwort erzeugt einen neuen Schlüssel – alle alten
   Sitzungen enden damit.
-* Ist noch kein Passwort gesetzt, legt der Controller einen Einrichtungscode in
-  ``data/web-einrichtungscode`` ab (und schreibt ihn ins Log). Nur wer ihn kennt – also
-  Zugriff auf den Rechner hat –, kann im Browser das erste Passwort festlegen. Alternativ
-  ``alsctl passwort`` über den lokalen Admin-Socket.
+* Ein Benutzer: ``admin``. Ist noch kein Passwort gesetzt, legt er es bei der ersten
+  Anmeldung fest. Zurücksetzen: ``alsctl passwort`` über den lokalen Admin-Socket.
 * Sitzung = ``<ablauf>.<hmac>`` im Cookie; nichts davon liegt auf dem Server.
 * Fehlversuche werden global gebremst (unabhängig von der Absenderadresse, die hinter
   einem Proxy fälschbar wäre).
@@ -31,6 +29,7 @@ MIN_LAENGE = 8
 FEHLVERSUCHE_MAX = 10          # je Fenster, danach Sperre bis zum Ende des Fensters
 FEHLVERSUCHE_FENSTER_S = 600
 SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1}
+BENUTZER = "admin"
 
 
 def _hash(passwort: str, salz: bytes, n: int, r: int, p: int) -> bytes:
@@ -49,7 +48,6 @@ def _schreiben(pfad: Path, text: str):
 class Anmeldung:
     def __init__(self, data_dir: Path):
         self.pfad = Path(data_dir) / "web-anmeldung.json"
-        self.code_pfad = Path(data_dir) / "web-einrichtungscode"
         self._lock = threading.Lock()
         self._fehler: list[float] = []
         self._daten = self._laden()
@@ -77,8 +75,10 @@ class Anmeldung:
         with self._lock:
             _schreiben(self.pfad, json.dumps(daten))
             self._daten = daten
-        self.code_pfad.unlink(missing_ok=True)
         log.info("Passwort der Weboberfläche gesetzt – alle bisherigen Sitzungen sind beendet")
+
+    def pruefe_benutzer(self, benutzer) -> bool:
+        return isinstance(benutzer, str) and hmac.compare_digest(benutzer.strip().encode(), BENUTZER.encode())
 
     def pruefe_passwort(self, passwort: str) -> bool:
         d = self._daten
@@ -89,25 +89,6 @@ class Anmeldung:
         except (KeyError, ValueError):
             return False
         return hmac.compare_digest(ist.hex(), d["hash"])
-
-    # --- Einrichtung ----------------------------------------------------------
-    def einrichtungscode(self) -> str:
-        """Code für das erste Passwort (nur solange keins gesetzt ist)."""
-        if self.eingerichtet:
-            return ""
-        try:
-            code = self.code_pfad.read_text().strip()
-            if len(code) >= 16:
-                return code
-        except OSError:
-            pass
-        code = secrets.token_urlsafe(18)
-        _schreiben(self.code_pfad, code + "\n")
-        return code
-
-    def pruefe_code(self, code: str) -> bool:
-        soll = self.einrichtungscode()
-        return bool(soll) and isinstance(code, str) and hmac.compare_digest(code.strip().encode(), soll.encode())
 
     # --- Sitzungen ------------------------------------------------------------
     def _sig(self, ablauf: str) -> str:

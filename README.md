@@ -130,9 +130,8 @@ docker compose up -d --build
 # → http://127.0.0.1:8080/   (aus dem Netz: LIFESPACE_BIND=0.0.0.0 docker compose up -d)
 ```
 
-**Anmeldung:** Die Oberfläche ist durch ein Passwort geschützt. Beim ersten Öffnen fragt sie nach
-dem Einrichtungscode aus `data/web-einrichtungscode` (steht auch im Log des Controllers) und
-legt damit das Passwort fest. Ändern unter „Konfiguration → System → Anmeldung“; vergessen oder
+**Anmeldung:** Benutzer `admin`. Ist noch kein Passwort gesetzt, legt er es bei der ersten
+Anmeldung fest. Ändern unter „Konfiguration → System → Anmeldung“; vergessen oder
 direkt setzen: `scripts/alsctl passwort` bzw. im Container
 `docker exec -it ai-life-space /app/.venv/bin/python -m controller passwort`. Ein neues Passwort
 beendet alle Sitzungen (Cookie, 30 Tage gültig). Fehlversuche werden gebremst.

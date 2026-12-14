@@ -41,25 +41,26 @@ def test_ohne_sitzung_gesperrt(web):
             ws.receive_json()
 
 
-def test_einrichten_nur_mit_code(web):
+def test_erste_anmeldung_setzt_passwort(web):
     anm = web.ctrl.anmeldung
     assert web.get("/api/anmeldung").json() == {"eingerichtet": False, "angemeldet": False}
-    code = anm.einrichtungscode()
-    assert anm.code_pfad.read_text().strip() == code
-    assert anm.code_pfad.stat().st_mode & 0o777 == 0o600
-    assert web.post("/api/einrichten", json={"code": "falsch", "passwort": "geheim-123"}).status_code == 401
-    assert web.post("/api/einrichten", json={"code": code, "passwort": "kurz"}).status_code == 400
-    r = web.post("/api/einrichten", json={"code": code, "passwort": "geheim-123"})
+    assert web.post("/api/anmelden", json={"benutzer": "admin", "passwort": "geheim-123"}).status_code == 401
+    assert web.post("/api/einrichten", json={"benutzer": "jemand", "passwort": "geheim-123"}).status_code == 401
+    assert web.post("/api/einrichten", json={"benutzer": "admin", "passwort": "kurz"}).status_code == 400
+    r = web.post("/api/einrichten", json={"benutzer": "admin", "passwort": "geheim-123"})
     assert r.status_code == 200 and COOKIE in r.cookies
-    assert not anm.code_pfad.exists() and anm.pfad.stat().st_mode & 0o777 == 0o600
+    assert anm.pfad.stat().st_mode & 0o777 == 0o600
     assert web.get("/api/anmeldung").json() == {"eingerichtet": True, "angemeldet": True}
-    assert web.post("/api/einrichten", json={"code": code, "passwort": "anderes-123"}).status_code == 409
+    # danach nie wieder über die Einrichtung
+    assert web.post("/api/einrichten", json={"benutzer": "admin", "passwort": "anderes-123"}).status_code == 409
+    assert anm.pruefe_passwort("geheim-123")
 
 
 def test_anmelden_rpc_live_abmelden(web):
     web.ctrl.anmeldung.setze_passwort("geheim-123")
-    assert web.post("/api/anmelden", json={"passwort": "falsch-123"}).status_code == 401
-    assert web.post("/api/anmelden", json={"passwort": "geheim-123"}).status_code == 200
+    assert web.post("/api/anmelden", json={"benutzer": "admin", "passwort": "falsch-123"}).status_code == 401
+    assert web.post("/api/anmelden", json={"benutzer": "root", "passwort": "geheim-123"}).status_code == 401
+    assert web.post("/api/anmelden", json={"benutzer": "admin", "passwort": "geheim-123"}).status_code == 200
     assert 'id="abmelden"' in web.get("/").text
     assert web.post("/api/rpc", json={"method": "script.list"}).json() == {"result": {"ok": "script.list"}}
     # Passwortmethoden des Admin-Sockets sind über das Web gesperrt
@@ -74,7 +75,7 @@ def test_anmelden_rpc_live_abmelden(web):
 
 def test_fremder_ursprung_abgewiesen(web):
     web.ctrl.anmeldung.setze_passwort("geheim-123")
-    web.post("/api/anmelden", json={"passwort": "geheim-123"})
+    web.post("/api/anmelden", json={"benutzer": "admin", "passwort": "geheim-123"})
     r = web.post("/api/rpc", json={"method": "script.list"}, headers={"Origin": "http://boese.example"})
     assert r.status_code == 403
     assert web.post("/api/rpc", json={"method": "script.list"},
@@ -88,7 +89,7 @@ def test_fremder_ursprung_abgewiesen(web):
 def test_passwortwechsel_beendet_sitzungen(web):
     anm = web.ctrl.anmeldung
     anm.setze_passwort("geheim-123")
-    web.post("/api/anmelden", json={"passwort": "geheim-123"})
+    web.post("/api/anmelden", json={"benutzer": "admin", "passwort": "geheim-123"})
     alt = web.cookies[COOKIE]
     assert web.post("/api/passwort", json={"alt": "falsch-123", "neu": "neu-12345"}).status_code == 401
     assert web.post("/api/passwort", json={"alt": "geheim-123", "neu": "neu-12345"}).status_code == 200
@@ -116,9 +117,9 @@ def test_bremse_nach_fehlversuchen(web, monkeypatch):
     monkeypatch.setattr(anm_mod, "FEHLVERSUCHE_MAX", 3)
     web.ctrl.anmeldung.setze_passwort("geheim-123")
     for _ in range(3):
-        assert web.post("/api/anmelden", json={"passwort": "falsch-123"}).status_code == 401
-    r = web.post("/api/anmelden", json={"passwort": "geheim-123"})
+        assert web.post("/api/anmelden", json={"benutzer": "admin", "passwort": "falsch-123"}).status_code == 401
+    r = web.post("/api/anmelden", json={"benutzer": "admin", "passwort": "geheim-123"})
     assert r.status_code == 429 and "Fehlversuche" in r.json()["error"]
     jetzt = time.time()
     monkeypatch.setattr(anm_mod.time, "time", lambda: jetzt + anm_mod.FEHLVERSUCHE_FENSTER_S + 1)
-    assert web.post("/api/anmelden", json={"passwort": "geheim-123"}).status_code == 200
+    assert web.post("/api/anmelden", json={"benutzer": "admin", "passwort": "geheim-123"}).status_code == 200
