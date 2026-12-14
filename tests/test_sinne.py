@@ -477,3 +477,49 @@ def test_gesprochene_frage_wird_beantwortet_und_gesprochen_nur_einmal(geist, mon
     assert gesagt == ["Es ist zehn Uhr."] and len(gesendet) == 1
     assert gesendet[0]["kanal"] == "sprache" and gesendet[0]["auf"] == "Wie spät ist es?"
     assert time.time() - g.stimme["zuletzt"] < 5
+
+
+def test_werkzeug_sprechen_spricht_wirklich_oder_nennt_grund(geist, monkeypatch):
+    g = geist
+    gesagt = []
+    monkeypatch.setattr(g.kg, "zaehle", lambda *a, **k: None)
+    monkeypatch.setattr(g.lifespace.lautsprecher, "sagen",
+                        lambda text, **k: gesagt.append(text) or {"gesprochen": True, "dauer_s": 1.2})
+    g.stimme["in_zug"] = False
+    erg = g.werkzeug("sprechen", "ich bin Kyma")
+    assert gesagt == ["ich bin Kyma"] and erg.startswith("Über den Lautsprecher gesprochen (1.2 s)") and g.stimme["in_zug"]
+
+    def kaputt(text, **k):
+        raise g.lifespace.LifespaceError(-32000, "Lautsprecher ist nicht aktiviert")
+    monkeypatch.setattr(g.lifespace.lautsprecher, "sagen", kaputt)
+    assert g.werkzeug("sprechen", {"text": "Hallo"}) == "NICHT gesprochen – Lautsprecher ist nicht aktiviert"
+    assert "sprechen" in g.DIALOG_AKTIONEN and "sprechen" in g.ZIEL_AKTIONEN
+
+
+def test_behauptete_tonausgabe_wird_erkannt(geist):
+    g = geist
+    for t in ["ich bin Kyma.\n(Audioausgabe über Lautsprecher aktiviert.)",
+              "„Ich bin Kyma.“ – wird jetzt über den Lautsprecher ausgegeben. Audio-Kanal ist aktiv.",
+              "Die Audioausgabe ist aktiv."]:
+        assert g.TON_BEHAUPTUNG.search(t), t
+    for t in ["Ich bin Kyma.", "Soll ich dir das vorlesen?", "Der Lautsprecher-Test war gestern."]:
+        assert not g.TON_BEHAUPTUNG.search(t), t
+
+
+def test_chat_antwort_mit_erfundener_tonausgabe_wird_korrigiert(geist, monkeypatch):
+    g = geist
+    gesendet = []
+    monkeypatch.setattr(g, "antwort_senden", lambda d: gesendet.append(d))
+    monkeypatch.setattr(g, "handeln", lambda *a, **k: [])
+    monkeypatch.setattr(g, "bilder_im_text", lambda t: "")
+    monkeypatch.setattr(g.kg, "kontextblock", lambda *a: "")
+    antworten = iter(["ich bin Kyma.\n(Audioausgabe über Lautsprecher aktiviert.)",
+                      "Ich habe es noch nicht laut gesagt – soll ich?"])
+    monkeypatch.setattr(g.kg, "antwort", lambda msgs: next(antworten))
+    for name, f in {"anteil_geist": lambda *a: 0.5, "frage_json": lambda *a, **k: {"notiz": ""},
+                    "merke": lambda *a, **k: "", "zaehle": lambda *a, **k: None, "setze_selbst": lambda *a: None,
+                    "selbst": lambda f, d=None: d}.items():
+        monkeypatch.setattr(g.kg, name, f)
+    g.dialog({"typ": "dialog", "inhalt": "Sprich 'ich bin Kyma'", "daten": {"text": "Sprich 'ich bin Kyma'", "von": "mensch"},
+              "topic": "dialog.eingabe"}, {})
+    assert gesendet[0]["text"] == "Ich habe es noch nicht laut gesagt – soll ich?"

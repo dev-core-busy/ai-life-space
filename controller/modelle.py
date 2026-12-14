@@ -6,7 +6,7 @@ nie selbst Modelle; sie nutzen die Dienste des Controllers.
 
 Herkunft und Lizenzen:
   YuNet (Gesichter finden), SFace (Gesichtsmerkmale), YOLOX-S (Personen finden) – OpenCV Zoo,
-  MIT bzw. Apache 2.0.  Stimme „thorsten“ – Piper-Stimmen, Datensatz CC0.  faster-whisper – MIT.
+  MIT bzw. Apache 2.0.  Stimmen „thorsten“ und „kerstin“ – Piper-Stimmen, Datensätze CC0.  faster-whisper – MIT.
 """
 
 from __future__ import annotations
@@ -51,6 +51,13 @@ KATALOG: dict[str, tuple[Datei, ...]] = {
         Datei("stimmen/de_DE-thorsten-high.onnx.json",
               f"{PIPER}/de/de_DE/thorsten/high/de_DE-thorsten-high.onnx.json",
               "6de734444e4c3f9e33b7ebe2746dbc19b71e85f613e79c65acf623200b99a76a", 4_875),
+    ),
+    "stimme:de_DE-kerstin-medium": (
+        Datei("stimmen/de_DE-kerstin-medium.onnx", f"{PIPER}/de/de_DE/kerstin/medium/de_DE-kerstin-medium.onnx",
+              "c56d70475fb99248a20e60dafbcd107475e60d7e01deec18ba65201d288d015d", 63_221_984),
+        Datei("stimmen/de_DE-kerstin-medium.onnx.json",
+              f"{PIPER}/de/de_DE/kerstin/medium/de_DE-kerstin-medium.onnx.json",
+              "cf620f4fa16400f7e49d16b08fda3979d50f12d245870c0657e3b2e7ebf05081", 6_390),
     ),
 }
 STIMMEN = tuple(k.split(":", 1)[1] for k in KATALOG if k.startswith("stimme:"))

@@ -153,6 +153,23 @@ def sprechen(text: str) -> bool:
     return True
 
 
+def laut_sagen(text: str) -> str:
+    """Werkzeug: Text wirklich über den Lautsprecher sprechen – Ergebnis mit Grund bei Fehlschlag."""
+    text = text.strip()
+    if not text:
+        return "Nichts zu sprechen (leerer Text)"
+    try:
+        r = lifespace.lautsprecher.sagen(text, prioritaet=2, warten=True, timeout=300)
+    except lifespace.LifespaceError as exc:
+        return f"NICHT gesprochen – {exc.message}"
+    if not r.get("gesprochen"):
+        return "NICHT gesprochen – nach dem Entfernen von Formatierung blieb kein Text übrig"
+    stimme["zuletzt"] = time.time()
+    stimme["in_zug"] = True
+    kg.zaehle("dialog", "gesprochen")
+    return f"Über den Lautsprecher gesprochen ({zahl(r.get('dauer_s'), 0):.1f} s): „{text[:300]}“"
+
+
 def person_benennen(eingabe) -> str:
     """Namen für ein Gesicht vor der Kamera speichern (z. B. nachdem sich jemand vorgestellt hat)."""
     e = eingabe if isinstance(eingabe, dict) else {"name": str(eingabe or "")}
@@ -232,6 +249,7 @@ def dialog(k: dict, st: dict):
     verlauf = [m for m in (kg.selbst("dialogverlauf", []) or [])[-8:]
                if isinstance(m, dict) and not (m.get("role") == "assistant" and kg.behauptete_grenze(str(m.get("content"))))]
     gesehen.clear()
+    stimme["in_zug"] = False
     kontext = kg.kontextblock(text, int(st.get("gedaechtnis_k", 5)))
     if (bilder := bilder_im_text(text)):
         kontext += "\n\nVon dir gerade angesehen (du hast das Bild wirklich geladen und gesehen):\n" + bilder
@@ -246,7 +264,9 @@ def dialog(k: dict, st: dict):
     kontext += ("\n\nWICHTIG: Behaupte keine Handlung, die oben nicht steht, und beschreibe kein Bild, das du "
                 "nicht wirklich angesehen hast. "
                 + ("Die geladenen Bilder erscheinen im Chat automatisch unter deiner Antwort – du zeigst sie also."
-                   if gesehen else "In diesem Zug hast du kein Bild geladen."))
+                   if gesehen else "In diesem Zug hast du kein Bild geladen.")
+                + ("" if gesprochen or stimme.get("in_zug") else " Deine Antwort erscheint nur als Text im Chat – über "
+                   "den Lautsprecher klingt nur, was du mit dem Werkzeug „sprechen“ wirklich gesagt hast."))
     system = systemprompt(st) + "\n\n" + kontext
     if gesprochen:
         system += ("\n\nDas Gespräch läuft gesprochen (Mikrofon und Lautsprecher): antworte kurz, natürlich und "
@@ -263,6 +283,8 @@ def dialog(k: dict, st: dict):
         antwort = f"(Ich kann gerade nicht denken: {exc.message})"
     if not gesehen and VERSPRECHEN.search(antwort):
         antwort = ehrlich_neu(msgs, antwort, getan)
+    if not gesprochen and not stimme.get("in_zug") and TON_BEHAUPTUNG.search(antwort):
+        antwort = ehrlich_neu(msgs, antwort, getan, "ton")
     if kg.behauptete_grenze(antwort):
         # Keine vermeintlichen Grenzen hinnehmen: daraus wird ein Ziel, eine Lösung zu entwickeln
         key = kg.ziel_anlegen(f"Lösung entwickeln für die Bitte von {person}: {text}", "faehigkeit",
@@ -304,6 +326,7 @@ WERKZEUGE = """Werkzeuge (genau eines je Schritt):
 - bild_suchen: passendes Bild finden, laden und ansehen, eingabe = Suchbegriff
 - bild_ansehen: Bild aus dem Internet laden und ansehen, eingabe = {"url": …, "frage": "was soll ich darauf erkennen"}
 - kamera_foto: Foto der angeschlossenen Kamera aufnehmen und ansehen, eingabe = Frage an das Bild
+- sprechen: Text laut über den Lautsprecher sagen, eingabe = Text
 - faehigkeit_lernen: neue Fähigkeit (Python-Funktion) lernen lassen, eingabe = Beschreibung
 - skript_anlegen: eigenes neues Skript (dauerhafte Aufgabe, eigenes Modul) entwickeln und starten,
   eingabe = {"name": "kleinbuchstaben_name", "zweck": "was es dauerhaft tun soll"}
@@ -357,6 +380,8 @@ def werkzeug(aktion: str, eingabe) -> str:
             return kamera_foto(str(e.get("frage") or ""))
         if aktion == "person_benennen":
             return person_benennen(eingabe)
+        if aktion == "sprechen":
+            return laut_sagen(str(eingabe.get("text") if isinstance(eingabe, dict) else eingabe or ""))
         if aktion == "faehigkeit_lernen":
             lifespace.events.publish("faehigkeit.lernen", {"beschreibung": str(eingabe)})
             return "Lernauftrag erteilt (Ergebnis kommt später als Ereignis)"
@@ -565,10 +590,13 @@ DIALOG_WERKZEUGE = """- bild_suchen: passendes freies Bild im Internet finden, l
 - suchen: Websuche, eingabe = Suchbegriff
 - lesen: Webseite lesen, eingabe = URL
 - erinnern: im eigenen Gedächtnis suchen, eingabe = Stichworte
+- sprechen: Text laut über den Lautsprecher sagen (wenn der Mensch dich bittet, etwas zu sagen, vorzulesen
+  oder auszusprechen), eingabe = genau der zu sprechende Text
 - person_benennen: Namen für ein Gesicht vor der Kamera speichern, wenn sich jemand vorstellt („Ich bin Maria“),
   eingabe = {"name": …} (bei mehreren Unbekannten zusätzlich "id")
 - antworten: nichts (mehr) zu tun – jetzt antworten"""
-DIALOG_AKTIONEN = {"bild_suchen", "bild_ansehen", "kamera_foto", "suchen", "lesen", "erinnern", "person_benennen"}
+DIALOG_AKTIONEN = {"bild_suchen", "bild_ansehen", "kamera_foto", "suchen", "lesen", "erinnern", "person_benennen",
+                   "sprechen"}
 
 
 def handeln(text: str, person: str, verlauf: list, vor_kamera: str = "", schritte: int = 3) -> list[str]:
@@ -581,7 +609,7 @@ def handeln(text: str, person: str, verlauf: list, vor_kamera: str = "", schritt
             f"Deine Werkzeuge:\n{DIALOG_WERKZEUGE}\n\nSchon in diesem Zug ausgeführt:\n"
             + ("\n".join(protokoll) or "nichts") +
             "\n\nBraucht die Bitte (noch) eine echte Handlung, bevor du antwortest – etwas suchen, lesen, "
-            "ein Bild finden und zeigen, ein Kamerafoto aufnehmen? Wähle genau ein Werkzeug, sonst „antworten“. "
+            "ein Bild finden und zeigen, ein Kamerafoto aufnehmen, etwas laut sagen? Wähle genau ein Werkzeug, sonst „antworten“. "
             'JSON: {"aktion": "…", "eingabe": …}', {"aktion": "antworten"})
         aktion = str(plan.get("aktion") or "") if isinstance(plan, dict) else ""
         if aktion not in DIALOG_AKTIONEN:
@@ -599,10 +627,18 @@ VERSPRECHEN = re.compile(
     r"|\bich zeige\b[^.!?\n]{0,30}\b(bild|foto|aufnahme)", re.IGNORECASE)
 
 
-def ehrlich_neu(msgs: list, antwort: str, getan: list[str]) -> str:
+# Behauptete Tonausgabe („Audioausgabe aktiviert“, „über den Lautsprecher ausgegeben“), ohne dass gesprochen wurde
+TON_BEHAUPTUNG = re.compile(
+    r"(audio|ton|sprach)\s*-?\s*(ausgabe|kanal)|(über|per|via) (den |die )?lautsprecher|lautsprecher\w* "
+    r"(aktiv|ausgegeben|gesprochen)|\b(laut )?(vorgelesen|ausgesprochen)\b|\bich (sage|spreche) (es|das|dir)\b",
+    re.IGNORECASE)
+
+
+def ehrlich_neu(msgs: list, antwort: str, getan: list[str], art: str = "bild") -> str:
     """Die Antwort kündigt ein Bild bzw. eine Handlung an, die nicht stattfand: einmal ehrlich neu formulieren."""
-    hinweis = ("(Hinweis des Systems, nicht vom Menschen) Deine Antwort kündigt ein Bild oder eine Handlung an, "
-               "die in diesem Zug NICHT ausgeführt wurde – es wurde kein Bild geladen. Schreibe die Antwort neu: "
+    falsch = ("es wurde NICHTS über den Lautsprecher gesprochen" if art == "ton" else "es wurde kein Bild geladen")
+    hinweis = ("(Hinweis des Systems, nicht vom Menschen) Deine Antwort kündigt ein Bild, eine Tonausgabe oder eine "
+               f"Handlung an, die in diesem Zug NICHT ausgeführt wurde – {falsch}. Schreibe die Antwort neu: "
                "Sag ehrlich, was wirklich geschehen ist"
                + (" (Protokoll: " + " | ".join(g[:300] for g in getan) + ")" if getan else " (nichts)")
                + ", nenne bei einem Fehlschlag den Grund und kündige nichts an, was du nicht jetzt tust.")
@@ -611,8 +647,12 @@ def ehrlich_neu(msgs: list, antwort: str, getan: list[str]) -> str:
     except lifespace.LifespaceError:
         neu = ""
     kg.zaehle("dialog", "versprechen_korrigiert")
-    if neu.strip() and not VERSPRECHEN.search(neu):
+    pruefung = TON_BEHAUPTUNG if art == "ton" else VERSPRECHEN
+    if neu.strip() and not pruefung.search(neu):
         return neu
+    if art == "ton":
+        return ("Ehrlich gesagt: Ich habe in diesem Zug nichts über den Lautsprecher gesprochen"
+                + (f" ({getan[-1][:300]})" if getan else "") + ". Soll ich es noch einmal versuchen?")
     return ("Ehrlich gesagt: In diesem Zug habe ich kein Bild geladen"
             + (f" ({getan[-1][:300]})" if getan else "") + ". Soll ich es mit einem anderen Suchbegriff versuchen?")
 
@@ -647,7 +687,7 @@ def rueckmeldung(z: dict, erreicht: bool):
                     "rueckmeldung": True})
 
 
-ZIEL_AKTIONEN = ("suchen", "lesen", "erinnern", "merken", "faehigkeit", "bild_suchen", "bild_ansehen", "kamera_foto",
+ZIEL_AKTIONEN = ("suchen", "lesen", "erinnern", "merken", "faehigkeit", "bild_suchen", "bild_ansehen", "kamera_foto", "sprechen",
                  "faehigkeit_lernen", "skript_anlegen", "fertig")
 MERKEN_FREI = 2           # so oft darf ein Ziel je Runde etwas merken, ohne dass es einen Schritt kostet
 ZIEL_RUNDEN = 3           # ohne „fertig“ nach so vielen Runden gilt ein Ziel als gescheitert

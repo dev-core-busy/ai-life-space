@@ -554,13 +554,13 @@
         <div class="muted" id="hw-tts-st"></div>
         <form class="grid" data-hw="tts" style="margin-top:12px" autocomplete="off">
           <label>Aktiv</label><input name="aktiv" type="checkbox">
-          <label>Stimme</label><select name="stimme"><option value="de_DE-thorsten-high">Thorsten (Deutsch, hohe Qualität)</option></select>
+          <label>Stimme</label><select name="stimme"><option value="de_DE-thorsten-high">Thorsten (männlich, hohe Qualität)</option><option value="de_DE-kerstin-medium">Kerstin (weiblich, warm)</option></select>
           <label>Sprechtempo</label><input name="tempo" type="number" step="0.05" min="0.5" max="2" title="1.0 = normal, größer = schneller">
         </form>
         <div class="row" style="margin-top:12px"><button class="btn primary" data-save="tts">Speichern</button>
           <input id="hw-tts-text" value="Hallo, ich bin der Geist. Ich kann jetzt sprechen." style="flex:1">
           <button class="btn" id="hw-tts-test">Sprechen</button></div>
-        <div class="muted" style="margin-top:6px">Lokal mit Piper, ohne Netz. Die Stimme (≈ 115 MB) lädt beim ersten Gebrauch. Braucht einen aktiven Lautsprecher.</div>
+        <div class="muted" style="margin-top:6px">Lokal mit Piper, ohne Netz. Die Stimme (Thorsten ≈ 115 MB, Kerstin ≈ 65 MB) lädt beim ersten Gebrauch; ein etwas langsameres Tempo (z. B. 0.9) klingt ruhiger. Braucht einen aktiven Lautsprecher.</div>
       </div>
       <div class="panel" id="p-vision">
         <h2>Bildanalyse (Personen, Gesichter)</h2>

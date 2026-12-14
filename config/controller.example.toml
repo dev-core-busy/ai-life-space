@@ -116,7 +116,7 @@ lokal_modell = "small"    # tiny | base | small | medium | large-v3 (small ≈ 0
 [tts]
 # Sprachausgabe mit Piper, lokal (Stimme ≈ 115 MB, lädt beim ersten Gebrauch). Braucht [lautsprecher].
 aktiv = false
-stimme = "de_DE-thorsten-high"
+stimme = "de_DE-thorsten-high"   # oder "de_DE-kerstin-medium" (weiblich)
 tempo = 1.0               # 0.5 … 2.0, größer = schneller
 
 [vision]
