@@ -162,6 +162,7 @@ WERKZEUGE = """Werkzeuge (genau eines je Schritt):
 - faehigkeit: vorhandene Fähigkeit ausführen, eingabe = {"name": …, "argumente": {…}}
 - bild_suchen: passendes Bild finden, laden und ansehen, eingabe = Suchbegriff
 - bild_ansehen: Bild aus dem Internet laden und ansehen, eingabe = {"url": …, "frage": "was soll ich darauf erkennen"}
+- kamera_foto: Foto der angeschlossenen Kamera aufnehmen und ansehen, eingabe = Frage an das Bild
 - faehigkeit_lernen: neue Fähigkeit (Python-Funktion) lernen lassen, eingabe = Beschreibung
 - skript_anlegen: eigenes neues Skript (dauerhafte Aufgabe, eigenes Modul) entwickeln und starten,
   eingabe = {"name": "kleinbuchstaben_name", "zweck": "was es dauerhaft tun soll"}
@@ -210,6 +211,9 @@ def werkzeug(aktion: str, eingabe) -> str:
         if aktion == "bild_ansehen":
             e = eingabe if isinstance(eingabe, dict) else {"url": str(eingabe)}
             return bild_ansehen(str(e.get("url") or ""), str(e.get("frage") or "Beschreibe das Bild."))
+        if aktion == "kamera_foto":
+            e = eingabe if isinstance(eingabe, dict) else {"frage": str(eingabe or "")}
+            return kamera_foto(str(e.get("frage") or ""))
         if aktion == "faehigkeit_lernen":
             lifespace.events.publish("faehigkeit.lernen", {"beschreibung": str(eingabe)})
             return "Lernauftrag erteilt (Ergebnis kommt später als Ereignis)"
@@ -306,6 +310,27 @@ def bild_ansehen(url: str, frage: str, info: dict | None = None) -> str:
         return f"Bild geladen und im Chat gezeigt, aber Ansehen fehlgeschlagen: {exc.message}"
 
 
+def kamera_foto(frage: str = "") -> str:
+    """Foto der angeschlossenen Kamera (über den Controller, keine Freigabe nötig) aufnehmen, ansehen und
+    im Chat zeigen. Fehler werden mit Grund gemeldet."""
+    import base64
+    import time
+    try:
+        daten = lifespace.kamera.foto()
+    except lifespace.LifespaceError as exc:
+        return f"KEIN Kamerafoto – Kamera nicht verfügbar: {exc.message}"
+    b64 = base64.b64encode(daten).decode()
+    belegt = sum(len(b.get("base64", "")) for b in gesehen)
+    gesehen.append({"quelle": "kamera", "typ": "image/jpeg", "titel": "Kamera " + time.strftime("%d.%m.%Y %H:%M:%S"),
+                    **({"base64": b64} if len(daten) <= BILD_MAX_BYTES and belegt + len(b64) < 230_000 else {})})
+    try:
+        befund = lifespace.llm.see(daten, frage.strip() or "Beschreibe genau, was auf diesem Kamerabild zu sehen ist.",
+                                   media_type="image/jpeg")[:3000]
+    except lifespace.LifespaceError as exc:
+        return f"Kamerafoto aufgenommen und im Chat gezeigt, aber Ansehen fehlgeschlagen: {exc.message}"
+    return f"Kamerafoto aufgenommen, angesehen und im Chat gezeigt: {befund}"
+
+
 def antwort_senden(daten: dict):
     """Antwort mit den gesehenen Bildern; zu groß für ein Ereignis → Bilder nur als Link."""
     try:
@@ -392,11 +417,13 @@ def bild_suchen(begriff: str, frage: str = "") -> str:
 DIALOG_WERKZEUGE = """- bild_suchen: passendes freies Bild im Internet finden, laden, selbst ansehen und im Chat zeigen,
   eingabe = Suchbegriff (am besten englisch)
 - bild_ansehen: Bild unter einer bekannten URL laden, ansehen und im Chat zeigen, eingabe = {"url": …, "frage": …}
+- kamera_foto: Foto (Snapshot) der angeschlossenen Kamera aufnehmen, ansehen und im Chat zeigen –
+  direkt nutzbar, keine Freigabe nötig; eingabe = Frage an das Bild (oder leer)
 - suchen: Websuche, eingabe = Suchbegriff
 - lesen: Webseite lesen, eingabe = URL
 - erinnern: im eigenen Gedächtnis suchen, eingabe = Stichworte
 - antworten: nichts (mehr) zu tun – jetzt antworten"""
-DIALOG_AKTIONEN = {"bild_suchen", "bild_ansehen", "suchen", "lesen", "erinnern"}
+DIALOG_AKTIONEN = {"bild_suchen", "bild_ansehen", "kamera_foto", "suchen", "lesen", "erinnern"}
 
 
 def handeln(text: str, person: str, verlauf: list) -> list[str]:
@@ -409,7 +436,7 @@ def handeln(text: str, person: str, verlauf: list) -> list[str]:
             f"Deine Werkzeuge:\n{DIALOG_WERKZEUGE}\n\nSchon in diesem Zug ausgeführt:\n"
             + ("\n".join(protokoll) or "nichts") +
             "\n\nBraucht die Bitte (noch) eine echte Handlung, bevor du antwortest – etwas suchen, lesen, "
-            "ein Bild finden und zeigen? Wähle genau ein Werkzeug, sonst „antworten“. "
+            "ein Bild finden und zeigen, ein Kamerafoto aufnehmen? Wähle genau ein Werkzeug, sonst „antworten“. "
             'JSON: {"aktion": "…", "eingabe": …}', {"aktion": "antworten"})
         aktion = str(plan.get("aktion") or "") if isinstance(plan, dict) else ""
         if aktion not in DIALOG_AKTIONEN:
@@ -475,7 +502,7 @@ def rueckmeldung(z: dict, erreicht: bool):
                     "rueckmeldung": True})
 
 
-ZIEL_AKTIONEN = ("suchen", "lesen", "erinnern", "merken", "faehigkeit", "bild_suchen", "bild_ansehen",
+ZIEL_AKTIONEN = ("suchen", "lesen", "erinnern", "merken", "faehigkeit", "bild_suchen", "bild_ansehen", "kamera_foto",
                  "faehigkeit_lernen", "skript_anlegen", "fertig")
 MERKEN_FREI = 2           # so oft darf ein Ziel je Runde etwas merken, ohne dass es einen Schritt kostet
 ZIEL_RUNDEN = 3           # ohne „fertig“ nach so vielen Runden gilt ein Ziel als gescheitert

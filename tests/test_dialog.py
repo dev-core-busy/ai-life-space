@@ -203,3 +203,30 @@ def test_angekuendigtes_bild_wird_ehrlich_neu_formuliert(monkeypatch):
     erste = g.ehrlich_neu([], "[Bild: kommt]", ["bild_suchen(Wolke) → KEIN Bild geladen"])
     assert erste.startswith("Ehrlich gesagt: In diesem Zug habe ich kein Bild geladen (bild_suchen(Wolke)")
     assert g.ehrlich_neu([], "[Bild: kommt]", []) == "Das Laden ist gescheitert (HTTP 403)."
+
+
+def test_dialog_nimmt_kamerafoto_auf_und_zeigt_es(monkeypatch):
+    g = lade_geist(monkeypatch)
+    jpg = b"\xff\xd8\xff\xe0kamera-test\xff\xd9"
+    monkeypatch.setattr(g.lifespace.kamera, "foto", lambda *a, **k: jpg)
+    fragen = []
+    monkeypatch.setattr(g.lifespace.llm, "see",
+                        lambda daten, frage, media_type="": fragen.append((daten, media_type)) or "Ein Schreibtisch.")
+    plaene = iter([{"aktion": "kamera_foto", "eingabe": "Was liegt auf dem Tisch?"}, {"aktion": "antworten"}])
+    monkeypatch.setattr(g.kg, "frage_json", lambda *a, **k: next(plaene, {"aktion": "antworten"}))
+    g.gesehen.clear()
+    getan = g.handeln("Mach einen Snapshot der Kamera", "mensch", [])
+    assert len(getan) == 1 and "Schreibtisch" in getan[0]
+    assert fragen == [(jpg, "image/jpeg")]
+    assert g.gesehen[0]["quelle"] == "kamera" and base64.b64decode(g.gesehen[0]["base64"]) == jpg
+
+
+def test_kamerafoto_meldet_fehlende_kamera(monkeypatch):
+    g = lade_geist(monkeypatch)
+
+    def kaputt(*a, **k):
+        raise g.lifespace.LifespaceError(-32000, "Kamera nicht konfiguriert")
+    monkeypatch.setattr(g.lifespace.kamera, "foto", kaputt)
+    g.gesehen.clear()
+    erg = g.werkzeug("kamera_foto", "")
+    assert erg.startswith("KEIN Kamerafoto") and "nicht konfiguriert" in erg and not g.gesehen
