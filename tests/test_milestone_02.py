@@ -337,22 +337,29 @@ def test_web_ui_and_api(make_config, controller_factory, tmp_path):
     try:
         base = f"http://127.0.0.1:{cfg.web.port}"
         wait_for(lambda: httpx.get(base + "/", timeout=1).status_code == 200, 10)
-        assert "ai-life-space" in httpx.get(base + "/").text
-        r = httpx.post(base + "/api/rpc", json={"method": "controller.status"}).json()["result"]
+        assert httpx.post(base + "/api/rpc", json={"method": "controller.status"}).status_code == 401
+        rc.controller.anmeldung.setze_passwort("geheim-123")
+        web = httpx.Client(base_url=base, timeout=30)
+        assert web.post("/api/anmelden", json={"passwort": "geheim-123"}).status_code == 200
+        assert 'id="abmelden"' in web.get("/").text
+        r = web.post("/api/rpc", json={"method": "controller.status"}).json()["result"]
         assert r["llm"]["provider"] == "fake" and r["scripts"][0]["name"] == "s"
-        r = httpx.post(base + "/api/rpc", json={"method": "llm.test", "params": {"prompt": "hi"}}).json()
+        r = web.post("/api/rpc", json={"method": "llm.test", "params": {"prompt": "hi"}}).json()
         assert r["result"]["antwort"] == "Echo: hi"
-        r = httpx.post(base + "/api/rpc", json={"method": "gibts.nicht"})
+        r = web.post("/api/rpc", json={"method": "gibts.nicht"})
         assert r.status_code == 404
-        r = httpx.post(base + "/api/rpc", json={"method": "config.set",
-                                                "params": {"llm": {"provider": "fake", "api_key": "k"}}}).json()
+        r = web.post("/api/rpc", json={"method": "config.set",
+                                       "params": {"llm": {"provider": "fake", "api_key": "k"}}}).json()
         assert r["result"]["llm"]["api_key_gesetzt"] is True and "api_key" not in r["result"]["llm"]
-        r = httpx.post(base + "/api/rpc", json={"method": "git.commit", "params": {"nachricht": "web"}}).json()
+        r = web.post("/api/rpc", json={"method": "git.commit", "params": {"nachricht": "web"}}).json()
         assert r["result"]["commit"]
         from websockets.sync.client import connect
         import json as _json
-        with connect(f"ws://127.0.0.1:{cfg.web.port}/api/live", open_timeout=5) as ws:
+        cookie = f"als_sitzung={web.cookies['als_sitzung']}"
+        with connect(f"ws://127.0.0.1:{cfg.web.port}/api/live", open_timeout=5,
+                     additional_headers={"Cookie": cookie}) as ws:
             live = _json.loads(ws.recv(timeout=5))
         assert live["version"] and live["scripts"][0]["name"] == "s"
+        web.close()
     finally:
         rc.close()

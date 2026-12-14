@@ -30,7 +30,7 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
 | Variable | Standard | Bedeutung |
 |---|---|---|
 | `LIFESPACE_DIR` | `~/ai-life-space` | Installationsverzeichnis |
-| `LIFESPACE_BIND` | `127.0.0.1` | Adresse der Oberfläche – sie hat **keine Anmeldung**, `0.0.0.0` nur im vertrauenswürdigen Netz |
+| `LIFESPACE_BIND` | `127.0.0.1` | Adresse der Oberfläche – `0.0.0.0` nur im vertrauenswürdigen Netz (Passwort, aber unverschlüsseltes HTTP) |
 | `LIFESPACE_PORT` | `8080` | Port der Oberfläche |
 | `LIFESPACE_NAME` | `ai-life-space` | Name der Container (mehrere Installationen auf einem Rechner) |
 | `LIFESPACE_REF` | `main` | Zweig oder Tag, z. B. `v0.10.13` |
@@ -130,6 +130,16 @@ docker compose up -d --build
 # → http://127.0.0.1:8080/   (aus dem Netz: LIFESPACE_BIND=0.0.0.0 docker compose up -d)
 ```
 
+**Anmeldung:** Die Oberfläche ist durch ein Passwort geschützt. Beim ersten Öffnen fragt sie nach
+dem Einrichtungscode aus `data/web-einrichtungscode` (steht auch im Log des Controllers) und
+legt damit das Passwort fest. Ändern unter „Konfiguration → System → Anmeldung“; vergessen oder
+direkt setzen: `scripts/alsctl passwort` bzw. im Container
+`docker exec -it ai-life-space /app/.venv/bin/python -m controller passwort`. Ein neues Passwort
+beendet alle Sitzungen (Cookie, 30 Tage gültig). Fehlversuche werden gebremst.
+
+Zugriff aus dem Tailscale-Netz, ohne den Port nach außen zu öffnen:
+`sudo tailscale serve --bg --http=8080 http://127.0.0.1:8080` → `http://<rechnername>:8080/`.
+
 Der Container startet automatisch, sobald Docker läuft (`restart: always`). Im Container hält
 ein Supervisor (`controller/supervisor.py`) den Controller am Laufen: Nach einem Absturz startet
 er ihn neu, und antwortet die Weboberfläche dreimal hintereinander nicht, beendet er den
@@ -161,6 +171,7 @@ scripts/alsctl llm-test          # Testanfrage an das LLM
 scripts/alsctl pip-install numpy # Paket für die Skripte
 scripts/alsctl mount-status      # Netzlaufwerk   (mount, umount)
 scripts/alsctl audit -n 20       # Audit-Log (-t llm_usage | package_log)
+scripts/alsctl passwort          # Passwort der Weboberfläche setzen
 ```
 
 Im Container: `docker exec ai-life-space /app/.venv/bin/python -m controller <befehl>`.

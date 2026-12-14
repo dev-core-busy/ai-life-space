@@ -260,6 +260,7 @@ done
 if ((search_ok)); then ok "SearXNG antwortet im JSON-Format"
 else warn "SearXNG antwortet (noch) nicht – später prüfen: ${COMPOSE[*]} logs searxng"; fi
 
+code=$("${DOCKER[@]}" exec "$NAME" cat /app/data/web-einrichtungscode 2>/dev/null | tr -d '[:space:]' || true)
 host=$BIND
 [[ "$host" == "0.0.0.0" ]] && host=$(hostname -I 2>/dev/null | awk '{print $1}')
 cat <<EOF
@@ -269,13 +270,22 @@ $(printf '\033[1;32m')ai-life-space ist installiert.$(printf '\033[0m')
   Weboberfläche:  http://${host:-127.0.0.1}:${PORT}/
   Verzeichnis:    $DIR
   Steuerung:      cd $DIR && ${COMPOSE[*]} ps | logs -f | restart | down
+EOF
+if [[ -n "$code" ]]; then
+    cat <<EOF
+  Einrichtungscode: $code
+                  (einmalig beim ersten Öffnen eingeben und ein Passwort festlegen;
+                   steht auch in $DIR/data/web-einrichtungscode)
+EOF
+fi
+cat <<EOF
 
 Nächster Schritt: In der Oberfläche unter "Konfiguration → LLM" Anbieter, Modell und API-Schlüssel
 eintragen (bis dahin läuft das Testmodell "fake"). Die Container starten mit Docker automatisch.
 EOF
 if [[ "$BIND" == "127.0.0.1" ]]; then
     cat <<EOF
-Die Oberfläche ist nur lokal erreichbar (sie hat keine Anmeldung). Von einem anderen Rechner:
+Die Oberfläche ist nur lokal erreichbar. Von einem anderen Rechner:
   ssh -L ${PORT}:127.0.0.1:${PORT} ${OWNER}@$(hostname -f 2>/dev/null || hostname)
 EOF
 fi

@@ -16,6 +16,7 @@ from datetime import datetime
 from lifespace import protocol
 
 from . import HOME, ROOT, __version__, settings
+from .anmeldung import Anmeldung
 from .approvals import ApprovalManager
 from .audit import Audit
 from .config import Config
@@ -81,6 +82,7 @@ class Controller:
         self.admin_methods = self._admin_methods()
         self.admin = RpcServer(cfg.admin_socket, self.admin_methods, mode=0o600,
                                audit=lambda *a: self.audit.ipc("admin", *a[1:]))
+        self.anmeldung = Anmeldung(cfg.data_dir)
         self.web_enabled = web
         self._web_server = None
         self._tasks: list[asyncio.Task] = []
@@ -168,6 +170,9 @@ class Controller:
         self._web_server.install_signal_handlers = lambda: None
         self._tasks.append(asyncio.create_task(self._web_server.serve()))
         log.info("Weboberfläche: http://%s:%d/", self.cfg.web.host, self.cfg.web.port)
+        if not self.anmeldung.eingerichtet:
+            log.warning("Weboberfläche ohne Passwort – Einrichtungscode: %s (auch in %s; "
+                        "oder: alsctl passwort)", self.anmeldung.einrichtungscode(), self.anmeldung.code_pfad)
 
     async def _watch_mount(self):
         """Fehlt das Netzlaufwerk, werden laufende Skripte gestoppt."""
@@ -754,6 +759,8 @@ class Controller:
             "system.fortsetzen": self._a_sys_resume,
             "script.resume": self._a_resume,
             "update.status": self._a_upd_status,
+            "anmeldung.status": self._a_anm_status,
+            "anmeldung.passwort_setzen": self._a_anm_setzen,
             "update.pruefen": self._a_upd_check,
             "update.installieren": self._a_upd_install,
             "geist.zustand": self._a_geist,
@@ -969,6 +976,18 @@ class Controller:
         except SandboxError as exc:
             raise _err(exc) from exc
         return {"name": run.name, "pausiert": False}
+
+    # Nur über den lokalen Admin-Socket (web.NUR_ADMIN_SOCKET sperrt sie in /api/rpc).
+    async def _a_anm_status(self, ctx, params):
+        return {"eingerichtet": self.anmeldung.eingerichtet,
+                "einrichtungscode": self.anmeldung.einrichtungscode()}
+
+    async def _a_anm_setzen(self, ctx, params):
+        try:
+            self.anmeldung.setze_passwort(params.get("passwort"))
+        except ValueError as exc:
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
+        return {"ok": True}
 
     async def _a_upd_status(self, ctx, params):
         return self.updater.status()

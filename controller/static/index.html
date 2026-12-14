@@ -24,7 +24,9 @@
   header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; }
   header h1 { font-size: 16px; margin: 0; font-weight: 600; }
   header .version { color: var(--muted); font-size: 12px; }
-  header h1, header .version, #live, #theme { white-space: nowrap; flex-shrink: 0; }
+  #abmelden { margin-left: 4px; background: none; border: 1px solid var(--line); border-radius: 6px; padding: 0 8px; height: 28px;
+              color: var(--muted); cursor: pointer; font: inherit; font-size: 12px; }
+  header h1, header .version, #live, #theme, #abmelden { white-space: nowrap; flex-shrink: 0; }
   nav { display: flex; gap: 2px; margin-left: 8px; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
   nav button { background: none; border: 0; padding: 6px 9px; border-radius: 6px; color: var(--muted); cursor: pointer;
                font: inherit; white-space: nowrap; }
@@ -166,6 +168,7 @@
   <button id="fg-badge" class="badge warn" style="display:none;margin-left:auto;border:0;cursor:pointer;font:inherit;font-size:12px"></button>
   <span id="live" title="Keine Verbindung zum Controller"></span>
   <button id="theme" title="Farbschema wechseln"></button>
+  <button id="abmelden" title="Von der Weboberfläche abmelden">Abmelden</button>
 </header>
 <main>
   <div id="pause-banner" class="alert" hidden></div>
@@ -370,7 +373,7 @@
       </div>
     </div>
     <div class="panel gruppe" id="g-system">
-      <h2>System <span class="muted" style="font-weight:400">– Netzlaufwerke, Pakete, Aktualisierung, Freigaben</span></h2>
+      <h2>System <span class="muted" style="font-weight:400">– Netzlaufwerke, Pakete, Aktualisierung, Freigaben, Anmeldung</span></h2>
       <div class="gruppe-inhalt">
       <div class="panel">
         <h2>Netzlaufwerke <span class="muted" style="font-weight:400">– für life-space/</span></h2>
@@ -433,6 +436,16 @@
             title="Schutz vor Rückkopplungsschleifen. Ziele vom Menschen zählen nicht mit. Gilt sofort, auch für den laufenden Tag. 0 = keine eigenen Ziele.">
         </form>
         <div class="row" style="margin-top:12px"><button class="btn primary" id="gs-save">Speichern</button></div>
+      </div>
+      <div class="panel" id="p-anmeldung">
+        <h2>Anmeldung <span class="muted" style="font-weight:400">– Passwort der Weboberfläche</span></h2>
+        <form class="grid" id="pw-form" autocomplete="off">
+          <label>Bisheriges Passwort</label><input name="alt" type="password" autocomplete="current-password">
+          <label>Neues Passwort (mind. 8 Zeichen)</label><input name="neu" type="password" autocomplete="new-password" minlength="8">
+          <label>Wiederholen</label><input name="neu2" type="password" autocomplete="new-password" minlength="8">
+        </form>
+        <div class="row" style="margin-top:12px"><button class="btn primary" id="pw-save">Passwort ändern</button>
+          <span class="muted">Beendet alle anderen Sitzungen. Vergessen? Auf dem Rechner <code>alsctl passwort</code>.</span></div>
       </div>
       <p class="muted mono" id="config-file"></p>
       </div>
@@ -539,6 +552,7 @@ let state = null, logName = null;
 async function rpc(method, params = {}) {
   const r = await fetch("/api/rpc", {method: "POST", headers: {"Content-Type": "application/json"},
                                      body: JSON.stringify({method, params})});
+  if (r.status === 401) { location.reload(); throw new Error("Nicht angemeldet"); }
   const text = await r.text();
   let j;
   try { j = JSON.parse(text); }
@@ -628,7 +642,11 @@ function ampel() {
 function connectLive() {
   const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/live");
   ws.onopen = () => { verbunden = true; ampel(); };
-  ws.onclose = () => { verbunden = false; ampel(); setTimeout(connectLive, 2000); };
+  ws.onclose = ev => {
+    verbunden = false; ampel();
+    if (ev.code === 4401) { location.reload(); return; }   // Sitzung abgelaufen oder abgemeldet
+    setTimeout(connectLive, 2000);
+  };
   ws.onmessage = ev => { state = JSON.parse(ev.data); renderStatus(); };
 }
 let letzteSkriptHtml = "";
@@ -729,6 +747,21 @@ $("#fg-save").onclick = async () => {
   if (await act(() => rpc("config.set", {freigabe: readForm($("#fg-form"))}), "Freigabe-Einstellungen gespeichert")) loadConfig("freigabe");
 };
 
+async function postJson(url, daten) {
+  const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(daten)});
+  let j = {};
+  try { j = await r.json(); } catch { /* leer */ }
+  if (!r.ok) throw new Error(j.error?.message || j.error || `HTTP ${r.status}`);
+  return j;
+}
+$("#pw-save").onclick = async () => {
+  const f = $("#pw-form"), w = n => f.elements[n].value;
+  if (w("neu") !== w("neu2")) { toast("Die neuen Passwörter stimmen nicht überein", true); return; }
+  if (await act(() => postJson("/api/passwort", {alt: w("alt"), neu: w("neu")}), "Passwort geändert")) f.reset();
+};
+$("#abmelden").onclick = async () => {
+  try { await postJson("/api/abmelden", {}); } finally { location.reload(); }
+};
 $("#gs-save").onclick = async () => {
   if (await act(() => rpc("config.set", {geist: readForm($("#gs-form"))}), "Geist-Einstellungen gespeichert")) loadConfig("geist");
 };

@@ -22,6 +22,7 @@
   ereignis THEMA [JSON] Ereignis auslösen
   ereignisse [-n N]     Letzte Ereignisse
   audit [-t TABELLE]    Letzte Einträge im Audit-Log (ipc_log, llm_usage, package_log)
+  passwort              Passwort der Weboberfläche setzen (fragt verdeckt; beendet alle Sitzungen)
 """
 
 from __future__ import annotations
@@ -90,6 +91,7 @@ def main(argv=None):
     au = sub.add_parser("audit")
     au.add_argument("-t", "--table", default="ipc_log")
     au.add_argument("-n", type=int, default=20)
+    sub.add_parser("passwort")
     args = p.parse_args(argv)
 
     cfg = config_mod.load(args.config)
@@ -102,6 +104,15 @@ def main(argv=None):
 
     if args.cmd == "logs":
         print(_admin_call(cfg, "script.logs", {"name": args.name, "lines": args.n})["log"])
+        return
+    if args.cmd == "passwort":
+        import getpass
+
+        neu = getpass.getpass("Neues Passwort für die Weboberfläche: ")
+        if neu != getpass.getpass("Wiederholen: "):
+            sys.exit("Die Eingaben stimmen nicht überein")
+        _admin_call(cfg, "anmeldung.passwort_setzen", {"passwort": neu})
+        print("Passwort gesetzt – alle bisherigen Sitzungen sind beendet.")
         return
     if args.cmd == "diff":
         print(_admin_call(cfg, "git.diff", {"commit": args.commit})["diff"])

@@ -3,30 +3,126 @@
 * ``GET /``            – die Oberfläche (controller/static/index.html)
 * ``POST /api/rpc``    – ``{"method": ..., "params": {...}}`` → dieselben Methoden wie der Admin-Socket
 * ``WS /api/live``     – schickt alle 2 s den Controller-Status (Live-Monitoring)
+
+Alles außer der Anmeldeseite und ``/api/anmeldung*`` verlangt eine Sitzung (``controller/anmeldung.py``).
+Ohne Sitzung liefert ``GET /`` die Anmeldeseite (Status 200 – die Supervisor-Prüfung bleibt gültig).
 """
 
 from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 
 from lifespace import protocol
 
+from .anmeldung import SITZUNG_S
 from .ipc import RpcError
 
 STATIC = Path(__file__).parent / "static"
 LIVE_INTERVAL = 2.0
+COOKIE = "als_sitzung"
+OFFEN = {"/", "/api/anmeldung", "/api/anmelden", "/api/abmelden", "/api/einrichten"}
+# Darf nur lokal (alsctl) bzw. über /api/passwort mit altem Passwort geändert werden:
+NUR_ADMIN_SOCKET = {"anmeldung.passwort_setzen", "anmeldung.status"}
+FEHLER_PAUSE_S = 1.0
+
+
+def _https(request) -> bool:
+    return request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "") == "https"
+
+
+def _gleicher_ursprung(headers) -> bool:
+    """Gegen Cross-Site-Anfragen: ein gesendeter Origin muss zum Host passen."""
+    origin = headers.get("origin")
+    if not origin:
+        return True
+    return urlsplit(origin).netloc == headers.get("host", "")
 
 
 def create_app(controller) -> FastAPI:
     app = FastAPI(title="ai-life-space Controller", docs_url=None, redoc_url=None, openapi_url=None)
+    anm = controller.anmeldung
+
+    def angemeldet(conn) -> bool:
+        return anm.sitzung_gueltig(conn.cookies.get(COOKIE))
+
+    def mit_sitzung(request: Request, antwort: JSONResponse) -> JSONResponse:
+        antwort.set_cookie(COOKIE, anm.neue_sitzung(), max_age=SITZUNG_S, httponly=True,
+                           samesite="strict", secure=_https(request), path="/")
+        return antwort
+
+    @app.middleware("http")
+    async def schutz(request: Request, call_next):
+        if request.method not in ("GET", "HEAD") and not _gleicher_ursprung(request.headers):
+            return JSONResponse({"error": "fremder Ursprung"}, 403)
+        if request.url.path not in OFFEN and not angemeldet(request):
+            return JSONResponse({"error": {"code": 401, "message": "Nicht angemeldet"}}, 401)
+        return await call_next(request)
 
     @app.get("/")
-    async def index():
-        return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-store"})
+    async def index(request: Request):
+        seite = "index.html" if angemeldet(request) else "anmeldung.html"
+        return FileResponse(STATIC / seite, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/anmeldung")
+    async def anmeldung_status(request: Request):
+        return {"eingerichtet": anm.eingerichtet, "angemeldet": angemeldet(request)}
+
+    @app.post("/api/anmelden")
+    async def anmelden(request: Request):
+        warten = anm.gesperrt_s()
+        if warten:
+            return JSONResponse({"error": f"Zu viele Fehlversuche – in {warten} s wieder möglich"}, 429)
+        body = await _json(request)
+        if anm.pruefe_passwort(body.get("passwort")):
+            anm.erfolg()
+            return mit_sitzung(request, JSONResponse({"ok": True}))
+        anm.fehlversuch()
+        await asyncio.sleep(FEHLER_PAUSE_S)
+        meldung = "Noch kein Passwort festgelegt" if not anm.eingerichtet else "Passwort falsch"
+        return JSONResponse({"error": meldung}, 401)
+
+    @app.post("/api/einrichten")
+    async def einrichten(request: Request):
+        if anm.eingerichtet:
+            return JSONResponse({"error": "Passwort ist bereits festgelegt"}, 409)
+        warten = anm.gesperrt_s()
+        if warten:
+            return JSONResponse({"error": f"Zu viele Fehlversuche – in {warten} s wieder möglich"}, 429)
+        body = await _json(request)
+        if not anm.pruefe_code(body.get("code")):
+            anm.fehlversuch()
+            await asyncio.sleep(FEHLER_PAUSE_S)
+            return JSONResponse({"error": "Einrichtungscode falsch"}, 401)
+        try:
+            anm.setze_passwort(body.get("passwort"))
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        anm.erfolg()
+        return mit_sitzung(request, JSONResponse({"ok": True}))
+
+    @app.post("/api/abmelden")
+    async def abmelden():
+        antwort = JSONResponse({"ok": True})
+        antwort.delete_cookie(COOKIE, path="/")
+        return antwort
+
+    @app.post("/api/passwort")
+    async def passwort_aendern(request: Request):
+        body = await _json(request)
+        if not anm.pruefe_passwort(body.get("alt")):
+            anm.fehlversuch()
+            await asyncio.sleep(FEHLER_PAUSE_S)
+            return JSONResponse({"error": "Bisheriges Passwort falsch"}, 401)
+        try:
+            anm.setze_passwort(body.get("neu"))
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        return mit_sitzung(request, JSONResponse({"ok": True}))
 
     @app.get("/api/dialog-bild/{name}")
     async def dialog_bild(name: str):
@@ -49,6 +145,9 @@ def create_app(controller) -> FastAPI:
         if not isinstance(method, str) or not isinstance(params, dict):
             return JSONResponse({"error": {"code": protocol.INVALID_REQUEST,
                                            "message": "method (Text) und params (Objekt) erwartet"}}, 400)
+        if method in NUR_ADMIN_SOCKET:
+            return JSONResponse({"error": {"code": protocol.METHOD_NOT_FOUND,
+                                           "message": f"{method} nur über alsctl"}}, 404)
         try:
             return {"result": await controller.call_admin(method, params)}
         except RpcError as exc:
@@ -57,6 +156,9 @@ def create_app(controller) -> FastAPI:
 
     @app.websocket("/api/live")
     async def live(ws: WebSocket):
+        if not angemeldet(ws) or not _gleicher_ursprung(ws.headers):
+            await ws.close(code=4401)
+            return
         await ws.accept()
         try:
             while True:
@@ -67,3 +169,11 @@ def create_app(controller) -> FastAPI:
             pass
 
     return app
+
+
+async def _json(request: Request) -> dict:
+    try:
+        body = await request.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}

@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ai-life-space – Anmeldung</title>
+<script>
+  (function () { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; })();
+</script>
+<style>
+  :root { --bg: #f6f7f9; --panel: #fff; --text: #1d232b; --muted: #667085; --line: #e3e6eb; --accent: #2f6fdb; --err: #c0392b; }
+  :root[data-theme="dark"] { --bg: #14171c; --panel: #1c2027; --text: #e6e9ee; --muted: #9aa3af; --line: #2c323b; --accent: #5b93f0; color-scheme: dark; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --bg: #14171c; --panel: #1c2027; --text: #e6e9ee; --muted: #9aa3af; --line: #2c323b; --accent: #5b93f0; color-scheme: dark; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--text);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  form { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 24px; width: min(360px, 92vw);
+         display: grid; gap: 10px; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p { margin: 0; color: var(--muted); font-size: 13px; }
+  label { font-size: 13px; color: var(--muted); }
+  input { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
+  button { font: inherit; padding: 8px 12px; border: 0; border-radius: 6px; background: var(--accent); color: #fff; cursor: pointer; margin-top: 6px; }
+  button:disabled { opacity: .6; cursor: default; }
+  code { font-size: 12px; }
+  #fehler { color: var(--err); font-size: 13px; min-height: 1.2em; }
+</style>
+</head>
+<body>
+<form id="f" autocomplete="on">
+  <h1>ai-life-space</h1>
+  <div id="felder"><p>Lade …</p></div>
+  <div id="fehler" role="alert"></div>
+  <button id="los" type="submit" hidden>Anmelden</button>
+</form>
+<script>
+const $ = s => document.querySelector(s);
+let einrichten = false;
+
+async function post(url, daten) {
+  const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(daten)});
+  let j = {};
+  try { j = await r.json(); } catch { /* leer */ }
+  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+}
+
+async function start() {
+  const s = await (await fetch("/api/anmeldung", {cache: "no-store"})).json();
+  if (s.angemeldet) { location.reload(); return; }
+  einrichten = !s.eingerichtet;
+  $("#felder").style.display = "grid"; $("#felder").style.gap = "10px";
+  $("#felder").innerHTML = einrichten ? `
+    <p>Noch kein Passwort festgelegt. Den Einrichtungscode findest du auf dem Rechner in
+       <code>data/web-einrichtungscode</code> bzw. im Log des Controllers (oder Passwort direkt mit <code>alsctl passwort</code> setzen).</p>
+    <label for="code">Einrichtungscode</label><input id="code" autocomplete="off" required>
+    <label for="pw">Neues Passwort (mind. 8 Zeichen)</label><input id="pw" type="password" autocomplete="new-password" minlength="8" required>
+    <label for="pw2">Wiederholen</label><input id="pw2" type="password" autocomplete="new-password" minlength="8" required>`
+    : `<label for="pw">Passwort</label><input id="pw" type="password" autocomplete="current-password" required autofocus>`;
+  $("#los").textContent = einrichten ? "Passwort festlegen" : "Anmelden";
+  $("#los").hidden = false;
+  (einrichten ? $("#code") : $("#pw")).focus();
+}
+
+$("#f").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  $("#fehler").textContent = "";
+  $("#los").disabled = true;
+  try {
+    if (einrichten) {
+      if ($("#pw").value !== $("#pw2").value) throw new Error("Die Passwörter stimmen nicht überein");
+      await post("/api/einrichten", {code: $("#code").value, passwort: $("#pw").value});
+    } else {
+      await post("/api/anmelden", {passwort: $("#pw").value});
+    }
+    location.reload();
+  } catch (e) {
+    $("#fehler").textContent = e.message;
+    $("#pw").select();
+  } finally {
+    $("#los").disabled = false;
+  }
+});
+
+start().catch(e => { $("#felder").innerHTML = ""; $("#fehler").textContent = "Controller nicht erreichbar: " + e.message; });
+</script>
+</body>
+</html>
