@@ -36,6 +36,12 @@ def shared_data_dir():
     shutil.rmtree(d, ignore_errors=True)
 
 
+@pytest.fixture(autouse=True)
+def toene_gelten_als_stimme(monkeypatch):
+    """Die Tests „sprechen“ mit Sinustönen – die echte Stimmprüfung (tests/test_stimme.py) ließe sie nicht durch."""
+    monkeypatch.setattr("controller.hardware.nur_stimme", lambda pcm: pcm)
+
+
 @pytest.fixture
 def make_config(shared_data_dir):
     made = []

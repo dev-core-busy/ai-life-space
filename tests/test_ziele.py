@@ -202,3 +202,12 @@ def test_abgeschalteter_dienst_zaehlt_nicht_gegen_eine_faehigkeit(monkeypatch):
         assert f.bilanz("wetter", {"ergebnis": {}}) is None
     an["internet"] = True
     assert [f.bilanz("wetter", {"fehler": "kaputt"}) for _ in range(f.FEHLER_MAX)][-1]
+
+
+def test_gespraech_unterbricht_ein_ziel_ohne_runde_zu_kosten(monkeypatch):
+    g, mem, k, st, prompts, _ = geist_vorbereiten(monkeypatch, [])
+    monkeypatch.setattr(g, "gespraech_wartet", lambda: True)
+    g.ziel_verfolgen(k, st)
+    z = mem.get("ziel:t1", geteilt=True)
+    assert z["status"] == "unterbrochen" and z["runden"] == 0 and not prompts
+    assert g.eingang.get_nowait()["data"]["key"] == "ziel:t1"     # geht nach dem Gespräch weiter

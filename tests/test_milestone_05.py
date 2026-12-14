@@ -111,6 +111,43 @@ def test_stt_ablehnung_wird_verstaendlich_gemeldet():
     assert "lehnt den Zugang ab" in run(go())
 
 
+def test_einzelner_aussetzer_ist_keine_stoerung(tmp_path, monkeypatch):
+    from controller.hardware import HardwareHub
+
+    async def go():
+        hub = HardwareHub(HardwareConfig(mikrofon=MikrofonConfig(aktiv=True, quelle="sim"),
+                                         stt=STTConfig(anbieter="lokal")), tmp_path)
+        folge = []
+
+        async def erkennen(pcm, sprache):
+            if (f := folge.pop(0)):
+                raise f
+            return "Hallo"
+        monkeypatch.setattr(hub.stt, "_lokal_erkennen", erkennen)
+
+        async def versuch(fehler=None):
+            folge.append(fehler)
+            try:
+                await hub.stt.transcribe(pcm_to_wav(tone(0.3)))
+            except HardwareError:
+                pass
+            return hub.status()["stt"]["gestoert"]
+        assert await versuch(asyncio.TimeoutError()) == ""                  # einmal zu spät: keine Meldung
+        assert hub.stt.status()["letzter_fehler"] == "Der Dienst hat nicht rechtzeitig geantwortet"
+        assert "nicht rechtzeitig" in await versuch(asyncio.TimeoutError())   # wiederholt: Störung
+        hub.cfg.mikrofon.quelle = "browser"                                 # Mikrofon aus (kein Browser verbunden)
+        assert hub.status()["stt"]["gestoert"] == ""
+        hub.cfg.mikrofon.quelle = "sim"
+        hub.stt._fehler_zeit -= hub.stt.STOERUNG_S                          # lange her
+        assert hub.status()["stt"]["gestoert"] == ""
+        assert "lehnt den Zugang ab" in await versuch(HardwareError(hub.stt._abgelehnt(403)))     # sofort und dauerhaft
+        hub.cfg.mikrofon.quelle = "browser"
+        assert "lehnt den Zugang ab" in hub.status()["stt"]["gestoert"]
+        hub.cfg.mikrofon.quelle = "sim"
+        assert await versuch() == "" and hub.stt.letzter_fehler == ""
+    run(go())
+
+
 @pytest.mark.parametrize("text, erwartet", [
     ("Hallo Kyma, wie geht es dir?", True), ("Kima, bist du da?", True), ("hey KÜMA!", True), ("Kimma hörst du", True),
     ("Chyma?", True), ("Das Klima ist warm.", False), ("Er kam nie an.", False), ("Komm mal her", False),

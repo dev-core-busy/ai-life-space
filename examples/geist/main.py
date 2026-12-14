@@ -14,6 +14,7 @@ import queue
 import re
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import lifespace
@@ -75,8 +76,11 @@ def kandidat(ev: dict) -> dict:
     inhalt = d.get("text") or d.get("beschreibung") or json.dumps(d, ensure_ascii=False)[:500]
     if ev["topic"] == "ziel.neu":
         inhalt = f"Neues Ziel: {d.get('text')}" if d.get("text") else ""   # nie eine nackte Ziel-ID verbreiten
+    # Was ein Mensch sagt oder schreibt, zählt ab diesem Moment – nicht erst, wenn der Geist dazu kommt
+    vom_menschen = d.get("kanal") == "sprache" or ev["topic"] == "dialog.eingabe"
+    eingang_ts = min(time.time(), zahl(ev.get("ts"), time.time())) if vom_menschen else time.time()
     return {"typ": typ, "quelle": ev["topic"], "inhalt": str(inhalt)[:1500], "basis": basis, "daten": d,
-            "topic": ev["topic"], "eingang": time.time()}
+            "topic": ev["topic"], "eingang": eingang_ts}
 
 
 def nimm(ev: dict) -> dict:
@@ -115,6 +119,49 @@ def gespraech_aktiv() -> bool:
         return True
     a = anwesenheit()
     return bool(a.get("anwesend")) and max(int(zahl(a.get("koerper"), 0)), len(a.get("personen") or [])) == 1
+
+
+SPRACHE_ZUSAMMEN_S = 90      # so weit vor der jüngsten Äußerung Gesagtes gehört noch zum selben Anliegen
+
+
+def gesprochen_an_mich(k: dict) -> bool:
+    return k["typ"] == "dialog" and k["daten"].get("kanal") == "sprache" and not k["daten"].get("freigabe_antwort")
+
+
+def sprache_buendeln(kandidaten: list[dict]) -> list[dict]:
+    """Was sich während des Denkens und Sprechens angesammelt hat, ist EIN Anliegen und bekommt EINE Antwort.
+    Einzeln beantwortet, liefe der Geist dem Gespräch minutenlang hinterher. Älteres wird nur erinnert."""
+    saetze = sorted((k for k in kandidaten if gesprochen_an_mich(k)), key=lambda k: k["eingang"])
+    if len(saetze) < 2:
+        return kandidaten
+    neu = saetze[-1]
+    texte: list[str] = []
+    for k in saetze:
+        text = k["inhalt"].strip()
+        if neu["eingang"] - k["eingang"] > SPRACHE_ZUSAMMEN_S:
+            kg.merke(f"Gehört, aber nicht mehr beantwortet: {text[:600]}", typ="wahrnehmung", quelle="mikrofon", wichtigkeit=3)
+        elif text and (not texte or texte[-1] != text):      # Weckwort und Transkript melden dasselbe
+            texte.append(text)
+    alles = " ".join(texte)[-1500:]
+    return ([k for k in kandidaten if not gesprochen_an_mich(k)]
+            + [{**neu, "inhalt": alles, "daten": {**neu["daten"], "text": alles}}])
+
+
+def gespraech_wartet() -> bool:
+    """Hat mich während einer langen Arbeit jemand angesprochen?"""
+    with eingang.mutex:
+        wartend = list(eingang.queue)
+    return any(ev["_k"]["typ"] == "dialog" if "_k" in ev else
+               ev.get("topic") in ("dialog.eingabe", "mikrofon.weckwort")
+               or (ev.get("topic") == "mikrofon.transkript" and gespraech_aktiv()) for ev in wartend)
+
+
+def denken_melden(text: str, person: str, gesprochen: bool):
+    """Anzeige in der Oberfläche: Ich habe dich gehört und denke nach."""
+    try:
+        lifespace.events.publish("dialog.denkt", {"text": text[:500], "an": person, **({"kanal": "sprache"} if gesprochen else {})})
+    except (lifespace.LifespaceError, OSError) as exc:
+        print(f"dialog.denkt: {exc}", flush=True)
 
 
 def wer_spricht() -> str:
@@ -229,6 +276,38 @@ def person_wahrgenommen(k: dict):
 
 
 # --------------------------------------------------------------------------- Dialog
+def handeln_sicher(text: str, person: str, verlauf: list, vor_kamera: str, schritte: int) -> list[str]:
+    try:
+        return handeln(text, person, verlauf, vor_kamera, schritte)
+    except lifespace.LifespaceError as exc:
+        return [f"Handlung fehlgeschlagen: {exc.message}"]
+
+
+def formulieren(text: str, person: str, getan: list[str], kontext: str, st: dict, bild: dict, verlauf: list,
+                gesprochen: bool) -> tuple[str, list, str]:
+    """Antwort formulieren; liefert Antwort, Nachrichten und den vollständigen Kontext."""
+    if getan:
+        kontext += ("\n\nIN DIESEM ZUG WIRKLICH AUSGEFÜHRT (nur darauf stützen):\n" + "\n".join(getan))
+    kontext += ("\n\nWICHTIG: Behaupte keine Handlung, die oben nicht steht, und beschreibe kein Bild, das du "
+                "nicht wirklich angesehen hast. "
+                + ("Die geladenen Bilder erscheinen im Chat automatisch unter deiner Antwort – du zeigst sie also."
+                   if gesehen else "In diesem Zug hast du kein Bild geladen.")
+                + ("" if gesprochen or stimme.get("in_zug") else " Deine Antwort erscheint nur als Text im Chat – über "
+                   "den Lautsprecher klingt nur, was du mit dem Werkzeug „sprechen“ wirklich gesagt hast."))
+    system = systemprompt(st) + "\n\n" + kontext
+    if gesprochen:
+        system += ("\n\nDas Gespräch läuft gesprochen (Mikrofon und Lautsprecher): antworte kurz, natürlich und "
+                   "gut vorlesbar – höchstens drei kurze Sätze, außer es wird ausdrücklich mehr verlangt. Keine Listen, "
+                   "kein Markdown, keine Links, keine Emojis.")
+    if bild.get("notizen"):
+        system += f"\n\nWas du über {person} weißt: " + "; ".join(bild["notizen"][-8:])
+    msgs = [{"role": "system", "content": system}] + verlauf + [{"role": "user", "content": text}]
+    try:
+        return kg.antwort(msgs), msgs, kontext
+    except lifespace.LifespaceError as exc:
+        return f"(Ich kann gerade nicht denken: {exc.message})", msgs, kontext
+
+
 def dialog(k: dict, st: dict):
     text = k["inhalt"].strip()
     if not text or k["daten"].get("freigabe_antwort"):    # „ja“/„nein“ auf eine Freigabe erledigt der Controller
@@ -236,13 +315,15 @@ def dialog(k: dict, st: dict):
     gesprochen = k["daten"].get("kanal") == "sprache"
     if gesprochen:
         # Weckwort und Transkript melden dieselbe Äußerung – nur einmal antworten
-        schon = stimme["beantwortet"]
-        if time.time() - zahl(schon.get(text), 0) < 30:
+        # (gleicher Text zur gleichen Zeit; wer „Hallo?“ später wiederholt, bekommt wieder eine Antwort)
+        schon, gesagt_ts = stimme["beantwortet"], zahl(k.get("eingang"), time.time())
+        if abs(gesagt_ts - schon.get(text, 0)) < 2:
             return
-        schon[text] = time.time()
-        for alt in [t for t, z in schon.items() if time.time() - z > 60]:
+        schon[text] = gesagt_ts
+        for alt in list(schon)[:-20]:
             del schon[alt]
     person = str(k["daten"].get("von") or (wer_spricht() if gesprochen else "mensch"))
+    denken_melden(text, person, gesprochen)
     pkey = f"person:{person}"
     bild = lifespace.memory.get(pkey, {}, geteilt=True) or {}
     # Frühere Antworten mit (falschen) Selbstbeschränkungen nicht weiter als Vorbild mitgeben
@@ -255,32 +336,21 @@ def dialog(k: dict, st: dict):
         kontext += "\n\nVon dir gerade angesehen (du hast das Bild wirklich geladen und gesehen):\n" + bilder
     if (vor_kamera := kamera_kontext()):
         kontext += "\n\n" + vor_kamera
-    try:
-        getan = handeln(text, person, verlauf, vor_kamera, 2 if gesprochen else 3)
-    except lifespace.LifespaceError as exc:
-        getan = [f"Handlung fehlgeschlagen: {exc.message}"]
-    if getan:
-        kontext += ("\n\nIN DIESEM ZUG WIRKLICH AUSGEFÜHRT (nur darauf stützen):\n" + "\n".join(getan))
-    kontext += ("\n\nWICHTIG: Behaupte keine Handlung, die oben nicht steht, und beschreibe kein Bild, das du "
-                "nicht wirklich angesehen hast. "
-                + ("Die geladenen Bilder erscheinen im Chat automatisch unter deiner Antwort – du zeigst sie also."
-                   if gesehen else "In diesem Zug hast du kein Bild geladen.")
-                + ("" if gesprochen or stimme.get("in_zug") else " Deine Antwort erscheint nur als Text im Chat – über "
-                   "den Lautsprecher klingt nur, was du mit dem Werkzeug „sprechen“ wirklich gesagt hast."))
-    system = systemprompt(st) + "\n\n" + kontext
     if gesprochen:
-        system += ("\n\nDas Gespräch läuft gesprochen (Mikrofon und Lautsprecher): antworte kurz, natürlich und "
-                   "gut vorlesbar – keine Listen, kein Markdown, keine Links, keine Emojis.")
-    if bild.get("notizen"):
-        system += f"\n\nWas du über {person} weißt: " + "; ".join(bild["notizen"][-8:])
+        # Im Gespräch zählt jede Sekunde: Antwort schon formulieren, während geprüft wird, ob vorher etwas zu tun
+        # ist. Meist ist nichts zu tun – dann steht sie sofort; sonst wird sie verworfen und neu geschrieben.
+        with ThreadPoolExecutor(1) as nebenher:
+            entwurf = nebenher.submit(formulieren, text, person, [], kontext, st, bild, verlauf, True)
+            getan = handeln_sicher(text, person, verlauf, vor_kamera, 2)
+            antwort, msgs, kontext_fertig = entwurf.result()
+        if getan:
+            antwort, msgs, kontext_fertig = formulieren(text, person, getan, kontext, st, bild, verlauf, True)
+    else:
+        getan = handeln_sicher(text, person, verlauf, vor_kamera, 3)
+        antwort, msgs, kontext_fertig = formulieren(text, person, getan, kontext, st, bild, verlauf, False)
     # Das Eigene des Geistes (ohne die festen Werte): Grundlage der Anteilsschätzung
-    eigenes = "\n".join([kontext.replace(kg.KERN, ""), "; ".join(bild.get("notizen") or [])]
+    eigenes = "\n".join([kontext_fertig.replace(kg.KERN, ""), "; ".join(bild.get("notizen") or [])]
                          + [str(m.get("content") or "") for m in verlauf if isinstance(m, dict)])
-    msgs = [{"role": "system", "content": system}] + verlauf + [{"role": "user", "content": text}]
-    try:
-        antwort = kg.antwort(msgs)
-    except lifespace.LifespaceError as exc:
-        antwort = f"(Ich kann gerade nicht denken: {exc.message})"
     if not gesehen and VERSPRECHEN.search(antwort):
         antwort = ehrlich_neu(msgs, antwort, getan)
     if not gesprochen and not stimme.get("in_zug") and TON_BEHAUPTUNG.search(antwort):
@@ -299,7 +369,7 @@ def dialog(k: dict, st: dict):
                        "allein nicht weiter, bitte ich dich um Hilfe.")
             kg.zaehle("dialog", "grenze_umgewandelt")
     anteil = kg.anteil_geist(antwort, eigenes, text)
-    antwort_senden({"text": antwort, "an": person, "auf": text, "anteil_geist": anteil,
+    antwort_senden({"text": antwort, "an": person, "auf": text, "anteil_geist": anteil, "auf_ts": k.get("eingang"),
                     **({"kanal": "sprache"} if gesprochen else {})})
     if gesprochen:
         sprechen(antwort)
@@ -732,6 +802,12 @@ def ziel_verfolgen(k: dict, st: dict):
     for _ in range(max_schritte + 2 * MERKEN_FREI + 2):       # harte Grenze auch für freie Durchläufe
         if schritte >= max_schritte:
             break
+        if gespraech_wartet():                   # ein Mensch spricht mich an: das geht vor – Ziel später fortsetzen
+            z.update({"status": "unterbrochen", "protokoll": (frueher + protokoll)[-12:], "runden": z["runden"] - 1,
+                      "ergebnis": "für ein Gespräch zurückgestellt – wird fortgesetzt"})
+            lifespace.memory.set(key, z, geteilt=True)
+            eingang.put({"topic": "ziel.neu", "data": {"key": key, "text": z.get("text", "")}})
+            return
         prompt = (f"{kg.kontextblock(z['text'], 3)}\n\nZIEL: {z['text']}\n"
                   + (f"Erfolgskriterium: {str(z['erfolgskriterium'])[:300]}\n" if z.get("erfolgskriterium") else "")
                   + f"\n{WERKZEUGE}\n"
@@ -818,6 +894,7 @@ def zyklus():
             kandidaten.append(nimm(eingang.get(timeout=max(0.05, ende - time.time()))))
         except queue.Empty:
             break
+    kandidaten = sprache_buendeln(kandidaten)
     eindeutig, ziele_gesehen = [], set()
     for k in kandidaten:                     # nichts Inhaltsleeres, nichts Verfallenes, jedes Ziel nur einmal
         zkey = k["daten"].get("key") if k["topic"] == "ziel.neu" else None
@@ -830,6 +907,9 @@ def zyklus():
         return
     bedarfe = ((kg.selbst("antrieb", {}) or {}).get("bedarf") or {})
     bewertet = sorted(((salienz(k, bedarfe), k) for k in eindeutig), key=lambda x: -x[0])
+    if bewertet[0][1]["typ"] == "dialog":    # Gespräch der Reihe nach: das zuerst Gesagte oder Geschriebene zuerst
+        erstes = min((b for b in bewertet if b[1]["typ"] == "dialog"), key=lambda b: b[1].get("eingang", 0))
+        bewertet = [erstes] + [b for b in bewertet if b is not erstes]
     sal, sieger = bewertet[0]
     for _, r in bewertet[1:]:                # Verlierer bleiben im Wettbewerb, bis sie verfallen
         eingang.put({"_k": r})

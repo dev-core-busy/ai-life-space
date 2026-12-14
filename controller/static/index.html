@@ -283,7 +283,8 @@
     <div class="panel" id="p-dialog">
       <h2>Dialog</h2>
       <div id="chat" style="height:60vh;min-height:260px;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:4px"></div>
-      <div class="row" style="margin-top:10px"><input id="chat-in" placeholder="Nachricht an den Geist …" style="flex:1">
+      <div id="chat-stand" class="muted" aria-live="polite" style="min-height:20px;margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></div>
+      <div class="row" style="margin-top:4px"><input id="chat-in" placeholder="Nachricht an den Geist …" style="flex:1">
         <button class="btn" id="chat-mik"></button>
         <button class="btn primary" id="chat-send">Senden</button></div>
       <div class="alert" id="chat-stt" style="margin-top:8px" hidden></div>
@@ -734,7 +735,7 @@ $("#fold-all").onclick = () => {
 
 // Live-Status: Ampel rot (keine Verbindung) / gelb (verbunden, aber eingeschränkt) / grün
 let verbunden = false;
-function sttFehler() { return state?.hardware?.stt?.letzter_fehler || ""; }
+function sttFehler() { return state?.hardware?.stt?.gestoert || ""; }   // nur Anhaltendes, keine einzelnen Aussetzer
 function ampel() {
   const el = $("#live");
   if (!verbunden) {
@@ -809,7 +810,7 @@ function renderStatus() {
   pb.textContent = s.pause ? "▶" : "⏸";
   pb.title = s.pause ? "Fortsetzen: Skripte laufen weiter, Zeitpläne und Auslöser wieder aktiv"
                      : "Pause: hält alle Skripte, Zeitpläne, Auslöser, Hardware und Aktualisierungen an";
-  ampel(); diensteKopf(); diktatZeigen();
+  ampel(); diensteKopf(); diktatZeigen(); gespraechZeigen();
   if (sttFehler() !== GER.stt) { GER.stt = sttFehler(); gerKopf(); }
   banner.hidden = !s.pause;
   if (s.pause) banner.textContent = `⏸ Das System ist pausiert seit ${fmtTime(s.pause.seit)} – `
@@ -1570,11 +1571,20 @@ function md(text) {
   };
   return zurueck(zurueck(bloecke(s.split("\n"))));
 }
+// Unter dem Verlauf: Was passiert gerade mit dem, was ich gesagt habe?
+function gespraechZeigen() {
+  const g = state?.gespraech, kurz = t => t.length > 80 ? t.slice(0, 80) + "…" : t;
+  const spricht = document.body.classList.contains("spricht") && GESICHT.bis === Infinity;
+  const ww = (state?.hardware?.mikrofon?.weckwort || "").split(",")[0].trim();
+  const ohneAnrede = g && g.stand === "gehoert" && Date.now() / 1000 - g.seit > 5;     // sonst dächte der Geist längst nach
+  $("#chat-stand").textContent = spricht ? "Der Geist spricht – antworte, sobald er fertig ist."
+    : !g ? "" : g.stand === "denkt" ? `Der Geist denkt nach über: „${kurz(g.text)}“` : `Gehört: „${kurz(g.text)}“` + (ohneAnrede ? ` – nicht auf mich bezogen${ww ? `. Sprich mich mit „${ww}“ an.` : "."}` : "");
+}
 async function loadChat() {
   const evs = await rpc("dialog.verlauf", {limit: 1000}).catch(() => null);   // 1000 Nachrichten = 500 Wechsel
   if (!evs) return;
   const msgs = evs.filter(e => (e.data || {}).von !== "pruefstand" && (e.data || {}).an !== "pruefstand");   // Prüfstand ausblenden
-  const stand = msgs.length + ":" + (msgs.length ? msgs[msgs.length - 1].ts : 0);
+  const stand = msgs.length + ":" + msgs.reduce((m, e) => Math.max(m, e.ts), 0);
   if (stand === chatStand) return;                  // nichts Neues: Scrollposition und Auswahl bleiben
   chatStand = stand;
   const box = $("#chat"), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 10;
@@ -1582,7 +1592,7 @@ async function loadChat() {
     const mine = e.topic === "dialog.eingabe", d = e.data || {}, a = d.anteil_geist;
     const gesprochen = !mine && d.kanal === "sprache" && d.auf
       ? `<div style="align-self:flex-end;max-width:75%;padding:8px 12px;border-radius:10px;background:var(--accent);color:#fff;border:1px solid var(--line);white-space:pre-wrap;opacity:.85" title="gesprochen (Mikrofon)">${IKON_MIKROFON} ${esc(d.auf)}
-      <div style="font-size:11px;opacity:.7;margin-top:2px">${fmtTime(e.ts)} · gesprochen</div></div>` : "";
+      <div style="font-size:11px;opacity:.7;margin-top:2px">${fmtTime(e.frage_ts || e.ts)} · gesprochen</div></div>` : "";
     const balken = !mine && typeof a === "number"
       ? `<span class="anteil" title="Geschätzt: ${Math.round(a * 100)} % des Inhalts stützen sich auf das Eigene des Geistes (Erinnerungen, Einsichten, Selbstbild, innerer Zustand, bisheriges Gespräch), ${100 - Math.round(a * 100)} % stammen aus dem Allgemeinwissen des LLM."><span style="width:${Math.round(a * 100)}%"></span></span>
          <span style="margin-left:4px">Geist ${Math.round(a * 100)} %</span>` : "";
@@ -2072,10 +2082,13 @@ function gesichtSchritt(jetzt) {
 function gesichtAn(lautstaerke) {
   GESICHT.laut = lautstaerke; GESICHT.bis = Infinity;
   if (GESICHT.lauf) return;                 // nächster Satz: einfach weiterzeichnen
-  GESICHT.start = performance.now(); document.body.classList.add("spricht");
+  GESICHT.start = performance.now(); document.body.classList.add("spricht"); gespraechZeigen();
   GESICHT.lauf = requestAnimationFrame(gesichtSchritt);
 }
-function gesichtAus(sofort = false) { if (GESICHT.lauf) GESICHT.bis = Math.min(GESICHT.bis, performance.now() + (sofort ? 0 : GESICHT_NACHLAUF_MS)); }
+function gesichtAus(sofort = false) {
+  if (GESICHT.lauf) GESICHT.bis = Math.min(GESICHT.bis, performance.now() + (sofort ? 0 : GESICHT_NACHLAUF_MS));
+  gespraechZeigen();
+}
 function gerAufraeumen() {
   gesichtAus(true);
   clearInterval(GER.timer); GER.timer = null;

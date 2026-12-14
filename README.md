@@ -109,6 +109,10 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   der erkannte Text erscheint im Eingabefeld. Das Weckwort zählt auch in gleich klingender Schreibweise (Kyma = Kima),
   mehrere Weckwörter mit Komma trennen. Eine gestörte Spracherkennung wird in Kopfzeile und Dialog angezeigt.
   Spricht der Geist über diesen Browser, erscheint unter den Pegeln ein Gesicht aus Lichtlinien, das sich mit der Stimme bewegt.
+- **Gespräch im Takt (0.11.7):** An die Spracherkennung geht nur, was eine Stimme enthält (Silero, lokal) – aus Geräuschen
+  erfindet Whisper sonst Texte wie „Untertitelung des ZDF“. Mehrere Sätze ergeben eine Antwort, die Sprachausgabe fällt
+  nicht ins Wort, und wer direkt danach antwortet, wird verstanden. Im Dialog steht jede Antwort unter ihrer Frage;
+  darunter ist zu sehen, was gehört wurde und ob der Geist nachdenkt.
 - **Sinne ohne LLM und Gespräch über Stimme (0.11):** lokal im Container, ohne Netz, jeweils als eigener
   Hilfsprozess des Controllers (ein Absturz trifft nie den Controller, ohne Nutzung wird der Speicher frei).
   Sprachausgabe mit Piper (`lifespace.lautsprecher.sagen(text)`, deutsche Stimmen „thorsten“ und „kerstin“)

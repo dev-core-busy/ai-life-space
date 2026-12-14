@@ -50,6 +50,7 @@ class Controller:
         self.cfg = cfg
         self._stopping = False
         self._ereignisstarts: dict[str, deque] = {}
+        self._gespraech: dict | None = None      # Anzeige: gehört bzw. der Geist denkt gerade darüber nach
         self.audit = Audit(cfg.db_path)
         self.llm = LLMService(cfg.llm, cfg.llm_fallback)
         self.packages = Packages(cfg.venv_dir)
@@ -197,8 +198,25 @@ class Controller:
     EREIGNISSTARTS_MAX = 20            # je Skript in EREIGNISSTARTS_FENSTER_S – Schutz vor Ereignisketten
     EREIGNISSTARTS_FENSTER_S = 600
 
+    GESPRAECH_ANZEIGE_S = {"gehoert": 15, "denkt": 180}
+
+    def _gespraech_merken(self, event: dict):
+        d = event.get("data") if isinstance(event.get("data"), dict) else {}
+        text, von = str(d.get("text") or "")[:300], (event.get("von") or "").split("@")[0]
+        if event["topic"] == "mikrofon.transkript" and von == "controller" and (self._gespraechsstand() or {}).get("stand") != "denkt":
+            self._gespraech = {"stand": "gehoert", "text": text, "seit": event["ts"]}
+        elif event["topic"] == "dialog.denkt" and von == "geist" and d.get("an") != "pruefstand":
+            self._gespraech = {"stand": "denkt", "text": text, "seit": event["ts"]}
+        elif event["topic"] == "dialog.antwort" and d.get("an") != "pruefstand":
+            self._gespraech = None
+
+    def _gespraechsstand(self) -> dict | None:
+        g = self._gespraech
+        return g if g and time.time() - g["seit"] < self.GESPRAECH_ANZEIGE_S[g["stand"]] else None
+
     async def _on_event(self, event: dict):
         """Startet Skripte, deren Manifest-``ausloeser`` auf das Ereignis passt."""
+        self._gespraech_merken(event)
         if event["topic"] in ("dialog.eingabe", "dialog.antwort"):
             try:
                 self.store.dialog_add(event, self.cfg.data_dir / "dialog-bilder")
@@ -996,6 +1014,7 @@ class Controller:
             "netzlaufwerk": self.mount.status(),
             "skripte_gesperrt": self._start_block(),
             "hardware": self.hardware.status(),
+            "gespraech": self._gespraechsstand(),
             "freigaben": self.approvals.pending(),
             "freigabe_aktiv": self.cfg.freigabe.aktiv,
             "scripts": self._scripts_view(),
@@ -1317,7 +1336,7 @@ class Controller:
             raise _err(exc) from exc
 
     async def _a_dialog_verlauf(self, ctx, params):
-        return self.store.dialog(int(params.get("limit", self.store.DIALOG_MAX)))
+        return self.store.dialog_ordnen(self.store.dialog(int(params.get("limit", self.store.DIALOG_MAX))))
 
     async def _a_events_recent(self, ctx, params):
         return list(self.events.recent)[-int(params.get("limit", 100)):][::-1]

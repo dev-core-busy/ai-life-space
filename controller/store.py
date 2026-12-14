@@ -233,6 +233,28 @@ class Store:
                        (max(1, min(int(limit), self.DIALOG_MAX)),))
         return [{"ts": ts, "topic": t, "von": v, "data": json.loads(d)} for ts, t, v, d in reversed(rows)]
 
+    @staticmethod
+    def dialog_ordnen(eintraege: list[dict]) -> list[dict]:
+        """Für die Anzeige: Jede Antwort steht direkt unter ihrer Frage, die Paare nach dem Zeitpunkt der Frage –
+        auch wenn die Antwort erst nach der nächsten Frage kam. ``frage_ts`` = wann Gesprochenes gesagt wurde."""
+        offen: dict[str, list[float]] = {}       # getippte, noch unbeantwortete Fragen: Text → Zeitpunkte
+        out = []
+        for nr, e in enumerate(eintraege):
+            d = e["data"] if isinstance(e.get("data"), dict) else {}
+            text = str(d.get("auf") or "").strip()
+            if e["topic"] == "dialog.eingabe":
+                offen.setdefault(str(d.get("text") or "").strip(), []).append(e["ts"])
+                out.append(((e["ts"], 0, nr), e))
+                continue
+            if d.get("kanal") == "sprache" and text:
+                ts = d.get("auf_ts")
+                frage = min(float(ts), e["ts"]) if isinstance(ts, (int, float)) and not isinstance(ts, bool) else e["ts"]
+                out.append(((frage, 1, nr), {**e, "frage_ts": frage}))
+            else:
+                wartend = offen.get(text) if text else None
+                out.append(((wartend.pop(0) if wartend else e["ts"], 1, nr), e))
+        return [e for _, e in sorted(out, key=lambda x: x[0])]
+
     def reihen(self, seit: float) -> dict[str, list]:
         out: dict[str, list] = {}
         for ts, name, wert in self._q("SELECT ts, name, wert FROM zeitreihe WHERE ts >= ? ORDER BY ts", (seit,)):

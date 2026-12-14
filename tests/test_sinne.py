@@ -119,6 +119,45 @@ def test_echo_sperre_waehrend_wiedergabe(tmp_path):
     run(go())
 
 
+@pytest.mark.parametrize("quelle, laut, erwartet", [
+    ("alsa", "LLL.....", 0), ("alsa", "LL...LLL", 3), ("alsa", "LL..LL.L", 8), ("alsa", "....LL..", 4), ("alsa", "LL.LL...", 0),
+    ("browser", "LLL.....", 0), ("browser", "LL..LL..", 4), ("browser", "L...L...", 4), ("browser", "LL...LLL", 3)])
+def test_anfang_einer_sofortigen_antwort_geht_nicht_verloren(quelle, laut, erwartet):
+    """Nachlauf nach der Sprachausgabe in 100-ms-Stücken (L = laut): wie viele werden nachgereicht?"""
+    from controller.hardware import CHUNK_BYTES, Mikrofon, MikrofonConfig
+    mic = Mikrofon(MikrofonConfig(aktiv=True, quelle="sim"))
+    mic.quelle_laufend = quelle
+    an, aus = b"\x00\x20" * (CHUNK_BYTES // 2), bytes(CHUNK_BYTES)
+    speech, stille_ms, sprache_ms = mic._aus_nachlauf([an if c == "L" else aus for c in laut])
+    assert len(speech) == erwartet * CHUNK_BYTES
+    assert sprache_ms == (laut[len(laut) - erwartet:].count("L") * 100 if erwartet else 0)
+    assert stille_ms == ((len(laut) - len(laut.rstrip("."))) * 100 if erwartet else 0)
+
+
+def test_antwort_wartet_bis_der_satz_zu_ende_ist(tmp_path, monkeypatch):
+    async def erzeugen(text):
+        yield b"wav"
+
+    async def go():
+        hub = HardwareHub(HardwareConfig(lautsprecher=LautsprecherConfig(aktiv=True, quelle="sim")), tmp_path)
+        monkeypatch.setattr(hub.tts, "saetze_erzeugen", erzeugen)
+        beginn = []
+
+        async def play(*a, **k):
+            beginn.append(time.monotonic())
+            return {"dauer_s": 0.1}
+        monkeypatch.setattr(hub.lautsprecher, "play", play)
+        hub.mikrofon.im_satz = True
+        start = time.monotonic()
+        asyncio.get_running_loop().call_later(0.3, lambda: setattr(hub.mikrofon, "im_satz", False))
+        await hub.sagen("Hallo", "x")
+        assert 0.25 < beginn[0] - start < 2
+        hub.mikrofon.im_satz, hub.AUSREDEN_S, start = True, 0.2, time.monotonic()      # Dauergeräusch
+        await hub.sagen("Hallo", "x")
+        assert 0.15 < beginn[1] - start < 2
+    asyncio.run(go())
+
+
 def test_mikrofon_hoert_nicht_hin_waehrend_lautsprecher_spricht(tmp_path):
     from controller.hardware import Mikrofon, MikrofonConfig
 
@@ -579,6 +618,51 @@ def test_transkript_wird_im_gespraech_zum_dialog(geist):
     assert k["typ"] == "dialog" and k["basis"] == 1.0
 
 
+def gesagt_ev(text, vor_s, topic="mikrofon.transkript"):
+    return {"topic": topic, "ts": time.time() - vor_s, "data": {"text": text}}
+
+
+def test_angestautes_gespraech_bekommt_eine_antwort(geist, monkeypatch):
+    g = geist
+    gemerkt = []
+    monkeypatch.setattr(g.kg, "merke", lambda text, **k: gemerkt.append(text))
+    g.stimme["zuletzt"] = time.time()
+    ks = [g.kandidat(e) for e in (
+        gesagt_ev("Und morgen?", 2), gesagt_ev("Uralt.", 200), gesagt_ev("Kyma, wie wird das Wetter?", 20),
+        gesagt_ev("Kyma, wie wird das Wetter?", 20, "mikrofon.weckwort"),
+        {"topic": "dialog.eingabe", "ts": time.time() - 5, "data": {"text": "getippt", "von": "mensch"}})]
+    neu = g.sprache_buendeln(ks)
+    assert [k["inhalt"] for k in neu] == ["getippt", "Kyma, wie wird das Wetter? Und morgen?"]
+    assert neu[1]["daten"]["text"] == neu[1]["inhalt"] and neu[1]["daten"]["kanal"] == "sprache"
+    assert gemerkt == ["Gehört, aber nicht mehr beantwortet: Uralt."]
+    assert g.sprache_buendeln(ks[:1]) == ks[:1]
+
+
+def test_gespraech_laeuft_der_reihe_nach(geist, monkeypatch):
+    g = geist
+    beantwortet = []
+    monkeypatch.setattr(g, "FENSTER_S", 0.05)
+    monkeypatch.setattr(g, "dialog", lambda k, st: beantwortet.append(k["inhalt"]))
+    monkeypatch.setattr(g.kg, "selbst", lambda f, d=None: d)
+    monkeypatch.setattr(g.kg, "setze_selbst", lambda *a: None)
+    monkeypatch.setattr(g.kg, "zaehle", lambda *a, **k: None)
+    monkeypatch.setattr(g.lifespace.events, "publish", lambda *a: None)
+    for text, vor_s in (("dritte", 1), ("erste", 300), ("zweite", 200)):       # beide über 120 s: gleiche Salienz
+        g.eingang.put({"topic": "dialog.eingabe", "ts": time.time() - vor_s, "data": {"text": text, "von": "mensch"}})
+    for _ in range(3):
+        g.zyklus()
+    assert beantwortet == ["erste", "zweite", "dritte"]
+
+
+def test_angesprochen_waehrend_einer_arbeit(geist):
+    g = geist
+    assert not g.gespraech_wartet()
+    g.eingang.put(gesagt_ev("irgendwer redet", 0))
+    assert not g.gespraech_wartet()                              # nicht an mich gerichtet
+    g.eingang.put(gesagt_ev("Kyma?", 0, "mikrofon.weckwort"))
+    assert g.gespraech_wartet() and g.eingang.qsize() == 2       # nur nachgesehen, nichts entnommen
+
+
 def test_person_benennen_eindeutig_oder_mit_kennung(geist):
     g = geist
     g._speicher["gesicht:p1"] = {"name": "", "merkmale": []}
@@ -614,6 +698,16 @@ def test_gesprochene_frage_wird_beantwortet_und_gesprochen_nur_einmal(geist, mon
     assert gesagt == ["Es ist zehn Uhr."] and len(gesendet) == 1
     assert gesendet[0]["kanal"] == "sprache" and gesendet[0]["auf"] == "Wie spät ist es?"
     assert time.time() - g.stimme["zuletzt"] < 5
+    # Wird vor der Antwort gehandelt, zählt nur die danach formulierte – der Entwurf ohne Ergebnis entfällt
+    monkeypatch.setattr(g, "handeln", lambda *a, **k: ["suchen(Wetter) → 20 Grad"])
+    monkeypatch.setattr(g.kg, "antwort", lambda msgs: "Es sind 20 Grad." if "20 Grad" in msgs[0]["content"] else "Keine Ahnung.")
+    g.dialog({"typ": "dialog", "inhalt": "Wie warm ist es?", "daten": {"kanal": "sprache"}, "topic": "mikrofon.transkript",
+              "eingang": 123.0}, {})
+    assert gesagt[1:] == ["Es sind 20 Grad."] and gesendet[1]["auf_ts"] == 123.0
+    # Dieselbe Frage später noch einmal gestellt: wieder eine Antwort
+    g.dialog({"typ": "dialog", "inhalt": "Wie warm ist es?", "daten": {"kanal": "sprache"}, "topic": "mikrofon.transkript",
+              "eingang": 130.0}, {})
+    assert len(gesagt) == 3
 
 
 def test_werkzeug_sprechen_spricht_wirklich_oder_nennt_grund(geist, monkeypatch):

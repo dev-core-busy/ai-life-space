@@ -38,6 +38,7 @@ from pathlib import Path
 import httpx
 
 from .modelle import WHISPER, Modelle
+from .stimme import nur_stimme
 from .tts import TTS, TTSConfig, TTSFehler
 from .vision import Vision, VisionConfig
 from .worker import Worker, WorkerFehler
@@ -55,6 +56,7 @@ BROWSER_TIMEOUT_S = 5.0            # so lange ohne Daten vom Browser → Gerät 
 B_TON, B_JPEG, B_GRAU = 1, 2, 3    # Binärrahmen vom Browser: 1 Byte Art + Nutzdaten
 STT_PROVIDERS = ("", "fern", "openai", "lokal", "fake")
 NACHLAUF_S = 0.8                   # so lange nach einer Wiedergabe hört das Mikrofon nicht hin (Echo)
+ECHO_BROWSER_S = 0.3               # Browser unterdrücken ihr Echo selbst: nur diesen Teil des Nachlaufs verwerfen
 
 
 class HardwareError(Exception):
@@ -418,7 +420,9 @@ class Mikrofon:
         self.cfg = cfg
         self.fan = _Fanout(200)
         self.on_utterance = on_utterance       # async (pcm) – vom Hub (VAD → STT → Ereignisse)
+        self.im_satz = False                   # gerade wird gesprochen, die Äußerung ist noch nicht zu Ende
         self.stumm = lambda: False             # Lautsprecher spricht gerade → nicht hinhören (Echo)
+        self.nachhall = lambda: False          # … davon nur der Nachlauf nach dem letzten Ton
         self.browser: BrowserGeraete | None = None
         self.quelle_laufend: str | None = None
         self._wechsel = False
@@ -436,7 +440,7 @@ class Mikrofon:
     def status(self) -> dict:
         return {"aktiv": self.cfg.aktiv, "quelle": self.cfg.quelle, "offen": self.running,
                 "quelle_aktiv": self.quelle_laufend if self.running else _aktive_quelle(self.cfg, "mikrofon", self.browser),
-                "browser_vorrang": self.cfg.browser_vorrang, "zuhoeren": self.cfg.zuhoeren, "pegel": round(self.pegel), "fehler": self.fehler}
+                "browser_vorrang": self.cfg.browser_vorrang, "zuhoeren": self.cfg.zuhoeren, "weckwort": self.cfg.weckwort, "pegel": round(self.pegel), "fehler": self.fehler}
 
     def ensure(self):
         if not self.cfg.aktiv:
@@ -486,9 +490,31 @@ class Mikrofon:
                     raise HardwareError(f"Mikrofon beendet: {err.strip()[:200]}")
                 yield chunk
 
+    def _aus_nachlauf(self, stuecke: list[bytes]) -> tuple[bytearray, int, int]:
+        """Wer sofort antwortet, spricht in den Nachlauf hinein. Diesen Anfang nachreichen statt verwerfen:
+        zurück vom Ende, solange gesprochen wird (Pausen bis 200 ms). Beim Browser (eigene Echo-Unterdrückung)
+        das erste Gesprochene ab ``ECHO_BROWSER_S`` – so geht auch ein kurzes „Ja“ nicht verloren."""
+        laut = [rms(s) >= self.cfg.sprach_schwelle for s in stuecke]
+        start = len(stuecke)
+        if self.quelle_laufend == "browser":
+            start = next((i for i in range(int(ECHO_BROWSER_S * 1000) // CHUNK_MS, start) if laut[i]), start)
+            while 0 < start < len(stuecke) and laut[start - 1]:
+                start -= 1
+        else:
+            for i in range(len(stuecke) - 1, -1, -1):
+                if laut[i]:
+                    start = i
+                elif start - i > 200 // CHUNK_MS:
+                    break
+        if start == len(stuecke):
+            return bytearray(), 0, 0
+        stille = next((n for n, an in enumerate(reversed(laut)) if an), 0)
+        return bytearray(b"".join(stuecke[start:])), stille * CHUNK_MS, sum(laut[start:]) * CHUNK_MS
+
     async def _run(self):
         self.fehler = ""
         speech, silence_ms, speech_ms = bytearray(), 0, 0
+        nachlauf: list[bytes] = []
         self.quelle_laufend = None
         try:
             self.quelle_laufend = effektive_quelle(self.cfg, "mikrofon", self.browser)
@@ -499,7 +525,14 @@ class Mikrofon:
                 self.fan.push(chunk)
                 if self.cfg.zuhoeren and self.on_utterance and self.stumm():
                     speech, silence_ms, speech_ms = bytearray(), 0, 0
+                    if self.nachhall():
+                        nachlauf.append(chunk)
+                    else:
+                        nachlauf.clear()
                 elif self.cfg.zuhoeren and self.on_utterance:
+                    if nachlauf:
+                        speech, silence_ms, speech_ms = self._aus_nachlauf(nachlauf)
+                        nachlauf.clear()
                     loud = self.pegel >= self.cfg.sprach_schwelle
                     if loud or speech:
                         speech += chunk
@@ -510,6 +543,7 @@ class Mikrofon:
                             if speech_ms >= self.cfg.min_sprache_ms:
                                 _im_hintergrund(self.on_utterance(bytes(speech)))
                             speech, silence_ms, speech_ms = bytearray(), 0, 0
+                self.im_satz = bool(speech) and speech_ms >= self.cfg.min_sprache_ms
                 idle = time.monotonic() - self._last_use > IDLE_STOP_S
                 if not self.fan.subs and not self.cfg.zuhoeren and idle:
                     break
@@ -517,6 +551,7 @@ class Mikrofon:
             self.fehler = str(exc)
             log.error("Mikrofon: %s", exc)
         finally:
+            self.im_satz = False
             if self.quelle_laufend == "browser":
                 await self.browser.setze_bedarf("mikrofon", False)
             await self._kill()
@@ -788,7 +823,14 @@ class Lautsprecher:
 
     def spricht(self) -> bool:
         """Wiedergabe läuft, wartet oder ist gerade erst zu Ende (Nachhall)."""
-        return bool(self.current) or not self.queue.empty() or time.monotonic() - self.ende < NACHLAUF_S
+        return self.spielt() or time.monotonic() - self.ende < NACHLAUF_S
+
+    def spielt(self) -> bool:
+        return bool(self.current) or not self.queue.empty()
+
+    def nachhall(self) -> bool:
+        """Alles gespielt, aber noch in der Echo-Frist danach."""
+        return not self.spielt() and time.monotonic() - self.ende < NACHLAUF_S
 
     def status(self) -> dict:
         return {"aktiv": self.cfg.aktiv, "quelle": self.cfg.quelle, "lautstaerke": self.cfg.lautstaerke,
@@ -886,7 +928,27 @@ class STT:
         self.cfg = cfg
         self.modelle = modelle
         self.letzter_fehler = ""
+        self._abgewiesen = False               # Zugang abgelehnt: bleibt, bis sich etwas ändert
+        self._fehler_folge, self._fehler_zeit = 0, 0.0
         self._lokal: Worker | None = None
+
+    STOERUNG_AB = 2                            # einzelne Aussetzer sind keine Störung …
+    STOERUNG_S = 300                           # … und alte auch nicht mehr
+
+    def gestoert(self, mikrofon_an: bool = True) -> str:
+        """Anhaltende Störung für die Anzeige ("" = keine). Vorübergehende Fehler zählen erst mehrfach in Folge
+        und nur, solange zugehört wird – ohne Mikrofon käme kein Erfolg mehr, der sie wieder löscht."""
+        if self._abgewiesen:
+            return self.letzter_fehler
+        frisch = time.monotonic() - self._fehler_zeit < self.STOERUNG_S
+        return self.letzter_fehler if mikrofon_an and frisch and self._fehler_folge >= self.STOERUNG_AB else ""
+
+    def fehler_loeschen(self):
+        self.letzter_fehler, self._abgewiesen, self._fehler_folge = "", False, 0
+
+    def _fehler(self, text: str, abgewiesen: bool = False):
+        self.letzter_fehler, self._abgewiesen = text, abgewiesen
+        self._fehler_folge, self._fehler_zeit = self._fehler_folge + 1, time.monotonic()
 
     def status(self) -> dict:
         return {"anbieter": self.cfg.anbieter or "keiner", "url": self.cfg.url, "sprache": self.cfg.sprache,
@@ -922,6 +984,8 @@ class STT:
         if not self.cfg.anbieter:
             raise HardwareError("Kein STT konfiguriert")
         pcm = await to_pcm(audio)
+        if pcm and self.cfg.anbieter != "fake":
+            pcm = await asyncio.to_thread(nur_stimme, pcm)       # Geräusche gar nicht erst zum Dienst schicken
         if not pcm:
             return ""
         try:
@@ -934,14 +998,18 @@ class STT:
             else:
                 text = await self._fern(pcm, sprache)
         except HardwareError as exc:
-            self.letzter_fehler = str(exc)
+            self._fehler(str(exc), "lehnt den Zugang ab" in str(exc))
             raise
         except Exception as exc:  # noqa: BLE001
             code = getattr(getattr(exc, "response", None), "status_code", None)
-            self.letzter_fehler = (self._abgelehnt(code) if code in (401, 403)
-                                   else f"{type(exc).__name__}: {exc}"[:300])
+            if code in (401, 403):
+                self._fehler(self._abgelehnt(code), True)
+            elif isinstance(exc, (asyncio.TimeoutError, httpx.TimeoutException)):
+                self._fehler("Der Dienst hat nicht rechtzeitig geantwortet")
+            else:
+                self._fehler(f"{type(exc).__name__}: {exc}"[:300])
             raise HardwareError(f"STT fehlgeschlagen: {self.letzter_fehler}") from exc
-        self.letzter_fehler = ""
+        self.fehler_loeschen()
         return text
 
     @staticmethod
@@ -1038,13 +1106,14 @@ class HardwareHub:
         for geraet in (self.mikrofon, self.kamera, self.lautsprecher):
             geraet.browser = self.browser
         self.mikrofon.stumm = self.lautsprecher.spricht
+        self.mikrofon.nachhall = self.lautsprecher.nachhall
 
     async def reconfigure(self, cfg: HardwareConfig):
         """Neue Einstellungen übernehmen; geänderte oder abgeschaltete Geräte neu öffnen bzw. schließen."""
         old = self.cfg
         self.cfg = cfg
         if old.stt != cfg.stt:
-            self.stt.letzter_fehler = ""       # gilt nur für die alte Einstellung
+            self.stt.fehler_loeschen()         # galt nur für die alte Einstellung
         self.stt.cfg = cfg.stt
         self.tts.cfg = cfg.tts
         self.vision.cfg = cfg.vision
@@ -1078,6 +1147,14 @@ class HardwareHub:
         await self.vision.stop()
         await self.stt.stop()
 
+    AUSREDEN_S = 8.0                  # höchstens so lange warten (Dauergeräusch darf nicht stumm schalten)
+
+    async def _ausreden_lassen(self):
+        """Nicht ins Wort fallen: Während der Ausgabe hört das Mikrofon nicht hin, ein laufender Satz ginge verloren."""
+        ende = time.monotonic() + self.AUSREDEN_S
+        while self.mikrofon.im_satz and not self.lautsprecher.spielt() and time.monotonic() < ende:
+            await asyncio.sleep(0.05)
+
     async def sagen(self, text: str, script: str, prioritaet: int = 3, warten: bool = True) -> dict:
         """Text sprechen: satzweise erzeugen und in die Warteschlange des Lautsprechers stellen.
         Gleichzeitige Ansagen werden nacheinander gesprochen, nie verschränkt."""
@@ -1087,6 +1164,8 @@ class HardwareHub:
         async with self._sagen_lock:
             try:
                 async for wav in self.tts.saetze_erzeugen(text):
+                    if letzte is None:
+                        await self._ausreden_lassen()
                     info = await self.lautsprecher.play(wav, script, prioritaet, 1.0, False, sprache=True)
                     dauer += info["dauer_s"]
                     letzte = self.lautsprecher.queue.qsize()
@@ -1108,8 +1187,10 @@ class HardwareHub:
         await self.start()
 
     def status(self) -> dict:
+        hoert = bool(self.cfg.mikrofon.aktiv and _aktive_quelle(self.cfg.mikrofon, "mikrofon", self.browser))
         return {"mikrofon": self.mikrofon.status(), "kamera": self.kamera.status(),
-                "lautsprecher": self.lautsprecher.status(), "stt": self.stt.status(),
+                "lautsprecher": self.lautsprecher.status(),
+                "stt": {**self.stt.status(), "gestoert": self.stt.gestoert(hoert)},
                 "tts": self.tts.status(), "vision": self.vision.status(), "modelle": self.modelle.status(),
                 "browser": self.browser.status()}
 

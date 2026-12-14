@@ -102,6 +102,25 @@ def test_dialog_verlauf_begrenzt(tmp_path, monkeypatch):
     assert texte == [str(i) for i in range(15, 25)]
 
 
+def test_dialog_ordnen_antwort_unter_ihre_frage():
+    def e(ts, art, **d):
+        return {"ts": ts, "topic": "dialog." + art, "von": "x", "data": d}
+    verlauf = [
+        e(1, "eingabe", text="Frage A"), e(2, "eingabe", text="Frage B"),
+        e(10, "antwort", text="zu A", auf="Frage A"),
+        e(11, "antwort", text="zu gesprochen", auf="Gesagt", kanal="sprache", auf_ts=1.5),
+        e(12, "antwort", text="zu B", auf="Frage B"),
+        e(14, "eingabe", text="Frage A"), e(15, "antwort", text="Hallo!", auf=""),
+        e(16, "antwort", text="zu A, neu", auf="Frage A"),
+        e(17, "antwort", text="alt", auf="Früher gesagt", kanal="sprache"),
+        e(18, "antwort", text="seltsam", auf="Fremd", kanal="sprache", auf_ts="morgen")]
+    neu = Store.dialog_ordnen(verlauf)
+    assert [x["data"]["text"] for x in neu] == ["Frage A", "zu A", "zu gesprochen", "Frage B", "zu B", "Frage A",
+                                                "zu A, neu", "Hallo!", "alt", "seltsam"]
+    assert neu[2]["frage_ts"] == 1.5 and neu[-2]["frage_ts"] == 17 and neu[-1]["frage_ts"] == 18
+    assert "frage_ts" not in verlauf[3]                        # Eingabe bleibt unverändert
+
+
 def test_behauptete_grenzen():
     for t in ("Ich kann leider keine Bilder aus dem Internet laden.", "Ich bin ein textbasiertes System.",
               "Darauf habe ich keinen Zugriff.", "Das liegt außerhalb meiner Fähigkeiten.",
