@@ -1,0 +1,479 @@
+"""Sinne ohne LLM: Sprachausgabe (Piper), lokale Spracherkennung (faster-whisper), Bildanalyse (OpenCV),
+Echo-Sperre, Modell-Downloads, Skript „anwesenheit“, Gespräch über Stimme im Geist.
+
+Tests mit echten Modellen laufen nur, wenn ``LIFESPACE_TEST_MODELLE`` auf ein Verzeichnis mit
+geladenen Modellen zeigt (Aufbau wie ``data/modelle``) – Tests laden nie Modelle aus dem Netz.
+"""
+
+import asyncio
+import base64
+import hashlib
+import importlib.util
+import io
+import json
+import math
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import threading
+import time
+import wave
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+import lifespace
+from controller import modelle as modelle_mod
+from controller.hardware import (HardwareConfig, HardwareError, HardwareHub, Lautsprecher, LautsprecherConfig,
+                                 STTConfig, pcm_to_wav)
+from controller.modelle import Datei, ModellFehler, Modelle
+from controller.tts import TTS, TTSConfig, _wav_fertig, saetze, sprechtext
+from controller.vision import VisionConfig
+from controller.worker import Worker, WorkerFehler
+from lifespace.client import Client, LifespaceError
+
+ROOT = Path(__file__).resolve().parent.parent
+MODELLE = os.environ.get("LIFESPACE_TEST_MODELLE", "")
+needs_modelle = pytest.mark.skipif(not (MODELLE and Path(MODELLE).is_dir()), reason="LIFESPACE_TEST_MODELLE nicht gesetzt")
+needs_cv2 = pytest.mark.skipif(importlib.util.find_spec("cv2") is None, reason="OpenCV fehlt")
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def lade(name: str, pfad: str):
+    spec = importlib.util.spec_from_file_location(name, ROOT / pfad)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# --------------------------------------------------------------------------- Sprachausgabe: Text
+def test_sprechtext_entfernt_markdown_links_und_emojis():
+    t = sprechtext("## Titel\n- **fett** und _kursiv_ 😀\n[Seite](https://x.de) siehe https://y.de/abc\n```\ncode\n```")
+    assert t == "Titel fett und kursiv Seite siehe (Link im Chat) (Code steht im Chat.)"
+    lang = sprechtext("Wort " * 1000)
+    assert len(lang) < 1600 and lang.endswith("Den Rest findest du im Chat.")
+
+
+def test_saetze_teilt_und_fasst_zusammen():
+    assert saetze("Ja. Das ist ein längerer Satz. Und noch einer!") == ["Ja. Das ist ein längerer Satz.", "Und noch einer!"]
+    teile = saetze("a, " * 200)
+    assert all(len(t) <= 300 for t in teile) and len(teile) > 1
+
+
+def test_wav_fertig_erkennt_vollstaendige_datei(tmp_path):
+    p = tmp_path / "a.wav"
+    p.write_bytes(pcm_to_wav(b"\x01\x00" * 100))
+    assert _wav_fertig(p)
+    p.write_bytes(pcm_to_wav(b"\x01\x00" * 100)[:-10])
+    assert not _wav_fertig(p)
+    with open(p, "rb"):                    # eigener Prozess hält sie offen → nicht fertig
+        assert not _wav_fertig(p, os.getpid())
+
+
+def test_tts_ohne_aktivierung_oder_lautsprecher(tmp_path):
+    async def go():
+        hub = HardwareHub(HardwareConfig(), tmp_path)
+        with pytest.raises(HardwareError, match="Lautsprecher ist nicht aktiviert"):
+            await hub.sagen("Hallo", "t")
+        hub = HardwareHub(HardwareConfig(lautsprecher=LautsprecherConfig(aktiv=True)), tmp_path)
+        with pytest.raises(HardwareError, match="Sprachausgabe ist nicht aktiviert"):
+            await hub.sagen("Hallo", "t")
+    run(go())
+
+
+def test_sagen_stellt_saetze_der_reihe_nach_ein_und_wartet(tmp_path, monkeypatch):
+    async def go():
+        hub = HardwareHub(HardwareConfig(lautsprecher=LautsprecherConfig(aktiv=True), tts=TTSConfig(aktiv=True)), tmp_path)
+
+        async def erzeugen(text):
+            for i, _ in enumerate(saetze(sprechtext(text))):
+                yield pcm_to_wav(struct.pack("<h", 1000 + i) * 3200)
+        monkeypatch.setattr(hub.tts, "saetze_erzeugen", erzeugen)
+        r = await hub.sagen("Das ist der erste längere Satz. Und das ist der zweite Satz.", "geist")
+        assert r["gesprochen"] and r["dauer_s"] == 0.4
+        assert [p["skript"] for p in hub.lautsprecher.played] == ["geist", "geist"]
+        assert not hub.lautsprecher.current and hub.lautsprecher.queue.empty()
+        assert (await hub.sagen("   ", "geist"))["gesprochen"] is False
+    run(go())
+
+
+def test_echo_sperre_waehrend_wiedergabe(tmp_path):
+    async def go():
+        ls = Lautsprecher(LautsprecherConfig(aktiv=True, quelle="sim"), tmp_path)
+        assert not ls.spricht()
+        await ls.play(pcm_to_wav(bytes(3200)), "t", warten=False)
+        assert ls.spricht()
+        while ls.current or not ls.queue.empty():
+            await asyncio.sleep(0.02)
+        assert ls.spricht()                    # Nachhall
+        await asyncio.sleep(0.9)
+        assert not ls.spricht()
+    run(go())
+
+
+def test_mikrofon_hoert_nicht_hin_waehrend_lautsprecher_spricht(tmp_path):
+    from controller.hardware import Mikrofon, MikrofonConfig
+
+    async def go():
+        aeusserungen = []
+
+        async def on_utt(pcm):
+            aeusserungen.append(len(pcm))
+        mic = Mikrofon(MikrofonConfig(aktiv=True, quelle="sim", zuhoeren=True, stille_ms=300), on_utterance=on_utt)
+        mic.stumm = lambda: True
+        mic.ensure()
+        await asyncio.sleep(3)
+        stumm = len(aeusserungen)
+        mic.stumm = lambda: False
+        await asyncio.sleep(3)
+        await mic.stop()
+        return stumm, len(aeusserungen)
+    stumm, danach = run(go())
+    assert stumm == 0 and danach >= 1
+
+
+# --------------------------------------------------------------------------- Modelle
+class _Server:
+    def __init__(self, inhalt: bytes):
+        inhalt_ = inhalt
+
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(inhalt_)))
+                self.end_headers()
+                self.wfile.write(inhalt_)
+
+            def log_message(self, *a):
+                pass
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}/m.onnx"
+
+
+def test_modell_download_prueft_pruefsumme(tmp_path, monkeypatch):
+    daten = b"modell" * 1000
+    srv = _Server(daten)
+    try:
+        gut = Datei("test/m.onnx", srv.url, hashlib.sha256(daten).hexdigest(), len(daten))
+        monkeypatch.setitem(modelle_mod.KATALOG, "test", (gut,))
+        m = Modelle(tmp_path)
+        assert not m.vorhanden("test") and m.status()["test"]["vorhanden"] is False
+        run(m.sicherstellen("test"))
+        assert m.vorhanden("test") and (tmp_path / "test/m.onnx").read_bytes() == daten
+
+        falsch = Datei("test2/m.onnx", srv.url, "0" * 64, len(daten))
+        monkeypatch.setitem(modelle_mod.KATALOG, "test2", (falsch,))
+        with pytest.raises(ModellFehler, match="Prüfsumme"):
+            run(m.sicherstellen("test2"))
+        assert not (tmp_path / "test2/m.onnx").exists() and not (tmp_path / "test2/m.onnx.part").exists()
+        assert m.status()["test2"]["zustand"].startswith("fehler")
+    finally:
+        srv.srv.shutdown()
+
+
+def test_katalog_ist_vollstaendig_gepinnt():
+    for dateien in modelle_mod.KATALOG.values():
+        for d in dateien:
+            assert d.url.startswith("https://") and len(d.sha256) == 64 and d.groesse > 0
+    assert all(len(rev) == 40 for _, rev in modelle_mod.WHISPER.values())
+
+
+# --------------------------------------------------------------------------- Hilfsprozess
+def test_worker_antwortet_meldet_fehler_und_startet_neu():
+    async def go():
+        w = Worker("controller.worker", [], leerlauf_s=600, timeout_s=10, name="Echo")
+        assert await w.anfrage({"x": 1}) == {"x": 1}
+        with pytest.raises(WorkerFehler, match="Fehler-Test"):
+            await w.anfrage({"fehler_test": True})
+        assert await w.anfrage({"y": 2}) == {"y": 2}         # läuft nach einem Fehler weiter
+        w._proc.kill()
+        await w._proc.wait()
+        assert await w.anfrage({"z": 3}) == {"z": 3}         # nach einem Absturz neu gestartet
+        await w.stop()
+        assert not w.laeuft
+    run(go())
+
+
+# --------------------------------------------------------------------------- Bildanalyse
+@needs_cv2
+def test_yolox_auswertung_findet_person():
+    import numpy as np
+    from controller.vision_worker import YOLO_GROESSE, personen_aus_yolox
+    gitter, schritte = [], []
+    for s in (8, 16, 32):
+        n = YOLO_GROESSE // s
+        xv, yv = np.meshgrid(np.arange(n), np.arange(n))
+        gitter.append(np.stack((xv, yv), 2).reshape(-1, 2))
+        schritte.append(np.full((n * n, 1), s))
+    gitter, schritte = np.concatenate(gitter).astype(np.float32), np.concatenate(schritte).astype(np.float32)
+    roh = np.full((len(gitter), 85), -10.0, np.float32)
+    roh[:, 4:] = 0.0
+    i = int(np.where((gitter[:, 0] == 10) & (gitter[:, 1] == 10) & (schritte[:, 0] == 32))[0][0])
+    roh[i, :4] = [0.5, 0.5, math.log(4), math.log(6)]       # Mitte (336, 336), 128 × 192 Pixel
+    roh[i, 4], roh[i, 5] = 0.9, 0.95
+    roh[i + 1, 4], roh[i + 1, 7] = 0.9, 0.95                # Auto, keine Person
+    p = personen_aus_yolox(roh, gitter, schritte, 1.0, 640, 640)
+    assert len(p) == 1 and p[0]["box"] == [272, 240, 128, 192] and p[0]["konfidenz"] == pytest.approx(0.855, abs=1e-3)
+
+
+def test_vision_nicht_aktiv(tmp_path):
+    from controller.vision import Vision, VisionFehler
+    v = Vision(VisionConfig(aktiv=False), Modelle(tmp_path))
+    with pytest.raises(VisionFehler, match="nicht aktiviert"):
+        run(v.analysieren(b"x"))
+    assert v.status()["aktiv"] is False
+
+
+# --------------------------------------------------------------------------- über den Controller
+@pytest.fixture
+def ctl(make_config, controller_factory, monkeypatch):
+    def start(**hwcfg):
+        cfg = make_config(allow_unidentified=True)
+        cfg.hardware = HardwareConfig(**hwcfg)
+        rc = controller_factory(cfg)
+        monkeypatch.setenv("LIFESPACE_SOCKET", str(cfg.ipc_socket))
+        monkeypatch.setattr(lifespace.client, "_default", None)
+        return rc
+    yield start
+    if lifespace.client._default:
+        lifespace.client._default.close()
+
+
+def test_sdk_sagen_und_vision_melden_klare_fehler(ctl):
+    ctl()
+    with pytest.raises(LifespaceError, match="Lautsprecher ist nicht aktiviert"):
+        lifespace.lautsprecher.sagen("Hallo")
+    with pytest.raises(LifespaceError, match="Bildanalyse ist nicht aktiviert"):
+        lifespace.vision.analysieren(b"\xff\xd8\xff\xd9")
+    assert lifespace.vision.aehnlichkeit([1, 0], [1, 0]) == 1.0
+
+
+def test_personen_verwalten_und_anwesenheit_zaehlt_fuer_freigaben(ctl):
+    rc = ctl()
+    eindeutig = f"p{time.time_ns() % 10**9}"
+    lifespace.memory.set(f"gesicht:{eindeutig}", {"name": "", "merkmale": [[0.1] * 128], "bild": "QUJD",
+                                                  "zuletzt": time.time(), "gesehen": 7}, geteilt=True)
+    admin = Client(str(rc.cfg.admin_socket))
+    try:
+        liste = {p["id"]: p for p in admin.call("personen.liste")["personen"]}
+        assert liste[eindeutig]["proben"] == 1 and liste[eindeutig]["gesehen"] == 7 and "merkmale" not in liste[eindeutig]
+        admin.call("personen.benennen", {"id": eindeutig, "name": "Maria"})
+        assert lifespace.memory.get(f"gesicht:{eindeutig}", geteilt=True)["name"] == "Maria"
+        admin.call("personen.loeschen", {"id": eindeutig})
+        assert lifespace.memory.get(f"gesicht:{eindeutig}", None, geteilt=True) is None
+        with pytest.raises(LifespaceError, match="Unbekannte Person"):
+            admin.call("personen.benennen", {"id": eindeutig, "name": "x"})
+        # Anwesenheit über die Kamera (nur vom Skript „anwesenheit“) macht den Menschen „in Reichweite“
+        rc.controller.approvals.letzter_kontakt = 0
+        lifespace.events.publish("person.da", {"personen": []})          # von „extern“ – zählt nicht
+        time.sleep(0.3)
+        assert not rc.controller.approvals.anwesend()
+        rc.run(rc.controller._on_event({"topic": "person.da", "von": "anwesenheit", "data": {}}))
+        assert rc.controller.approvals.anwesend()
+    finally:
+        admin.close()
+
+
+def test_einstellungen_tts_vision_und_lokales_stt(ctl, tmp_path):
+    rc = ctl()
+    rc.cfg.config_path = tmp_path / "controller.toml"
+    rc.cfg.secrets_path = tmp_path / "secrets.toml"
+    admin = Client(str(rc.cfg.admin_socket))
+    try:
+        admin.call("config.set", {"tts": {"aktiv": True, "tempo": 1.2}, "vision": {"aktiv": True},
+                                  "stt": {"anbieter": "lokal", "lokal_modell": "base"}})
+        c = admin.call("config.get")
+        assert c["tts"] == {"aktiv": True, "stimme": "de_DE-thorsten-high", "tempo": 1.2}
+        assert c["vision"] == {"aktiv": True} and c["stt"]["lokal_modell"] == "base"
+        assert "de_DE-thorsten-high" in c["auswahl"]["stimme"]
+        st = admin.call("hardware.status")
+        assert st["tts"]["aktiv"] and st["vision"]["aktiv"] and "vision" in st["modelle"]
+        with pytest.raises(LifespaceError, match="lokal_modell"):
+            admin.call("config.set", {"stt": {"lokal_modell": "riesig"}})
+    finally:
+        admin.close()
+
+
+# --------------------------------------------------------------------------- echte Modelle (nur lokal)
+@needs_modelle
+def test_echt_sprechen_und_wieder_erkennen(tmp_path):
+    """Piper spricht einen Satz, faster-whisper erkennt ihn wieder."""
+    async def go():
+        data = tmp_path / "data"
+        data.mkdir()
+        (data / "modelle").symlink_to(Path(MODELLE).resolve())
+        hub = HardwareHub(HardwareConfig(lautsprecher=LautsprecherConfig(aktiv=True), tts=TTSConfig(aktiv=True),
+                                         stt=STTConfig(anbieter="lokal", lokal_modell="small")), data)
+        try:
+            wavs = [w async for w in hub.tts.saetze_erzeugen("Guten Morgen, wie geht es dir heute?")]
+            assert len(wavs) == 1
+            return await hub.stt.transcribe(wavs[0])
+        finally:
+            await hub.stop()
+    text = run(go()).lower()
+    assert "morgen" in text and "geht" in text
+
+
+@needs_modelle
+@needs_cv2
+def test_echt_bildanalyse_leeres_bild(tmp_path):
+    import cv2
+    import numpy as np
+    from controller.vision import Vision
+
+    async def go():
+        v = Vision(VisionConfig(aktiv=True), Modelle(Path(MODELLE)))
+        try:
+            ok, jpg = cv2.imencode(".jpg", np.full((480, 640, 3), 128, np.uint8))
+            return await v.analysieren(jpg.tobytes())
+        finally:
+            await v.stop()
+    r = run(go())
+    assert r["personen"] == [] and r["gesichter"] == [] and r["breite"] == 640
+
+
+# --------------------------------------------------------------------------- Skript „anwesenheit“
+@pytest.fixture
+def anw():
+    return lade("anwesenheit_test", "examples/anwesenheit/main.py")
+
+
+def gesicht(merkmale, groesse=100, schaerfe=100.0):
+    return {"merkmale": merkmale, "groesse": groesse, "schaerfe": schaerfe, "bild_base64": "QUJD", "konfidenz": 0.9}
+
+
+def vektor(*werte):
+    v = list(werte) + [0.0] * (128 - len(werte))
+    n = math.sqrt(sum(x * x for x in v))
+    return [x / n for x in v]
+
+
+def test_zuordnung_legt_erst_nach_mehreren_funden_an_und_erkennt_wieder(anw):
+    zu = anw.Zuordnung()
+    a = vektor(1, 0.1)
+    for i in range(anw.NEU_NACH_FUNDEN - 1):
+        assert zu.zuordnen([gesicht(a)], 100 + i) == ([], [])
+    erkannt, neu = zu.zuordnen([gesicht(vektor(1, 0.15))], 110)
+    assert len(neu) == 1 and erkannt == neu
+    pid = neu[0]
+    assert zu.personen[pid]["name"] == "" and zu.personen[pid]["bild"] == "QUJD"
+    assert zu.zuordnen([gesicht(vektor(1, 0.2))], 111) == ([pid], [])
+    # Ein anderer Mensch wird nicht verwechselt; unbrauchbare Gesichter zählen nicht
+    assert zu.zuordnen([gesicht(vektor(0, 1))], 112) == ([], [])
+    assert zu.zuordnen([gesicht(a, groesse=10)], 113) == ([], [])
+    # Zwei Gesichter im selben Bild bekommen nie dieselbe Kennung
+    erkannt, _ = zu.zuordnen([gesicht(a), gesicht(vektor(1, 0.12))], 114)
+    assert erkannt == [pid]
+
+
+def test_zuordnung_mehrdeutiges_wird_nicht_angelegt(anw):
+    zu = anw.Zuordnung({"p1": {"name": "Andreas", "merkmale": [vektor(1, 0)]}})
+    zwischen = vektor(1, 2.2)            # Ähnlichkeit ≈ 0,41 → noch Andreas, wird als neue Probe gelernt
+    assert zu.zuordnen([gesicht(zwischen)], 1) == (["p1"], [])
+    assert len(zu.personen["p1"]["merkmale"]) == 2
+    zu = anw.Zuordnung({"p1": {"name": "Andreas", "merkmale": [vektor(1, 0)]}})
+    unklar = vektor(1, 3)                # ≈ 0,32 → mehrdeutig
+    for t in range(10):
+        assert zu.zuordnen([gesicht(unklar)], 2 + t) == ([], [])
+    assert zu.zaehler["mehrdeutig"] == 10 and len(zu.personen) == 1
+
+
+def test_anwesenheit_kommen_und_gehen_entprellt(anw):
+    an = anw.Anwesenheit()
+    assert an.schritt(True, [], 0) == []                        # ein Bild reicht nicht
+    assert an.schritt(True, [], 1) == [("person.kommt", {"id": None, "bekannt": False})]
+    assert an.schritt(True, ["p1"], 2) == [("person.kommt", {"id": "p1", "bekannt": True})]
+    assert an.schritt(True, ["p1"], 3) == []
+    assert an.schritt(False, [], 3 + anw.ABWESEND_S - 1) == []  # kurz nicht zu sehen: bleibt da
+    ev = an.schritt(False, [], 3 + anw.ABWESEND_S + 1)
+    assert [t for t, _ in ev] == ["person.geht", "person.geht"] and not an.anwesend
+    # Schnell wieder da: keine erneute Meldung für dieselbe Person
+    an.schritt(True, ["p1"], 100)
+    assert ("person.kommt", {"id": "p1", "bekannt": True}) not in an.schritt(True, ["p1"], 101)
+
+
+def test_anwesenheit_pruefstand_liefert_messwert():
+    r = subprocess.run([sys.executable, "test.py"], cwd=ROOT / "examples/anwesenheit", capture_output=True, text=True,
+                       env={**os.environ, "PYTHONPATH": str(ROOT / "sdk")}, timeout=120)
+    assert r.returncode == 0, r.stderr
+    wert = json.loads(r.stdout.strip().splitlines()[-1])["messwert"]
+    assert 0.5 < wert <= 1.0
+
+
+# --------------------------------------------------------------------------- Geist: Gespräch über Stimme
+@pytest.fixture
+def geist(monkeypatch):
+    g = lade("geist_sinne_test", "examples/geist/main.py")
+    speicher = {}
+    monkeypatch.setattr(g.lifespace.memory, "get", lambda k, d=None, geteilt=False: speicher.get(k, d))
+    monkeypatch.setattr(g.lifespace.memory, "set", lambda k, v, geteilt=False: speicher.__setitem__(k, v))
+    g._speicher = speicher
+    return g
+
+
+def test_gespraech_aktiv_bei_einer_person_oder_kuerzlich_gesprochen(geist):
+    g = geist
+    assert not g.gespraech_aktiv()
+    g._speicher["anwesenheit"] = {"anwesend": True, "koerper": 1, "personen": [{"id": "p1", "name": "Andreas"}],
+                                  "aktualisiert": time.time()}
+    assert g.gespraech_aktiv() and g.wer_spricht() == "Andreas"
+    assert "Andreas seit" in g.kamera_kontext()
+    g._speicher["anwesenheit"]["koerper"] = 2                    # zwei Menschen: reden vielleicht miteinander
+    assert not g.gespraech_aktiv()
+    g._speicher["anwesenheit"]["aktualisiert"] = time.time() - 120   # veraltet
+    assert g.kamera_kontext() == "" and g.wer_spricht() == "stimme"
+    g.stimme["zuletzt"] = time.time()
+    assert g.gespraech_aktiv()
+
+
+def test_transkript_wird_im_gespraech_zum_dialog(geist):
+    g = geist
+    k = g.kandidat({"topic": "mikrofon.transkript", "data": {"text": "Wie spät ist es?"}})
+    assert k["typ"] == "sprache" and k["daten"]["kanal"] == "sprache"
+    g.stimme["zuletzt"] = time.time()
+    k = g.kandidat({"topic": "mikrofon.transkript", "data": {"text": "Wie spät ist es?"}})
+    assert k["typ"] == "dialog" and k["basis"] == 1.0
+
+
+def test_person_benennen_eindeutig_oder_mit_kennung(geist):
+    g = geist
+    g._speicher["gesicht:p1"] = {"name": "", "merkmale": []}
+    g._speicher["gesicht:p2"] = {"name": "", "merkmale": []}
+    g._speicher["anwesenheit"] = {"anwesend": True, "personen": [{"id": "p1", "name": ""}, {"id": "p2", "name": ""}],
+                                  "aktualisiert": time.time()}
+    assert g.person_benennen({"name": "Maria"}).startswith("Nicht eindeutig: 2 Unbekannte")
+    assert "heißt jetzt Maria" in g.werkzeug("person_benennen", {"name": "Maria", "id": "p2"})
+    assert g._speicher["gesicht:p2"]["name"] == "Maria" and g._speicher["gesicht:p2"]["benannt_von"] == "geist"
+    g._speicher["anwesenheit"]["personen"][1]["name"] = "Maria"
+    assert "p1 heißt jetzt Tom" in g.person_benennen("Tom")
+
+
+def test_gesprochene_frage_wird_beantwortet_und_gesprochen_nur_einmal(geist, monkeypatch):
+    g = geist
+    gesagt, gesendet = [], []
+    monkeypatch.setattr(g.lifespace.lautsprecher, "sagen", lambda text, **k: gesagt.append(text) or {"gesprochen": True})
+    monkeypatch.setattr(g, "antwort_senden", lambda d: gesendet.append(d))
+    monkeypatch.setattr(g, "handeln", lambda *a, **k: [])
+    monkeypatch.setattr(g, "bilder_im_text", lambda t: "")
+    monkeypatch.setattr(g.kg, "kontextblock", lambda *a: "")
+    monkeypatch.setattr(g.kg, "antwort", lambda msgs: "Es ist zehn Uhr.")
+    monkeypatch.setattr(g.kg, "anteil_geist", lambda *a: 0.2)
+    monkeypatch.setattr(g.kg, "frage_json", lambda *a, **k: {"notiz": ""})
+    monkeypatch.setattr(g.kg, "merke", lambda *a, **k: "")
+    monkeypatch.setattr(g.kg, "zaehle", lambda *a, **k: None)
+    monkeypatch.setattr(g.kg, "setze_selbst", lambda *a: None)
+    monkeypatch.setattr(g.kg, "selbst", lambda f, d=None: d)
+    k = {"typ": "dialog", "inhalt": "Wie spät ist es?", "daten": {"text": "Wie spät ist es?", "kanal": "sprache"},
+         "topic": "mikrofon.weckwort"}
+    g.dialog(k, {})
+    g.dialog(dict(k, topic="mikrofon.transkript"), {})        # dieselbe Äußerung als Transkript
+    assert gesagt == ["Es ist zehn Uhr."] and len(gesendet) == 1
+    assert gesendet[0]["kanal"] == "sprache" and gesendet[0]["auf"] == "Wie spät ist es?"
+    assert time.time() - g.stimme["zuletzt"] < 5

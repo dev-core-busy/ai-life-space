@@ -38,7 +38,7 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
 | `LIFESPACE_AUTOUPDATE` | `1` | Selbstaktualisierung von GitHub (HTTPS, nur signierte Commits); `0` = aus |
 
 
-## Stand 0.10
+## Stand 0.11
 
 - **Weboberfläche** (http://127.0.0.1:8080/, Bereiche als Klapp-Container, Hell/Dunkel): Skripte starten/beenden mit Live-Status und
   Ausgabe, Selbstoptimierung (Historie, Messwerte, Rücknahme), Ereignisse und Gedächtnis,
@@ -101,6 +101,24 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Geräte des Docker-Systems ganz, `browser_vorrang` nur solange der Browser verbunden ist. Kamera und
   Mikrofon gibt der Browser nur über HTTPS frei (z. B. `tailscale serve --bg --https=443 http://127.0.0.1:8080`).
   Interne TLS-Dienste werden über einen eigenen Zertifikatsanker (nur genau dieses Zertifikat) angebunden.
+- **Sinne ohne LLM und Gespräch über Stimme (0.11):** lokal im Container, ohne Netz, jeweils als eigener
+  Hilfsprozess des Controllers (ein Absturz trifft nie den Controller, ohne Nutzung wird der Speicher frei).
+  Sprachausgabe mit Piper (`lifespace.lautsprecher.sagen(text)`, deutsche Stimme „thorsten“, satzweise,
+  Markdown und Links werden nicht vorgelesen), lokale Spracherkennung mit faster-whisper (STT-Anbieter
+  `lokal`), Bildanalyse mit OpenCV (`lifespace.vision.analysieren()`: Personen mit YOLOX, Gesichter mit
+  YuNet, Gesichtsmerkmale zum Wiedererkennen mit SFace). Die Modelle lädt der Controller beim ersten
+  Gebrauch nach `data/modelle/` – nur aus festen Quellen mit SHA-256-Prüfung bzw. fester Revision.
+  Während der Lautsprecher spricht, hört das Mikrofon nicht hin (keine Rückkopplung).
+  Das Skript `anwesenheit` erkennt, wer vor der Kamera ist: Unbekannte werden nach mehreren stabilen
+  Sichtungen angelegt, Namen vergibt der Mensch (Seite „Geist“ → Personen) oder der Geist im Gespräch
+  („Ich bin Maria“). Ereignisse `person.kommt`/`.geht`/`.neu`/`.da`; Anwesenheit vor der Kamera zählt auch
+  für Freigaben. Der Geist begrüßt Bekannte, fragt Unbekannte nach dem Namen und führt ein durchgehendes
+  Gespräch: Ist genau ein Mensch da oder wurde gerade gesprochen, beantwortet er jede Äußerung und
+  spricht die Antwort. Das Skript darf sich selbst verbessern; bewertet wird mit einem gesperrten
+  Prüfstand (`examples/anwesenheit/test.py`). Gesichtsdaten liegen im geteilten Gedächtnis
+  (`gesicht:<id>`), lassen sich in der Oberfläche endgültig löschen; nie benannte, 30 Tage nicht
+  gesehene Gesichter löscht das Skript selbst. Hinweis: Lernstände (Sicherung bei Commits) enthalten
+  sie bis zu 30 Tage weiter.
 - **Gedächtnis** (`lifespace.memory`), **Ereignisse** (`lifespace.events`, Auslöser im Manifest),
   **Zeitpläne** (Cron im Manifest) und **neue Skripte** (`lifespace.process.spawn`).
 - **Sandbox** mit bubblewrap: eigener Netzwerk-, PID-, User- und IPC-Namespace, kein

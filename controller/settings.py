@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .config import (GEIST_FIELDS, PROVIDERS, REASONING_EFFORT_VALUES, GeistConfig, LLMConfig, valid_effort,
                      valid_temperature)
+from .modelle import STIMMEN, WHISPER
 from .mount import TYPES, MountConfig
 
 LLM_FIELDS = ("provider", "model", "api_url", "system_prompt", "reasoning_effort", "temperature",
@@ -29,7 +30,9 @@ HW_SECTIONS = {
     "kamera": ("aktiv", "quelle", "geraet", "breite", "hoehe", "fps", "qualitaet", "bewegung",
                "bewegung_schwelle", "bewegung_pause_s", "browser_vorrang"),
     "lautsprecher": ("aktiv", "quelle", "geraet", "lautstaerke", "max_lautstaerke", "browser_vorrang"),
-    "stt": ("anbieter", "url", "sprache", "modell", "timeout", "cert_file"),
+    "stt": ("anbieter", "url", "sprache", "modell", "lokal_modell", "timeout", "cert_file"),
+    "tts": ("aktiv", "stimme", "tempo"),
+    "vision": ("aktiv",),
 }
 UPDATE_FIELDS = ("aktiv", "zweig", "intervall_min", "tests")
 FREIGABE_FIELDS = ("aktiv", "selbstaenderung", "neue_domain", "timeout_s", "anwesend_s", "selbstaenderung_ohne_ablauf")
@@ -117,7 +120,8 @@ def current(cfg) -> dict:
         "internet": {**{k: getattr(cfg.internet, k) for k in INTERNET_FIELDS},
                      "suche_key_gesetzt": bool(cfg.internet.suche_key)},
         "auswahl": {"provider": list(PROVIDERS), "reasoning_effort": list(REASONING_EFFORT_VALUES),
-                    "netzlaufwerk_typ": list(TYPES), "suche_anbieter": ["searxng", "brave", "wikipedia"]},
+                    "netzlaufwerk_typ": list(TYPES), "suche_anbieter": ["searxng", "brave", "wikipedia"],
+                    "stimme": list(STIMMEN), "lokal_modell": list(WHISPER)},
         "datei": str(cfg.config_path),
     }
 

@@ -107,9 +107,22 @@ browser_vorrang = false
 [stt]
 # fern: WebSocket-Dienst wie in jarvis (wss://…/ws/stt, Token in secrets.toml [stt] token)
 # openai: Whisper-kompatible API (https://…/v1)
-anbieter = ""             # "" | fern | openai | fake
+# lokal: faster-whisper im Container, ohne Netz (Modell lädt beim ersten Gebrauch nach data/modelle/)
+anbieter = ""             # "" | fern | openai | lokal | fake
 url = ""
 sprache = "de"
+lokal_modell = "small"    # tiny | base | small | medium | large-v3 (small ≈ 0,9 GB RAM, medium ≈ 2 GB)
+
+[tts]
+# Sprachausgabe mit Piper, lokal (Stimme ≈ 115 MB, lädt beim ersten Gebrauch). Braucht [lautsprecher].
+aktiv = false
+stimme = "de_DE-thorsten-high"
+tempo = 1.0               # 0.5 … 2.0, größer = schneller
+
+[vision]
+# Bildanalyse ohne LLM (OpenCV): Personen (YOLOX), Gesichter (YuNet), Wiedererkennung (SFace).
+# Modelle ≈ 75 MB, laden beim ersten Gebrauch. Wer da ist, ermittelt das Skript „anwesenheit“.
+aktiv = false
 
 [sandbox]
 # Kernel-Limits je Skript (0 = unbegrenzt); im Manifest (limits:) je Skript nur verschärfbar.

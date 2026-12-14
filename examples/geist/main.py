@@ -25,8 +25,9 @@ FENSTER_S = 1.5
 PLAETZE = 7
 WAHRNEHMUNG = {"dialog.eingabe": ("dialog", 1.0), "mikrofon.weckwort": ("dialog", 1.0),
                "mikrofon.transkript": ("sprache", 0.7), "ziel.neu": ("ziel", 0.6),
-               "wahrnehmung.bild": ("bild", 0.35), "faehigkeit.gelernt": ("lernen", 0.3)}
-BEDARF = {"dialog": "kontakt", "sprache": "kontakt", "ziel": "kompetenz", "bild": "neugier",
+               "wahrnehmung.bild": ("bild", 0.35), "faehigkeit.gelernt": ("lernen", 0.3),
+               "person.kommt": ("person", 0.6)}
+BEDARF = {"dialog": "kontakt", "sprache": "kontakt", "person": "kontakt", "ziel": "kompetenz", "bild": "neugier",
           "lernen": "kompetenz", "gedanke": "neugier", "frage": "neugier", "metakognition": "gewissheit",
           "vorhersage": "gewissheit", "erinnerung": "neugier"}
 
@@ -65,6 +66,10 @@ def kandidat(ev: dict) -> dict:
                 "inhalt": str(d.get("inhalt") or "")[:1500], "basis": max(0.0, min(1.0, zahl(d.get("salienz"), 0.4))),
                 "daten": d, "topic": "ws.kandidat", "eingang": time.time()}
     typ, basis = WAHRNEHMUNG.get(ev["topic"], ("wahrnehmung", 0.3))
+    if ev["topic"].startswith("mikrofon."):
+        d = {**d, "kanal": "sprache"}
+        if ev["topic"] == "mikrofon.transkript" and gespraech_aktiv():
+            typ, basis = "dialog", 1.0                 # im Gespräch: jede Äußerung ist an den Geist gerichtet
     if ev["topic"] == "ziel.neu" and not d.get("text") and d.get("key"):
         d = {**d, "text": ((lifespace.memory.get(str(d["key"]), {}, geteilt=True) or {}).get("text") or "")}
     inhalt = d.get("text") or d.get("beschreibung") or json.dumps(d, ensure_ascii=False)[:500]
@@ -87,12 +92,140 @@ def salienz(k: dict, bedarfe: dict) -> float:
     return k["basis"] * (1 + bedarf) * aufm * (1 + ueber) * (1 + min(alter, 120) / 120)   # Wartende steigen auf
 
 
+# --------------------------------------------------------------------------- Gespräch über Stimme
+GESPRAECH_S = 120            # so lange nach der letzten gesprochenen Antwort gilt jede Äußerung als an mich gerichtet
+ANWESENHEIT_FRISCH_S = 30
+BEGRUESSUNG_PAUSE_S = 4 * 3600
+NAMENSFRAGE_PAUSE_S = 600
+stimme: dict = {"zuletzt": 0.0, "beantwortet": {}}
+
+
+def anwesenheit() -> dict:
+    """Zustand des Skripts „anwesenheit“ (nur, wenn aktuell)."""
+    a = lifespace.memory.get("anwesenheit", {}, geteilt=True) or {}
+    if not isinstance(a, dict) or time.time() - zahl(a.get("aktualisiert"), 0) > ANWESENHEIT_FRISCH_S:
+        return {}
+    return a
+
+
+def gespraech_aktiv() -> bool:
+    """Gespräch läuft (kürzlich gesprochen) – oder genau ein Mensch ist vor der Kamera: dann ist Gesagtes
+    sehr wahrscheinlich an mich gerichtet. Mehrere Menschen unterhalten sich vielleicht untereinander."""
+    if time.time() - stimme["zuletzt"] < GESPRAECH_S:
+        return True
+    a = anwesenheit()
+    return bool(a.get("anwesend")) and max(int(zahl(a.get("koerper"), 0)), len(a.get("personen") or [])) == 1
+
+
+def wer_spricht() -> str:
+    """Name der Person vor der Kamera, wenn genau eine bekannte Person da ist."""
+    namen = [p.get("name") for p in anwesenheit().get("personen") or [] if isinstance(p, dict) and p.get("name")]
+    return str(namen[0]) if len(namen) == 1 else "stimme"
+
+
+def kamera_kontext() -> str:
+    a = anwesenheit()
+    if not a:
+        return ""
+    if not a.get("anwesend"):
+        return "Vor der Kamera ist gerade niemand."
+    teile = []
+    for p in a.get("personen") or []:
+        if isinstance(p, dict):
+            minuten = int((time.time() - zahl(p.get("seit"), time.time())) / 60)
+            teile.append(f"{p.get('name') or 'eine unbekannte Person (Kennung ' + str(p.get('id')) + ', Name noch nicht bekannt)'}"
+                         f" seit {minuten} min")
+    unbestimmt = int(zahl(a.get("koerper"), 0)) - len(teile)
+    if unbestimmt > 0:
+        teile.append(f"{unbestimmt} Person(en), deren Gesicht nicht zu sehen ist")
+    return "Vor der Kamera (Gesichtserkennung, ohne LLM): " + "; ".join(teile) + "." if teile else ""
+
+
+def sprechen(text: str) -> bool:
+    """Antwort über den Lautsprecher sprechen; danach bleibt das Gespräch offen."""
+    try:
+        lifespace.lautsprecher.sagen(text, prioritaet=2, warten=True, timeout=300)
+    except lifespace.LifespaceError as exc:
+        print(f"Sprechen nicht möglich: {exc.message}", flush=True)
+        return False
+    stimme["zuletzt"] = time.time()
+    kg.zaehle("dialog", "gesprochen")
+    return True
+
+
+def person_benennen(eingabe) -> str:
+    """Namen für ein Gesicht vor der Kamera speichern (z. B. nachdem sich jemand vorgestellt hat)."""
+    e = eingabe if isinstance(eingabe, dict) else {"name": str(eingabe or "")}
+    name = str(e.get("name") or "").strip()[:80]
+    if not name:
+        return "Kein Name angegeben"
+    pid = str(e.get("id") or "")
+    if not pid:
+        offen = [p.get("id") for p in anwesenheit().get("personen") or [] if isinstance(p, dict) and not p.get("name")]
+        if len(offen) != 1:
+            return ("Nicht eindeutig: " + ("niemand Unbekanntes" if not offen else f"{len(offen)} Unbekannte")
+                    + " vor der Kamera – Kennung angeben")
+        pid = str(offen[0])
+    key = f"gesicht:{pid}"
+    p = lifespace.memory.get(key, None, geteilt=True)
+    if not isinstance(p, dict):
+        return f"Kein Gesicht mit Kennung {pid}"
+    p.update({"name": name, "benannt_von": "geist"})
+    lifespace.memory.set(key, p, geteilt=True)
+    return f"Gesicht {pid} heißt jetzt {name} – ich erkenne die Person künftig wieder."
+
+
+def person_wahrgenommen(k: dict):
+    """Jemand kommt: Bekannte begrüßen (höchstens alle 4 h), Unbekannte nach dem Namen fragen."""
+    d = k["daten"]
+    pid, name = d.get("id"), str(d.get("name") or "")
+    kg.merke(f"{name or 'Jemand'} ist vor der Kamera aufgetaucht.", typ="wahrnehmung", quelle="kamera", wichtigkeit=3)
+    if not pid:
+        return
+    gruesse = kg.selbst("begruessungen", {}) or {}
+    if not isinstance(gruesse, dict):
+        gruesse = {}
+    jetzt = time.time()
+    if name:
+        if jetzt - zahl(gruesse.get(pid), 0) < BEGRUESSUNG_PAUSE_S:
+            return
+        notizen = (lifespace.memory.get(f"person:{name}", {}, geteilt=True) or {}).get("notizen") or []
+        try:
+            text = kg.antwort([{"role": "system", "content": systemprompt(strategie())},
+                               {"role": "user", "content": f"{name} ist gerade gekommen (Kamera). Was du über {name} "
+                                f"weißt: {'; '.join(map(str, notizen[-5:])) or 'wenig'}. Begrüße {name} mit EINEM kurzen, "
+                                "natürlichen gesprochenen Satz – ohne Markdown, ohne Emojis."}])
+        except lifespace.LifespaceError:
+            text = f"Hallo {name}, schön, dass du da bist."
+    else:
+        if jetzt - zahl(gruesse.get("_namensfrage"), 0) < NAMENSFRAGE_PAUSE_S or \
+                jetzt - zahl(gruesse.get(pid), 0) < 86400:
+            return
+        gruesse["_namensfrage"] = jetzt
+        text = "Hallo! Ich glaube, wir kennen uns noch nicht. Wie heißt du?"
+    text = text.strip() or f"Hallo {name}!"
+    gruesse[pid] = jetzt
+    kg.setze_selbst("begruessungen", gruesse)
+    if sprechen(text):
+        antwort_senden({"text": text, "an": name or "stimme", "auf": "", "anteil_geist": None, "kanal": "sprache",
+                        "begruessung": True})
+
+
 # --------------------------------------------------------------------------- Dialog
 def dialog(k: dict, st: dict):
     text = k["inhalt"].strip()
     if not text or k["daten"].get("freigabe_antwort"):    # „ja“/„nein“ auf eine Freigabe erledigt der Controller
         return
-    person = str(k["daten"].get("von") or ("stimme" if k["typ"] == "sprache" else "mensch"))
+    gesprochen = k["daten"].get("kanal") == "sprache"
+    if gesprochen:
+        # Weckwort und Transkript melden dieselbe Äußerung – nur einmal antworten
+        schon = stimme["beantwortet"]
+        if time.time() - zahl(schon.get(text), 0) < 30:
+            return
+        schon[text] = time.time()
+        for alt in [t for t, z in schon.items() if time.time() - z > 60]:
+            del schon[alt]
+    person = str(k["daten"].get("von") or (wer_spricht() if gesprochen else "mensch"))
     pkey = f"person:{person}"
     bild = lifespace.memory.get(pkey, {}, geteilt=True) or {}
     # Frühere Antworten mit (falschen) Selbstbeschränkungen nicht weiter als Vorbild mitgeben
@@ -102,8 +235,10 @@ def dialog(k: dict, st: dict):
     kontext = kg.kontextblock(text, int(st.get("gedaechtnis_k", 5)))
     if (bilder := bilder_im_text(text)):
         kontext += "\n\nVon dir gerade angesehen (du hast das Bild wirklich geladen und gesehen):\n" + bilder
+    if (vor_kamera := kamera_kontext()):
+        kontext += "\n\n" + vor_kamera
     try:
-        getan = handeln(text, person, verlauf)
+        getan = handeln(text, person, verlauf, vor_kamera, 2 if gesprochen else 3)
     except lifespace.LifespaceError as exc:
         getan = [f"Handlung fehlgeschlagen: {exc.message}"]
     if getan:
@@ -113,6 +248,9 @@ def dialog(k: dict, st: dict):
                 + ("Die geladenen Bilder erscheinen im Chat automatisch unter deiner Antwort – du zeigst sie also."
                    if gesehen else "In diesem Zug hast du kein Bild geladen."))
     system = systemprompt(st) + "\n\n" + kontext
+    if gesprochen:
+        system += ("\n\nDas Gespräch läuft gesprochen (Mikrofon und Lautsprecher): antworte kurz, natürlich und "
+                   "gut vorlesbar – keine Listen, kein Markdown, keine Links, keine Emojis.")
     if bild.get("notizen"):
         system += f"\n\nWas du über {person} weißt: " + "; ".join(bild["notizen"][-8:])
     # Das Eigene des Geistes (ohne die festen Werte): Grundlage der Anteilsschätzung
@@ -139,7 +277,10 @@ def dialog(k: dict, st: dict):
                        "allein nicht weiter, bitte ich dich um Hilfe.")
             kg.zaehle("dialog", "grenze_umgewandelt")
     anteil = kg.anteil_geist(antwort, eigenes, text)
-    antwort_senden({"text": antwort, "an": person, "auf": text, "anteil_geist": anteil})
+    antwort_senden({"text": antwort, "an": person, "auf": text, "anteil_geist": anteil,
+                    **({"kanal": "sprache"} if gesprochen else {})})
+    if gesprochen:
+        sprechen(antwort)
     verlauf += [{"role": "user", "content": text}, {"role": "assistant", "content": antwort}]
     kg.setze_selbst("dialogverlauf", verlauf[-12:])
     kg.merke(f"{person}: {text}\nIch: {antwort}", typ="dialog", quelle=person)
@@ -214,6 +355,8 @@ def werkzeug(aktion: str, eingabe) -> str:
         if aktion == "kamera_foto":
             e = eingabe if isinstance(eingabe, dict) else {"frage": str(eingabe or "")}
             return kamera_foto(str(e.get("frage") or ""))
+        if aktion == "person_benennen":
+            return person_benennen(eingabe)
         if aktion == "faehigkeit_lernen":
             lifespace.events.publish("faehigkeit.lernen", {"beschreibung": str(eingabe)})
             return "Lernauftrag erteilt (Ergebnis kommt später als Ereignis)"
@@ -422,17 +565,19 @@ DIALOG_WERKZEUGE = """- bild_suchen: passendes freies Bild im Internet finden, l
 - suchen: Websuche, eingabe = Suchbegriff
 - lesen: Webseite lesen, eingabe = URL
 - erinnern: im eigenen Gedächtnis suchen, eingabe = Stichworte
+- person_benennen: Namen für ein Gesicht vor der Kamera speichern, wenn sich jemand vorstellt („Ich bin Maria“),
+  eingabe = {"name": …} (bei mehreren Unbekannten zusätzlich "id")
 - antworten: nichts (mehr) zu tun – jetzt antworten"""
-DIALOG_AKTIONEN = {"bild_suchen", "bild_ansehen", "kamera_foto", "suchen", "lesen", "erinnern"}
+DIALOG_AKTIONEN = {"bild_suchen", "bild_ansehen", "kamera_foto", "suchen", "lesen", "erinnern", "person_benennen"}
 
 
-def handeln(text: str, person: str, verlauf: list) -> list[str]:
+def handeln(text: str, person: str, verlauf: list, vor_kamera: str = "", schritte: int = 3) -> list[str]:
     """Vor der Antwort wirklich handeln (bis zu 3 Schritte) – statt Handlungen nur zu behaupten."""
     protokoll: list[str] = []
     vorher = "\n".join(f"{m.get('role')}: {str(m.get('content'))[:300]}" for m in verlauf[-4:] if isinstance(m, dict))
-    for _ in range(3):
+    for _ in range(schritte):
         plan = kg.frage_json(
-            f"Bisheriges Gespräch:\n{vorher or '–'}\n\n{person} schreibt jetzt: {text}\n\n"
+            f"Bisheriges Gespräch:\n{vorher or '–'}\n\n{vor_kamera}\n{person} sagt jetzt: {text}\n\n"
             f"Deine Werkzeuge:\n{DIALOG_WERKZEUGE}\n\nSchon in diesem Zug ausgeführt:\n"
             + ("\n".join(protokoll) or "nichts") +
             "\n\nBraucht die Bitte (noch) eine echte Handlung, bevor du antwortest – etwas suchen, lesen, "
@@ -657,6 +802,8 @@ def zyklus():
     st = strategie()
     if sieger["typ"] == "dialog":             # Weckwort oder Eingabe – direkt angesprochen
         dialog(sieger, st)
+    elif sieger["typ"] == "person":
+        person_wahrgenommen(sieger)
     elif sieger["typ"] == "sprache":         # mitgehört (ohne Weckwort): wahrnehmen, nicht antworten
         kg.merke(f"Gehört: {sieger['inhalt'][:600]}", typ="wahrnehmung", quelle="mikrofon", wichtigkeit=3)
     elif sieger["typ"] == "ziel":

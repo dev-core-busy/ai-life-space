@@ -35,6 +35,7 @@ from .packages import PackageError, Packages
 from .sandbox import SandboxError, SandboxManager
 from .store import SHARED, Store, StoreError
 from .updater import RESTART_EXIT_CODE, UpdateError, Updater
+from .vision import VisionFehler
 
 log = logging.getLogger("controller")
 MOUNT_CHECK_INTERVAL = 5.0
@@ -203,6 +204,8 @@ class Controller:
                 self.store.dialog_add(event, self.cfg.data_dir / "dialog-bilder")
             except Exception:  # noqa: BLE001 – der Verlauf darf die Zustellung nie stören
                 log.exception("Gesprächsverlauf speichern")
+        if event["topic"] in ("person.kommt", "person.da") and (event.get("von") or "").split("@")[0] == "anwesenheit":
+            self.approvals.kontakt()                     # Mensch vor der Kamera: in Reichweite
         if event["topic"] == "mikrofon.transkript":      # Sprache: Mensch in Reichweite, evtl. Freigabe-Antwort
             self.approvals.kontakt()
             text = str((event.get("data") or {}).get("text") or "")
@@ -433,11 +436,13 @@ class Controller:
             "mikrofon.transkribieren": self._hw_record_stt,
             "stt.transkribieren": self._hw_stt,
             "lautsprecher.abspielen": self._hw_play,
+            "lautsprecher.sagen": self._hw_sagen,
+            "vision.analysieren": self._hw_vision,
         }
 
     # Schnittstellen-Nutzung (Live-Anzeige je Skript)
     IFACES = {"llm": "LLM", "web": "Internet", "kamera": "Kamera", "mikrofon": "Mikrofon",
-              "stt": "STT", "lautsprecher": "Lautsprecher"}
+              "stt": "STT", "lautsprecher": "Lautsprecher", "vision": "Bildanalyse"}
 
     def _audit_ipc(self, script, method, status, duration_ms, detail=None):
         self.audit.ipc(script, method, status, duration_ms, detail)
@@ -527,6 +532,35 @@ class Controller:
                 float(params.get("lautstaerke", 1.0)), bool(params.get("warten", True)))
         except (HardwareError, ValueError) as exc:
             raise self._hw(exc) from exc
+
+    async def _hw_sagen(self, ctx, params):
+        self._mark(ctx, "Lautsprecher")
+        text = str(params.get("text") or "").strip()
+        if not text:
+            raise RpcError(protocol.INVALID_PARAMS, "text fehlt")
+        try:
+            return await self.hardware.sagen(text[:20000], ctx.script or "web", int(params.get("prioritaet", 3)),
+                                             bool(params.get("warten", True)))
+        except HardwareError as exc:
+            raise self._hw(exc) from exc
+
+    async def _hw_vision(self, ctx, params):
+        """Personen und Gesichter im übergebenen Bild bzw. im aktuellen Kamerabild."""
+        self._mark(ctx, "Bildanalyse")
+        try:
+            if params.get("jpeg_base64"):
+                jpg, ts = base64.b64decode(str(params["jpeg_base64"]), validate=True), time.time()
+            else:
+                self._mark(ctx, "Kamera")
+                jpg = await self.hardware.kamera.snapshot()
+                ts = self.hardware.kamera.last_ts
+            out = await self.hardware.vision.analysieren(jpg, bool(params.get("personen", True)),
+                                                        bool(params.get("gesichter", True)))
+        except (HardwareError, VisionFehler, ValueError) as exc:
+            raise self._hw(exc) from exc
+        if params.get("bild"):
+            out["jpeg_base64"] = base64.b64encode(jpg).decode()
+        return {**out, "ts": ts}
 
     # Internet
     async def _web_fetch(self, ctx, params):
@@ -806,6 +840,12 @@ class Controller:
             "mikrofon.test": self._a_mic_test,
             "lautsprecher.testton": self._a_testtone,
             "lautsprecher.stopp": self._a_speaker_stop,
+            "lautsprecher.sagen": self._hw_sagen,
+            "vision.analysieren": self._hw_vision,
+            "modelle.laden": self._a_modelle_laden,
+            "personen.liste": self._a_personen,
+            "personen.benennen": self._a_person_benennen,
+            "personen.loeschen": self._a_person_loeschen,
             "stt.transkribieren": self._hw_stt,
             "stt.zertifikat_holen": self._a_stt_cert,
         }
@@ -860,6 +900,58 @@ class Controller:
 
     async def _a_speaker_stop(self, ctx, params):
         return {"gestoppt": await self.hardware.lautsprecher.stop_current()}
+
+    async def _a_modelle_laden(self, ctx, params):
+        """Modell im Hintergrund laden (Fortschritt über hardware.status → modelle)."""
+        from .modelle import KATALOG
+        name = str(params.get("name") or "")
+        if name not in KATALOG:
+            raise RpcError(protocol.INVALID_PARAMS, f"Unbekanntes Modell: {name}")
+
+        async def laden():
+            try:
+                await self.hardware.modelle.sicherstellen(name)
+            except Exception:  # noqa: BLE001 – Fehler steht im Modellzustand
+                log.exception("Modell %s laden", name)
+        self._tasks.append(asyncio.create_task(laden(), name=f"modell-{name}"))
+        return {"gestartet": name}
+
+    # Personen: Gesichtsdaten des Skripts „anwesenheit“ im geteilten Gedächtnis (gesicht:<id>)
+    async def _a_personen(self, ctx, params):
+        out = []
+        for k in self.store.mem_keys(SHARED, "gesicht:"):
+            p = self.store.mem_get(SHARED, k)
+            if not isinstance(p, dict):
+                continue
+            merkmale = p.get("merkmale")
+            out.append({"id": k.split(":", 1)[1], "name": str(p.get("name") or ""),
+                        "bild": p.get("bild") if isinstance(p.get("bild"), str) else "",
+                        "erstellt": p.get("erstellt"), "zuletzt": p.get("zuletzt"),
+                        "gesehen": p.get("gesehen") if isinstance(p.get("gesehen"), int) else 0,
+                        "proben": len(merkmale) if isinstance(merkmale, list) else 0})
+        out.sort(key=lambda p: -(p["zuletzt"] if isinstance(p["zuletzt"], (int, float)) else 0))
+        zustand = self.store.mem_get(SHARED, "anwesenheit")
+        return {"personen": out, "anwesenheit": zustand if isinstance(zustand, dict) else None}
+
+    def _gesicht(self, params) -> tuple[str, dict]:
+        pid = str(params.get("id") or "")
+        p = self.store.mem_get(SHARED, f"gesicht:{pid}") if pid else None
+        if not isinstance(p, dict):
+            raise RpcError(protocol.INVALID_PARAMS, f"Unbekannte Person: {pid}")
+        return f"gesicht:{pid}", p
+
+    async def _a_person_benennen(self, ctx, params):
+        key, p = self._gesicht(params)
+        p["name"] = str(params.get("name") or "").strip()[:80]
+        p["benannt_von"] = "mensch"
+        self.store.mem_set(SHARED, key, p)
+        return {"id": key.split(":", 1)[1], "name": p["name"]}
+
+    async def _a_person_loeschen(self, ctx, params):
+        """Gesichtsdaten wirklich löschen (biometrische Daten – kein Archiv)."""
+        key, _ = self._gesicht(params)
+        self.store.mem_delete(SHARED, key)
+        return {"geloescht": key.split(":", 1)[1]}
 
     WEB_ABFRAGEN = frozenset({"controller.status", "events.recent", "script.logs", "geist.zustand", "dashboard.daten",
                               "dialog.verlauf", "freigabe.offen", "update.status", "audit.tail", "llm.verbrauch"})

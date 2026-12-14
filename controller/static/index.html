@@ -235,6 +235,13 @@
         <button class="btn primary" id="chat-send">Senden</button></div>
       <div class="muted" style="margin-top:6px">Antwortet nur, wenn das Skript <span class="mono">geist</span> läuft.</div>
     </div>
+    <div class="panel" id="p-personen">
+      <h2>Personen (Kamera)</h2>
+      <div class="muted">Gesichter, die das Skript <span class="mono">anwesenheit</span> ohne LLM erkannt hat. Namen vergibst du hier
+        oder der Geist im Gespräch („Ich bin …“). Löschen entfernt die Gesichtsdaten endgültig.</div>
+      <div id="g-anwesend" style="margin-top:8px"></div>
+      <div id="g-personen" style="display:flex;flex-wrap:wrap;gap:12px;margin-top:10px"></div>
+    </div>
     <div class="panel" id="p-indikatoren">
       <h2>Funktionale Bewusstseins-Indikatoren</h2>
       <div class="muted">Architektur-Eigenschaften, die führende Bewusstseinstheorien für notwendig halten
@@ -530,7 +537,8 @@
         <h2>Spracherkennung (STT)</h2>
         <div class="muted" id="hw-stt-st"></div>
         <form class="grid" data-hw="stt" style="margin-top:12px" autocomplete="off">
-          <label>Anbieter</label><select name="anbieter"><option value="">keiner</option><option value="fern">Fern-Dienst (WebSocket, wie jarvis)</option><option value="openai">OpenAI-kompatibel (Whisper-API)</option><option value="fake">Test (fake)</option></select>
+          <label>Anbieter</label><select name="anbieter"><option value="">keiner</option><option value="fern">Fern-Dienst (WebSocket, wie jarvis)</option><option value="openai">OpenAI-kompatibel (Whisper-API)</option><option value="lokal">Lokal (faster-whisper, ohne Netz)</option><option value="fake">Test (fake)</option></select>
+          <label>Lokales Modell</label><select name="lokal_modell" title="größer = genauer, aber langsamer und mehr Speicher (small ≈ 0,9 GB RAM, medium ≈ 2 GB)"><option>tiny</option><option>base</option><option>small</option><option>medium</option><option>large-v3</option></select>
           <label>Adresse</label><input name="url" placeholder="wss://…/ws/stt oder https://…/v1">
           <label>Token</label><input name="token" type="password" placeholder="leer = unverändert">
           <label>Sprache</label><input name="sprache" placeholder="de">
@@ -540,6 +548,32 @@
           <label>Timeout (s)</label><input name="timeout" type="number">
         </form>
         <div class="row" style="margin-top:12px"><button class="btn primary" data-save="stt">Speichern</button></div>
+      </div>
+      <div class="panel" id="p-tts">
+        <h2>Sprachausgabe (TTS)</h2>
+        <div class="muted" id="hw-tts-st"></div>
+        <form class="grid" data-hw="tts" style="margin-top:12px" autocomplete="off">
+          <label>Aktiv</label><input name="aktiv" type="checkbox">
+          <label>Stimme</label><select name="stimme"><option value="de_DE-thorsten-high">Thorsten (Deutsch, hohe Qualität)</option></select>
+          <label>Sprechtempo</label><input name="tempo" type="number" step="0.05" min="0.5" max="2" title="1.0 = normal, größer = schneller">
+        </form>
+        <div class="row" style="margin-top:12px"><button class="btn primary" data-save="tts">Speichern</button>
+          <input id="hw-tts-text" value="Hallo, ich bin der Geist. Ich kann jetzt sprechen." style="flex:1">
+          <button class="btn" id="hw-tts-test">Sprechen</button></div>
+        <div class="muted" style="margin-top:6px">Lokal mit Piper, ohne Netz. Die Stimme (≈ 115 MB) lädt beim ersten Gebrauch. Braucht einen aktiven Lautsprecher.</div>
+      </div>
+      <div class="panel" id="p-vision">
+        <h2>Bildanalyse (Personen, Gesichter)</h2>
+        <div class="muted" id="hw-vision-st"></div>
+        <form class="grid" data-hw="vision" style="margin-top:12px" autocomplete="off">
+          <label>Aktiv</label><input name="aktiv" type="checkbox">
+        </form>
+        <div class="row" style="margin-top:12px"><button class="btn primary" data-save="vision">Speichern</button>
+          <button class="btn" id="hw-vision-test">Kamerabild analysieren</button></div>
+        <div id="hw-vision-res" style="margin-top:8px"></div>
+        <canvas id="hw-vision-bild" style="display:none;max-width:100%;margin-top:8px;border-radius:6px"></canvas>
+        <div class="muted" style="margin-top:6px">Ohne LLM, lokal mit OpenCV: YOLOX (Personen), YuNet (Gesichter), SFace (Wiedererkennung).
+          Modelle (≈ 75 MB) laden beim ersten Gebrauch. Wer da ist, ermittelt das Skript <span class="mono">anwesenheit</span>.</div>
       </div>
       </div>
     </div>
@@ -1347,6 +1381,8 @@ $("#in-filter").onkeydown = e => { if (e.key === "Enter") loadInternet(); };
 let chatStand = "";
 let chatTexte = [];
 const IKON_WIEDERHOLEN = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>';
+const IKON_MIKROFON = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="22"/></svg>';
+const IKON_LAUTSPRECHER = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/></svg>';
 const IKON_EDITIEREN = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.83 2.83 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>';
 function bilderHtml(bilder) {
   if (!Array.isArray(bilder) || !bilder.length) return "";
@@ -1449,15 +1485,18 @@ async function loadChat() {
   const box = $("#chat"), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 10;
   box.innerHTML = msgs.map((e, i) => {
     const mine = e.topic === "dialog.eingabe", d = e.data || {}, a = d.anteil_geist;
+    const gesprochen = !mine && d.kanal === "sprache" && d.auf
+      ? `<div style="align-self:flex-end;max-width:75%;padding:8px 12px;border-radius:10px;background:var(--accent);color:#fff;border:1px solid var(--line);white-space:pre-wrap;opacity:.85" title="gesprochen (Mikrofon)">${IKON_MIKROFON} ${esc(d.auf)}
+      <div style="font-size:11px;opacity:.7;margin-top:2px">${fmtTime(e.ts)} · gesprochen</div></div>` : "";
     const balken = !mine && typeof a === "number"
       ? `<span class="anteil" title="Geschätzt: ${Math.round(a * 100)} % des Inhalts stützen sich auf das Eigene des Geistes (Erinnerungen, Einsichten, Selbstbild, innerer Zustand, bisheriges Gespräch), ${100 - Math.round(a * 100)} % stammen aus dem Allgemeinwissen des LLM."><span style="width:${Math.round(a * 100)}%"></span></span>
          <span style="margin-left:4px">Geist ${Math.round(a * 100)} %</span>` : "";
     const knoepfe = mine && d.text ? `<div class="chat-aktionen">
       <button type="button" class="chat-ikon" data-aktion="wiederholen" data-i="${i}" title="Wiederholen" aria-label="Wiederholen">${IKON_WIEDERHOLEN}</button>
       <button type="button" class="chat-ikon" data-aktion="editieren" data-i="${i}" title="Editieren" aria-label="Editieren">${IKON_EDITIEREN}</button></div>` : "";
-    return `${knoepfe}<div style="align-self:${mine ? "flex-end" : "flex-start"};max-width:75%;padding:8px 12px;border-radius:10px;${knoepfe ? "margin-top:-6px;" : ""}
+    return `${gesprochen}${knoepfe}<div style="align-self:${mine ? "flex-end" : "flex-start"};max-width:75%;padding:8px 12px;border-radius:10px;${knoepfe ? "margin-top:-6px;" : ""}
       background:${mine ? "var(--accent)" : "var(--bg)"};color:${mine ? "#fff" : "var(--text)"};border:1px solid var(--line);${mine ? "white-space:pre-wrap" : ""}">${mine ? esc(d.text || "") : `<div class="md">${md(d.text || "")}</div>`}${bilderHtml(d.bilder)}
-      <div style="font-size:11px;opacity:.7;margin-top:2px;display:flex;align-items:center">${fmtTime(e.ts)}${balken}</div></div>`;
+      <div style="font-size:11px;opacity:.7;margin-top:2px;display:flex;align-items:center">${fmtTime(e.ts)}${d.kanal === "sprache" ? `<span style="margin-left:6px" title="auch gesprochen">${IKON_LAUTSPRECHER}</span>` : ""}${balken}</div></div>`;
   }).join("") || '<div class="muted">Noch kein Gespräch</div>';
   chatTexte = msgs.map(e => String((e.data || {}).text || ""));
   if (atEnd || !box.dataset.geladen) box.scrollTop = box.scrollHeight;
@@ -1468,8 +1507,35 @@ function balken(wert) {
   return `<div style="background:var(--line);border-radius:4px;height:8px;width:160px;display:inline-block;vertical-align:middle">
     <div style="background:var(--accent);height:8px;border-radius:4px;width:${w}%"></div></div> <span class="muted">${w} %</span>`;
 }
+async function loadPersonen() {
+  const r = await rpc("personen.liste").catch(() => null);
+  if (!r) return;
+  const a = r.anwesenheit, frisch = a && Date.now() / 1000 - (a.aktualisiert || 0) < 30;
+  $("#g-anwesend").innerHTML = !a ? '<span class="muted">Das Skript <span class="mono">anwesenheit</span> hat noch nichts gemeldet (Bildanalyse und Kamera aktiv?).</span>'
+    : !frisch ? `<span class="muted">Keine aktuelle Meldung (zuletzt ${fmtTime(a.aktualisiert)}).</span>`
+    : a.anwesend ? `<span class="badge ok">jemand da</span> seit ${fmtTime(a.seit)} · ${esc(a.koerper)} Person(en) im Bild` +
+        ((a.personen || []).length ? " · erkannt: " + a.personen.map(p => esc(p.name || "unbekannt (" + p.id + ")")).join(", ") : "")
+    : '<span class="badge">niemand da</span>';
+  $("#g-personen").innerHTML = (r.personen || []).map(p => `<div style="width:150px;border:1px solid var(--line);border-radius:8px;padding:8px">
+      ${p.bild ? `<img src="data:image/jpeg;base64,${esc(p.bild)}" alt="" style="width:100%;border-radius:6px;display:block">` : ""}
+      <input data-person="${esc(p.id)}" value="${esc(p.name)}" placeholder="Name …" style="width:100%;margin-top:6px">
+      <div class="muted" style="font-size:11px;margin-top:4px">${esc(p.id)} · ${esc(p.gesehen)}× gesehen · ${esc(p.proben)} Proben<br>zuletzt ${fmtTime(p.zuletzt)}</div>
+      <div class="row" style="margin-top:4px"><button class="btn" data-person-speichern="${esc(p.id)}">Speichern</button>
+        <button class="btn" data-person-loeschen="${esc(p.id)}" title="Gesichtsdaten endgültig löschen">Löschen</button></div></div>`).join("")
+    || '<span class="muted">Noch keine Gesichter gespeichert.</span>';
+}
+$("#g-personen").addEventListener("click", async ev => {
+  const s = ev.target.closest("[data-person-speichern]"), l = ev.target.closest("[data-person-loeschen]");
+  if (s) {
+    const id = s.dataset.personSpeichern, name = $(`input[data-person="${CSS.escape(id)}"]`).value.trim();
+    if (await act(() => rpc("personen.benennen", {id, name}), "Name gespeichert")) loadPersonen();
+  } else if (l && confirm("Gesichtsdaten dieser Person endgültig löschen?")) {
+    if (await act(() => rpc("personen.loeschen", {id: l.dataset.personLoeschen}), "Gelöscht")) loadPersonen();
+  }
+});
 async function loadGeist() {
   loadChat();
+  if (!document.activeElement?.dataset?.person) loadPersonen();
   const g = await act(() => rpc("geist.zustand"));
   if (!g) return;
   const ST = {kausal: "ok", nominell: "warn", fehlt: "err"};
@@ -1549,7 +1615,12 @@ async function loadHardware() {
       + (st.lautsprecher.warteschlange ? ` · ${st.lautsprecher.warteschlange} in der Warteschlange` : "");
     if (st.browser && st.browser.verbunden && !(GER.ws && GER.ws.readyState === 1))
       $("#ger-st").textContent = `Ein anderer Browser dient als Gerät: ${st.browser.name || "?"} (${st.browser.geraete.join(", ")}) – „Verbinden“ übernimmt.`;
-    $("#hw-stt-st").textContent = `Anbieter: ${st.stt.anbieter}${st.stt.url ? " · " + st.stt.url : ""}${st.stt.token_gesetzt ? " · Token gesetzt" : ""}${st.stt.letzter_fehler ? " · letzter Fehler: " + st.stt.letzter_fehler : ""}`;
+    const mod = st.modelle || {}, ld = n => mod[n] ? (mod[n].vorhanden ? "Modell vorhanden" : mod[n].zustand === "laedt" ? `Modell lädt (${mod[n].mb} MB) …` : `Modell noch nicht geladen (${mod[n].mb} MB)`) + (String(mod[n].zustand || "").startsWith("fehler") ? " · " + mod[n].zustand : "") : "";
+    if (st.tts) $("#hw-tts-st").textContent = (st.tts.aktiv ? "aktiv" : "nicht aktiviert") + (st.tts.installiert ? "" : " · piper-tts fehlt (Image neu bauen)")
+      + " · " + ld("stimme:" + st.tts.stimme) + (st.tts.geladen ? " · geladen" : "") + (st.tts.fehler ? " · Fehler: " + st.tts.fehler : "");
+    if (st.vision) $("#hw-vision-st").textContent = (st.vision.aktiv ? "aktiv" : "nicht aktiviert") + (st.vision.installiert ? "" : " · OpenCV fehlt (Image neu bauen)")
+      + " · " + ld("vision") + (st.vision.geladen ? ` · läuft · ${st.vision.analysen} Analysen, zuletzt ${st.vision.letzte_ms} ms` : "") + (st.vision.fehler ? " · Fehler: " + st.vision.fehler : "");
+    $("#hw-stt-st").textContent = `Anbieter: ${st.stt.anbieter}${st.stt.anbieter === "lokal" ? " · Modell " + st.stt.lokal_modell + (st.stt.lokal_geladen ? " (geladen)" : "") : ""}${st.stt.url ? " · " + st.stt.url : ""}${st.stt.token_gesetzt ? " · Token gesetzt" : ""}${st.stt.letzter_fehler ? " · letzter Fehler: " + st.stt.letzter_fehler : ""}`;
   }
   if (c) document.querySelectorAll("form[data-hw]").forEach(f => fillForm(f, c[f.dataset.hw] || {}));
 }
@@ -1577,6 +1648,26 @@ $("#hw-stt-cert").onclick = async () => {
   if (await act(() => rpc("stt.zertifikat_holen", {bestaetigen: r.fingerprint, ...(url ? {url} : {})}), "Zertifikat übernommen")) loadHardware();
 };
 $("#hw-ton").onclick = () => act(() => rpc("lautsprecher.testton"), "Testton eingereiht");
+$("#hw-tts-test").onclick = async () => {
+  const text = $("#hw-tts-text").value.trim();
+  if (text && await act(() => rpc("lautsprecher.sagen", {text, warten: false}), "Wird gesprochen")) loadHardware();
+};
+$("#hw-vision-test").onclick = async () => {
+  const b = $("#hw-vision-test"); b.disabled = true; $("#hw-vision-res").textContent = "analysiere … (beim ersten Mal werden die Modelle geladen)";
+  const r = await act(() => rpc("vision.analysieren", {bild: true}));
+  b.disabled = false; loadHardware();
+  if (!r) return $("#hw-vision-res").textContent = "";
+  $("#hw-vision-res").textContent = `${r.personen.length} Person(en), ${r.gesichter.length} Gesicht(er) · ${r.dauer_ms} ms`;
+  const img = new Image();
+  img.onload = () => {
+    const c = $("#hw-vision-bild"), g = c.getContext("2d");
+    c.width = img.width; c.height = img.height; g.drawImage(img, 0, 0); g.lineWidth = 2; g.font = "13px sans-serif";
+    for (const p of r.personen) { g.strokeStyle = "#3b82f6"; g.strokeRect(...p.box); g.fillStyle = "#3b82f6"; g.fillText(`Person ${Math.round(p.konfidenz * 100)} %`, p.box[0] + 3, p.box[1] + 14); }
+    for (const f of r.gesichter) { g.strokeStyle = "#22c55e"; g.strokeRect(...f.box); g.fillStyle = "#22c55e"; g.fillText(`Gesicht ${Math.round(f.konfidenz * 100)} %`, f.box[0] + 3, f.box[1] - 4); }
+    c.style.display = "block";
+  };
+  img.src = "data:image/jpeg;base64," + r.jpeg_base64;
+};
 
 // Dieser Browser als Gerät (WS /api/geraet): Ton als PCM 16 kHz, Bilder als JPEG + 64×48-Graubild
 const GER = {ws: null, stream: null, ctx: null, timer: null, quelle: null, kopf: null, bedarf: {}, gewollt: false,

@@ -1,0 +1,10 @@
+einstiegspunkt: main.py
+ziel: Wer ist da? Personen und Gesichter vor der Kamera ohne LLM erkennen, Menschen wiedererkennen und Kommen/Gehen melden
+messwert: Treffsicherheit der Gesichtszuordnung im Prüfstand (test.py) – richtig zugeordnet, nicht verwechselt, nicht doppelt angelegt
+test: test.py
+messwert_richtung: hoch
+test_timeout: 120
+autostart: true
+neustart: immer
+max_neustarts: 10
+limits: {ram_mb: 512}

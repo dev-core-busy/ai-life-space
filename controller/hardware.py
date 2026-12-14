@@ -35,6 +35,11 @@ from pathlib import Path
 
 import httpx
 
+from .modelle import WHISPER, Modelle
+from .tts import TTS, TTSConfig, TTSFehler
+from .vision import Vision, VisionConfig
+from .worker import Worker, WorkerFehler
+
 log = logging.getLogger(__name__)
 
 RATE = 16000                       # Mikrofon/STT: PCM s16le, mono, 16 kHz
@@ -46,7 +51,8 @@ CAMERA_SOURCES = ("sim", "v4l2", "browser")
 BROWSER_GERAETE = ("mikrofon", "kamera", "lautsprecher")
 BROWSER_TIMEOUT_S = 5.0            # so lange ohne Daten vom Browser → Gerät meldet einen Fehler
 B_TON, B_JPEG, B_GRAU = 1, 2, 3    # Binärrahmen vom Browser: 1 Byte Art + Nutzdaten
-STT_PROVIDERS = ("", "fern", "openai", "fake")
+STT_PROVIDERS = ("", "fern", "openai", "lokal", "fake")
+NACHLAUF_S = 0.8                   # so lange nach einer Wiedergabe hört das Mikrofon nicht hin (Echo)
 
 
 class HardwareError(Exception):
@@ -108,8 +114,9 @@ class LautsprecherConfig:
 
 @dataclass
 class STTConfig:
-    anbieter: str = ""             # "" (keins) | fern | openai | fake
+    anbieter: str = ""             # "" (keins) | fern | openai | lokal | fake
     url: str = ""                  # fern: ws(s)://…   openai: https://…/v1
+    lokal_modell: str = "small"    # lokal (faster-whisper): tiny | base | small | medium | large-v3
     token: str = ""                # aus secrets.toml [stt]
     sprache: str = "de"
     modell: str = "whisper-1"      # nur openai
@@ -119,6 +126,8 @@ class STTConfig:
     def __post_init__(self):
         if self.anbieter not in STT_PROVIDERS:
             raise ValueError(f"stt.anbieter muss {', '.join(p or '\"\"' for p in STT_PROVIDERS)} sein")
+        if self.lokal_modell not in WHISPER:
+            raise ValueError(f"stt.lokal_modell muss {', '.join(WHISPER)} sein")
 
 
 @dataclass
@@ -127,6 +136,8 @@ class HardwareConfig:
     kamera: KameraConfig = field(default_factory=KameraConfig)
     lautsprecher: LautsprecherConfig = field(default_factory=LautsprecherConfig)
     stt: STTConfig = field(default_factory=STTConfig)
+    tts: TTSConfig = field(default_factory=TTSConfig)
+    vision: VisionConfig = field(default_factory=VisionConfig)
 
 
 # --------------------------------------------------------------------------- Audio-Helfer
@@ -379,6 +390,7 @@ class Mikrofon:
         self.cfg = cfg
         self.fan = _Fanout(200)
         self.on_utterance = on_utterance       # async (pcm) – vom Hub (VAD → STT → Ereignisse)
+        self.stumm = lambda: False             # Lautsprecher spricht gerade → nicht hinhören (Echo)
         self.browser: BrowserGeraete | None = None
         self.quelle_laufend: str | None = None
         self._wechsel = False
@@ -457,7 +469,9 @@ class Mikrofon:
             async for chunk in self._chunks(self.quelle_laufend):
                 self.pegel = rms(chunk)
                 self.fan.push(chunk)
-                if self.cfg.zuhoeren and self.on_utterance:
+                if self.cfg.zuhoeren and self.on_utterance and self.stumm():
+                    speech, silence_ms, speech_ms = bytearray(), 0, 0
+                elif self.cfg.zuhoeren and self.on_utterance:
                     loud = self.pegel >= self.cfg.sprach_schwelle
                     if loud or speech:
                         speech += chunk
@@ -741,6 +755,11 @@ class Lautsprecher:
         self._proc: asyncio.subprocess.Process | None = None
         self.current: dict | None = None
         self.played: list[dict] = []           # Protokoll der letzten Wiedergaben
+        self.ende = 0.0                        # monotonic: Ende der letzten Wiedergabe
+
+    def spricht(self) -> bool:
+        """Wiedergabe läuft, wartet oder ist gerade erst zu Ende (Nachhall)."""
+        return bool(self.current) or not self.queue.empty() or time.monotonic() - self.ende < NACHLAUF_S
 
     def status(self) -> dict:
         return {"aktiv": self.cfg.aktiv, "quelle": self.cfg.quelle, "lautstaerke": self.cfg.lautstaerke,
@@ -786,6 +805,7 @@ class Lautsprecher:
                     item.done.set_exception(HardwareError(f"Wiedergabe fehlgeschlagen: {exc}"))
             finally:
                 self.current = None
+                self.ende = time.monotonic()
 
     async def _output(self, pcm: bytes, volume: float):
         quelle = effektive_quelle(self.cfg, "lautsprecher", self.browser)
@@ -832,13 +852,41 @@ class Lautsprecher:
 
 # --------------------------------------------------------------------------- STT
 class STT:
-    def __init__(self, cfg: STTConfig):
+    def __init__(self, cfg: STTConfig, modelle: Modelle | None = None):
         self.cfg = cfg
+        self.modelle = modelle
         self.letzter_fehler = ""
+        self._lokal: Worker | None = None
 
     def status(self) -> dict:
         return {"anbieter": self.cfg.anbieter or "keiner", "url": self.cfg.url, "sprache": self.cfg.sprache,
+                "lokal_modell": self.cfg.lokal_modell, "lokal_geladen": bool(self._lokal and self._lokal.laeuft),
                 "token_gesetzt": bool(self.cfg.token), "letzter_fehler": self.letzter_fehler}
+
+    async def _lokal_erkennen(self, pcm: bytes, sprache: str | None) -> str:
+        """faster-whisper im Hilfsprozess; das Modell lädt beim ersten Gebrauch (feste Revision)."""
+        import importlib.util
+        if importlib.util.find_spec("faster_whisper") is None:
+            raise HardwareError("faster-whisper ist nicht installiert (Image neu bauen oder Aktualisierung abwarten)")
+        if self.modelle is None:
+            raise HardwareError("Kein Modellverzeichnis")
+        args = [str(self.modelle.verzeichnis), self.cfg.lokal_modell, *WHISPER[self.cfg.lokal_modell]]
+        if self._lokal and self._lokal.args != args:
+            await self._lokal.stop()
+            self._lokal = None
+        if self._lokal is None:
+            # Erster Start lädt das Modell (bis ~1,5 GB) – großzügige Frist
+            self._lokal = Worker("controller.stt_worker", args, leerlauf_s=1800, timeout_s=900, name="Spracherkennung")
+        try:
+            out = await self._lokal.anfrage({"pcm_base64": base64.b64encode(pcm).decode(),
+                                             "sprache": sprache or self.cfg.sprache})
+        except WorkerFehler as exc:
+            raise HardwareError(f"Lokale Spracherkennung: {exc}") from exc
+        return str(out.get("text") or "")
+
+    async def stop(self):
+        if self._lokal:
+            await self._lokal.stop()
 
     async def transcribe(self, audio: bytes, sprache: str | None = None) -> str:
         if not self.cfg.anbieter:
@@ -851,6 +899,8 @@ class STT:
                 text = f"Erkannt: {len(pcm) / (RATE * 2):.1f} Sekunden"
             elif self.cfg.anbieter == "openai":
                 text = await self._openai(pcm, sprache)
+            elif self.cfg.anbieter == "lokal":
+                text = await self._lokal_erkennen(pcm, sprache)
             else:
                 text = await self._fern(pcm, sprache)
         except HardwareError as exc:
@@ -936,7 +986,11 @@ class HardwareHub:
     def __init__(self, cfg: HardwareConfig, data_dir: Path, publish=None):
         self.cfg = cfg
         self.publish = publish                 # async (topic, data)
-        self.stt = STT(cfg.stt)
+        self.modelle = Modelle(data_dir / "modelle")
+        self.stt = STT(cfg.stt, self.modelle)
+        self.tts = TTS(cfg.tts, self.modelle)
+        self.vision = Vision(cfg.vision, self.modelle)
+        self._sagen_lock = asyncio.Lock()
         self.mikrofon = Mikrofon(cfg.mikrofon, on_utterance=self._utterance)
         self.kamera = Kamera(cfg.kamera, on_motion=self._motion)
         self.lautsprecher = Lautsprecher(cfg.lautsprecher, data_dir / "lautsprecher")
@@ -944,12 +998,19 @@ class HardwareHub:
         self.browser.kamera = cfg.kamera
         for geraet in (self.mikrofon, self.kamera, self.lautsprecher):
             geraet.browser = self.browser
+        self.mikrofon.stumm = self.lautsprecher.spricht
 
     async def reconfigure(self, cfg: HardwareConfig):
         """Neue Einstellungen übernehmen; geänderte oder abgeschaltete Geräte neu öffnen bzw. schließen."""
         old = self.cfg
         self.cfg = cfg
         self.stt.cfg = cfg.stt
+        self.tts.cfg = cfg.tts
+        self.vision.cfg = cfg.vision
+        if not cfg.vision.aktiv:
+            await self.vision.stop()
+        if not cfg.tts.aktiv:
+            await self.tts.stop()
         self.lautsprecher.cfg = cfg.lautsprecher
         if old.mikrofon != cfg.mikrofon:
             await self.mikrofon.stop()
@@ -972,6 +1033,30 @@ class HardwareHub:
         await self.mikrofon.stop()
         await self.kamera.stop()
         await self.lautsprecher.stop()
+        await self.tts.stop()
+        await self.vision.stop()
+        await self.stt.stop()
+
+    async def sagen(self, text: str, script: str, prioritaet: int = 3, warten: bool = True) -> dict:
+        """Text sprechen: satzweise erzeugen und in die Warteschlange des Lautsprechers stellen.
+        Gleichzeitige Ansagen werden nacheinander gesprochen, nie verschränkt."""
+        if not self.cfg.lautsprecher.aktiv:
+            raise HardwareError("Lautsprecher ist nicht aktiviert")
+        start, dauer, letzte = time.monotonic(), 0.0, None
+        async with self._sagen_lock:
+            try:
+                async for wav in self.tts.saetze_erzeugen(text):
+                    info = await self.lautsprecher.play(wav, script, prioritaet, 1.0, False)
+                    dauer += info["dauer_s"]
+                    letzte = self.lautsprecher.queue.qsize()
+            except TTSFehler as exc:
+                raise HardwareError(str(exc)) from exc
+            if letzte is None:
+                return {"gesprochen": False, "dauer_s": 0}
+            if warten:                 # bis die Warteschlange leer und die letzte Wiedergabe beendet ist
+                while self.lautsprecher.current or not self.lautsprecher.queue.empty():
+                    await asyncio.sleep(0.05)
+        return {"gesprochen": True, "dauer_s": round(dauer, 2), "erzeugt_s": round(time.monotonic() - start, 2)}
 
     async def _browser_wechsel(self):
         """Browser verbunden oder getrennt: laufende Geräte mit geänderter Quelle neu öffnen."""
@@ -984,6 +1069,7 @@ class HardwareHub:
     def status(self) -> dict:
         return {"mikrofon": self.mikrofon.status(), "kamera": self.kamera.status(),
                 "lautsprecher": self.lautsprecher.status(), "stt": self.stt.status(),
+                "tts": self.tts.status(), "vision": self.vision.status(), "modelle": self.modelle.status(),
                 "browser": self.browser.status()}
 
     async def _emit(self, topic: str, data: dict):

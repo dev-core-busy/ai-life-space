@@ -1,0 +1,131 @@
+"""Lokale Modelle für Bildanalyse, Sprachausgabe und Spracherkennung.
+
+Der Controller lädt sie beim ersten Gebrauch nach ``data/modelle/`` – nur aus festen Quellen und nur
+mit passender SHA-256-Prüfsumme (Whisper: feste Revision des Hugging-Face-Repositorys). Skripte laden
+nie selbst Modelle; sie nutzen die Dienste des Controllers.
+
+Herkunft und Lizenzen:
+  YuNet (Gesichter finden), SFace (Gesichtsmerkmale), YOLOX-S (Personen finden) – OpenCV Zoo,
+  MIT bzw. Apache 2.0.  Stimme „thorsten“ – Piper-Stimmen, Datensatz CC0.  faster-whisper – MIT.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+
+import httpx
+
+log = logging.getLogger(__name__)
+
+ZOO = "https://github.com/opencv/opencv_zoo/raw/main/models"
+PIPER = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
+
+
+@dataclass(frozen=True)
+class Datei:
+    pfad: str          # relativ zu data/modelle
+    url: str
+    sha256: str
+    groesse: int
+
+
+KATALOG: dict[str, tuple[Datei, ...]] = {
+    "vision": (
+        Datei("vision/face_detection_yunet_2023mar.onnx",
+              f"{ZOO}/face_detection_yunet/face_detection_yunet_2023mar.onnx",
+              "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4", 232_589),
+        Datei("vision/face_recognition_sface_2021dec.onnx",
+              f"{ZOO}/face_recognition_sface/face_recognition_sface_2021dec.onnx",
+              "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79", 38_696_353),
+        Datei("vision/object_detection_yolox_2022nov.onnx",
+              f"{ZOO}/object_detection_yolox/object_detection_yolox_2022nov.onnx",
+              "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063", 35_858_002),
+    ),
+    "stimme:de_DE-thorsten-high": (
+        Datei("stimmen/de_DE-thorsten-high.onnx", f"{PIPER}/de/de_DE/thorsten/high/de_DE-thorsten-high.onnx",
+              "9df1c43c61149ef9b39e618e2b861fbe41e1fcea9390b2dac62e8761573ea4f1", 113_895_201),
+        Datei("stimmen/de_DE-thorsten-high.onnx.json",
+              f"{PIPER}/de/de_DE/thorsten/high/de_DE-thorsten-high.onnx.json",
+              "6de734444e4c3f9e33b7ebe2746dbc19b71e85f613e79c65acf623200b99a76a", 4_875),
+    ),
+}
+STIMMEN = tuple(k.split(":", 1)[1] for k in KATALOG if k.startswith("stimme:"))
+
+# faster-whisper: Modellgröße → (Hugging-Face-Repository, feste Revision)
+WHISPER = {
+    "tiny": ("Systran/faster-whisper-tiny", "d90ca5fe260221311c53c58e660288d3deb8d356"),
+    "base": ("Systran/faster-whisper-base", "ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66"),
+    "small": ("Systran/faster-whisper-small", "536b0662742c02347bc0e980a01041f333bce120"),
+    "medium": ("Systran/faster-whisper-medium", "08e178d48790749d25932bbc082711ddcfdfbc4f"),
+    "large-v3": ("Systran/faster-whisper-large-v3", "edaa852ec7e145841d8ffdb056a99866b5f0a478"),
+}
+
+
+class ModellFehler(Exception):
+    pass
+
+
+class Modelle:
+    def __init__(self, verzeichnis: Path):
+        self.verzeichnis = verzeichnis
+        self._locks: dict[str, asyncio.Lock] = {}
+        self.zustand: dict[str, str] = {}       # name → "laedt" | "fehler: …"
+
+    def pfad(self, rel: str) -> Path:
+        return self.verzeichnis / rel
+
+    def vorhanden(self, name: str) -> bool:
+        return all(self.pfad(d.pfad).is_file() and self.pfad(d.pfad).stat().st_size == d.groesse
+                   for d in KATALOG[name])
+
+    def status(self) -> dict:
+        out = {}
+        for name, dateien in KATALOG.items():
+            out[name] = {"vorhanden": self.vorhanden(name), "mb": round(sum(d.groesse for d in dateien) / 1e6),
+                         "zustand": self.zustand.get(name, "")}
+        return out
+
+    async def sicherstellen(self, name: str) -> Path:
+        """Lädt fehlende Dateien des Modells; gibt das Verzeichnis der ersten Datei zurück."""
+        if name not in KATALOG:
+            raise ModellFehler(f"Unbekanntes Modell: {name}")
+        lock = self._locks.setdefault(name, asyncio.Lock())
+        async with lock:
+            if not self.vorhanden(name):
+                self.zustand[name] = "laedt"
+                try:
+                    for d in KATALOG[name]:
+                        if not (self.pfad(d.pfad).is_file() and self.pfad(d.pfad).stat().st_size == d.groesse):
+                            await self._laden(d)
+                except ModellFehler as exc:
+                    self.zustand[name] = f"fehler: {exc}"
+                    raise
+                self.zustand.pop(name, None)
+        return self.pfad(KATALOG[name][0].pfad).parent
+
+    async def _laden(self, d: Datei):
+        ziel = self.pfad(d.pfad)
+        ziel.parent.mkdir(parents=True, exist_ok=True)
+        teil = ziel.with_suffix(ziel.suffix + ".part")
+        h = hashlib.sha256()
+        log.info("Modell laden: %s (%d MB)", d.url, d.groesse // 1_000_000)
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(60, read=120), follow_redirects=True) as c:
+                async with c.stream("GET", d.url) as r:
+                    if r.status_code >= 400:
+                        raise ModellFehler(f"{d.url}: HTTP {r.status_code}")
+                    with open(teil, "wb") as fh:
+                        async for stueck in r.aiter_bytes(1 << 20):
+                            h.update(stueck)
+                            fh.write(stueck)
+        except httpx.HTTPError as exc:
+            teil.unlink(missing_ok=True)
+            raise ModellFehler(f"{d.url}: {type(exc).__name__}: {exc}") from exc
+        if h.hexdigest() != d.sha256:
+            teil.unlink(missing_ok=True)
+            raise ModellFehler(f"{d.pfad}: Prüfsumme stimmt nicht – Datei verworfen")
+        teil.replace(ziel)

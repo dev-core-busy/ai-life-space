@@ -11,6 +11,8 @@ from . import HOME, ROOT
 from .approvals import FreigabeConfig
 from .updater import AktualisierungConfig
 from .hardware import HardwareConfig, KameraConfig, LautsprecherConfig, MikrofonConfig, STTConfig
+from .tts import TTSConfig
+from .vision import VisionConfig
 from .internet import InternetConfig
 from .mount import MountConfig
 
@@ -220,7 +222,8 @@ def hardware_from_raw(raw: dict, secrets: dict) -> HardwareConfig:
     return HardwareConfig(mikrofon=MikrofonConfig(**raw.get("mikrofon", {})),
                           kamera=KameraConfig(**raw.get("kamera", {})),
                           lautsprecher=LautsprecherConfig(**raw.get("lautsprecher", {})),
-                          stt=STTConfig(**stt))
+                          stt=STTConfig(**stt), tts=TTSConfig(**raw.get("tts", {})),
+                          vision=VisionConfig(**raw.get("vision", {})))
 
 
 def internet_from_raw(section: dict, secrets: dict) -> InternetConfig:
