@@ -716,6 +716,8 @@ def ziel_verfolgen(k: dict, st: dict):
     energie = float(((kg.selbst("antrieb", {}) or {}).get("bedarf") or {}).get("energie", 0))
     if energie >= 0.9 and z.get("quelle") not in ("mensch", "admin"):
         return                                   # eigene Ziele warten – main() reiht offene Ziele regelmäßig neu ein
+    if not kg.eingeschaltet("llm"):
+        return                                   # ohne LLM kein Plan: warten statt Runden zu verbrauchen
     z["status"] = "in_arbeit"
     z["runden"] = int(zahl(z.get("runden"), 0)) + 1
     lifespace.memory.set(key, z, geteilt=True)

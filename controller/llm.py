@@ -47,6 +47,9 @@ MAX_RETRIES = 3
 RETRY_BASE_DELAY = 1.0
 
 
+NUTZUNG_ANZEIGE_S = 3.0       # so lange zeigt die Oberfläche einen beendeten Aufruf noch als Nutzung
+
+
 class LLMError(Exception):
     """``retryable``: gleicher Server, später nochmal versuchen. ``unreachable``: Server nicht
     erreichbar bzw. gestört – dann springt das Fallback-LLM ein."""
@@ -689,11 +692,15 @@ class LLMService:
         self.fallback = LLMBackend(fallback, "fallback") if fallback and fallback.aktiv else None
         self.default_down_until = 0.0
         self.last_used = "default"
+        self.laufend = 0              # Aufrufe, die gerade auf das LLM warten
+        self.letzte_nutzung = 0.0
 
     def status(self) -> dict:
         d = self.default.status()
         return {**d,  # Felder des Default oben für einfache Anzeigen
                 "aktiv": self.last_used,
+                "eingeschaltet": self.cfg.aktiv,
+                "genutzt": self.laufend > 0 or time.time() - self.letzte_nutzung < NUTZUNG_ANZEIGE_S,
                 "default_gestoert_bis": self.default_down_until if self.default_down_until > time.time() else None,
                 "default": d,
                 "fallback": self.fallback.status() if self.fallback else None,
@@ -707,8 +714,18 @@ class LLMService:
         return [self.default, self.fallback]
 
     async def chat(self, messages, tools=None, max_tokens=None, on_delta: OnDelta = None) -> dict:
+        if not self.cfg.aktiv:
+            raise LLMError("Das LLM ist abgeschaltet (Schalter in der Kopfzeile der Oberfläche)")
         messages = validate_messages(messages)
         tools = validate_tools(tools)
+        self.laufend += 1
+        try:
+            return await self._chat(messages, tools, max_tokens, on_delta)
+        finally:
+            self.laufend -= 1
+            self.letzte_nutzung = time.time()
+
+    async def _chat(self, messages, tools, max_tokens, on_delta) -> dict:
         reservierung = self.limiter.reservieren()
         state = {"streamed": False}
         order = self._order()

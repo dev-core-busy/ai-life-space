@@ -66,7 +66,7 @@ class LLMConfig:
     """Eine LLM-Konfiguration (Default oder Fallback; Funktionsumfang wie ein jarvis-LLM-Profil)."""
 
     provider: str = "fake"
-    aktiv: bool = True           # nur für das Fallback von Bedeutung
+    aktiv: bool = True           # [llm]: Hauptschalter für das ganze LLM; [llm_fallback]: Fallback nutzen
     model: str = ""              # leer oder abweichend: bietet der Anbieter nur ein Modell, wird es genommen
     api_url: str = ""            # leer = Standard-URL des Anbieters
     api_key: str = ""            # aus config/secrets.toml

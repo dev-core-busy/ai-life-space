@@ -70,6 +70,9 @@ def bilanz(name: str, ergebnis: dict) -> str | None:
     """Zählt Fehler und leere Ergebnisse in Folge; liefert den Grund, wenn die Fähigkeit abzuschalten ist."""
     stand = lifespace.memory.get(f"bilanz:{name}", {}) or {}
     stand = stand if isinstance(stand, dict) else {}
+    if ("fehler" in ergebnis or leer(ergebnis.get("ergebnis"))) and not (
+            kg.eingeschaltet("llm") and kg.eingeschaltet("internet")):
+        return None                              # vom Menschen abgeschaltet – nicht der Fähigkeit anlasten
     if "fehler" in ergebnis:
         stand = {"fehler": int(stand.get("fehler", 0)) + 1, "leer": 0}
     elif leer(ergebnis.get("ergebnis")):

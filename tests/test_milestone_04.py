@@ -197,6 +197,42 @@ def test_web_from_sandbox(make_config, controller_factory, server):
         admin.close()
 
 
+def test_abgeschaltetes_internet_sperrt_abruf_und_suche(tmp_path, server):
+    px = InternetProxy(InternetConfig(aktiv=False, blocklisten=[], ki_bewertung=False, suche_url=server), tmp_path)
+    for aufruf in (lambda: px.fetch("s1", server + "/seite"), lambda: px.search("s1", "test")):
+        with pytest.raises(InternetError, match="abgeschaltet"):
+            run(aufruf())
+    assert px.kurzstatus() == {"aktiv": False, "genutzt": False, "gestoert": False}
+    px.cfg.aktiv = True
+    assert run(px.search("s1", "test")) and px.kurzstatus()["genutzt"] and px.laufend == 0
+
+
+def test_verbindungsfehler_in_folge_gelten_als_stoerung(tmp_path, server):
+    async def go():
+        px = InternetProxy(InternetConfig(blocklisten=[], ki_bewertung=False), tmp_path)
+        for i in range(3):
+            assert not px.kurzstatus()["gestoert"]
+            with pytest.raises(InternetError):
+                await px.fetch("s1", "http://127.0.0.1:9/zu")        # dort lauscht nichts
+        assert px.kurzstatus()["gestoert"] and px.laufend == 0
+        await px.fetch("s1", server + "/seite")
+        assert not px.kurzstatus()["gestoert"]
+    run(go())
+
+
+def test_listen_werden_nur_bei_bedarf_und_neben_dem_betrieb_geladen(tmp_path, monkeypatch):
+    async def go():
+        px = InternetProxy(InternetConfig(blocklisten=["http://127.0.0.1:9/liste"], ki_bewertung=False), tmp_path)
+        px.dir.mkdir(parents=True, exist_ok=True)
+        px._file(px.cfg.blocklisten[0]).write_text("boese.example\n")
+        faeden, laden = [], px.load_lists
+        monkeypatch.setattr(px, "load_lists", lambda: (faeden.append(threading.current_thread()), laden()))
+        assert (await px.update_lists())["eintraege"] == 1            # noch nicht geladen
+        await px.update_lists()                                         # unverändert und aktuell: nichts zu tun
+        assert len(faeden) == 1 and faeden[0] is not threading.main_thread()
+    run(go())
+
+
 def test_search_wikipedia(tmp_path, monkeypatch):
     """Wikipedia-Such-API: Treffer mit Titel, URL und bereinigtem Auszug."""
     import httpx

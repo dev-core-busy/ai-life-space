@@ -726,7 +726,8 @@ class Controller:
     EIGENE_ZIELE_PREFIX = "metrik:eigene_ziele:"
 
     async def _geist_grenzen(self, ctx, params):
-        return {"eigene_ziele_pro_tag": self.cfg.geist.eigene_ziele_pro_tag}
+        return {"eigene_ziele_pro_tag": self.cfg.geist.eigene_ziele_pro_tag,
+                "llm_an": self.cfg.llm.aktiv, "internet_an": self.cfg.internet.aktiv}
 
     async def _self_retire(self, ctx, params):
         try:
@@ -991,6 +992,7 @@ class Controller:
             "ipc_socket": str(self.cfg.ipc_socket),
             "bwrap": shutil.which("bwrap") is not None,
             "llm": self.llm.status(),
+            "internet": self.internet.kurzstatus(),
             "netzlaufwerk": self.mount.status(),
             "skripte_gesperrt": self._start_block(),
             "hardware": self.hardware.status(),
@@ -1404,12 +1406,13 @@ class Controller:
         self.cfg.llm = new_llm
         self.cfg.llm_fallback = new_fb
         self.internet.llm = self.llm
-        listen_neu = (new_inet.aktiv, list(new_inet.blocklisten)) != (self.cfg.internet.aktiv,
-                                                                      list(self.cfg.internet.blocklisten))
+        listen_neu = list(new_inet.blocklisten) != list(self.cfg.internet.blocklisten)
+        eingeschaltet = new_inet.aktiv and not self.cfg.internet.aktiv
         self.cfg.internet = new_inet
         self.internet.cfg = new_inet
         if listen_neu:                       # geänderte Blocklisten sofort wirksam, nicht erst nach Stunden
-            self.internet.load_lists()
+            await self.internet.listen_laden()
+        if listen_neu or eingeschaltet:      # fehlende oder veraltete Listen gleich holen
             self.internet.listen_geaendert.set()
         self.cfg.aktualisierung = new_up
         self.updater.cfg = new_up

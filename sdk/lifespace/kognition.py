@@ -280,6 +280,15 @@ def eigene_ziele_pro_tag() -> int:
         return EIGENE_ZIELE_PRO_TAG
 
 
+def eingeschaltet(dienst: str) -> bool:
+    """Hat der Mensch „llm“ bzw. „internet“ eingeschaltet (Schalter in der Kopfzeile)? Was nur an einem
+    abgeschalteten Dienst scheitert, ist kein Misserfolg."""
+    try:
+        return bool(default_client().call("geist.grenzen").get(f"{dienst}_an", True))
+    except Exception:  # noqa: BLE001 – älterer Controller oder keine Verbindung
+        return True
+
+
 def ziel_anlegen(text: str, kategorie: str = "allgemein", quelle: str = "") -> str | None:
     """Legt ein Ziel an. Selbst gesetzte Ziele (nicht vom Menschen) nur bis zur Tagesgrenze
     (Einstellung, vom Controller durchgesetzt) – Schutz vor Rückkopplungsschleifen."""

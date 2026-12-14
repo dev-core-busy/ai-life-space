@@ -101,6 +101,10 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Geräte des Docker-Systems ganz, `browser_vorrang` nur solange der Browser verbunden ist. Kamera und
   Mikrofon gibt der Browser nur über HTTPS frei (z. B. `tailscale serve --bg --https=443 http://127.0.0.1:8080`).
   Interne TLS-Dienste werden über einen eigenen Zertifikatsanker (nur genau dieses Zertifikat) angebunden.
+- **Schalter in der Kopfzeile (0.11.5):** Mikrofon, Lautsprecher und Kamera dieses Browsers sowie Internet und
+  LLM für das ganze System (grün = an, gelb = gestört, pulsierend = wird gerade genutzt). Bei eingeschalteter
+  Kamera zeigt jede Seite oben rechts das Livebild mit Pegeln für Mikrofon und Lautsprecher. Ist das LLM
+  abgeschaltet, warten offene Ziele, statt zu scheitern.
 - **Sinne ohne LLM und Gespräch über Stimme (0.11):** lokal im Container, ohne Netz, jeweils als eigener
   Hilfsprozess des Controllers (ein Absturz trifft nie den Controller, ohne Nutzung wird der Speicher frei).
   Sprachausgabe mit Piper (`lifespace.lautsprecher.sagen(text)`, deutsche Stimmen „thorsten“ und „kerstin“)

@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import codecs
 import base64
+import functools
 import json
 import logging
 import re
@@ -36,6 +37,8 @@ DEFAULT_BLOCKLISTS = [
 ]
 SEARCH_PROVIDERS = ("searxng", "brave", "wikipedia")
 MAX_REDIRECTS = 5
+NUTZUNG_ANZEIGE_S = 3.0       # so lange zeigt die Oberfläche einen beendeten Abruf noch als Nutzung
+STOERUNG_AB = 3               # so viele Verbindungsfehler in Folge gelten als gestörter Internetzugang
 _DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 
 SCHEMA = """
@@ -166,6 +169,21 @@ def html_to_text(html: str) -> tuple[str, str]:
 
 
 # --------------------------------------------------------------------------- Proxy
+def _nutzung(methode):
+    """Gemeinsamer Eingang für Abruf und Suche: Schalter prüfen, laufende Nutzung zählen."""
+    @functools.wraps(methode)
+    async def huelle(self, *args, **kwargs):
+        if not self.cfg.aktiv:
+            raise InternetError("Internetzugang ist abgeschaltet")
+        self.laufend += 1
+        try:
+            return await methode(self, *args, **kwargs)
+        finally:
+            self.laufend -= 1
+            self.letzte_nutzung = time.time()
+    return huelle
+
+
 class InternetProxy:
     def __init__(self, cfg: InternetConfig, data_dir: Path, llm=None, approvals=None):
         self.cfg = cfg
@@ -181,7 +199,11 @@ class InternetProxy:
         self._lock = threading.Lock()
         self._http: httpx.AsyncClient | None = None
         self._judging: dict[str, asyncio.Task] = {}
+        self.laufend = 0
+        self.letzte_nutzung = 0.0
+        self.verbindungsfehler = 0           # in Folge, über alle Domains
         self._freigaben: dict[str, asyncio.Task] = {}
+        self._listen_lock = asyncio.Lock()
         self.listen_geaendert = asyncio.Event()
 
     def _q(self, sql, args=()):
@@ -219,9 +241,14 @@ class InternetProxy:
                 stand[url] = {"eintraege": 0, "stand": None}
         self.blocked, self.listen_stand = blocked, stand
 
+    async def listen_laden(self):
+        """Wie ``load_lists``, aber neben dem laufenden Betrieb: Hunderttausende Einträge brauchen Sekunden."""
+        async with self._listen_lock:
+            await asyncio.to_thread(self.load_lists)
+
     async def update_lists(self, force: bool = False) -> dict:
         self.dir.mkdir(parents=True, exist_ok=True)
-        fehler = {}
+        fehler, neu = {}, False
         for url in self.cfg.blocklisten:
             f = self._file(url)
             if not force and f.exists() and time.time() - f.stat().st_mtime < self.cfg.aktualisierung_stunden * 3600:
@@ -232,11 +259,13 @@ class InternetProxy:
                 tmp = f.with_suffix(".tmp")
                 tmp.write_bytes(resp.content)
                 tmp.replace(f)
+                neu = True
                 log.info("Blockliste aktualisiert: %s", url)
             except Exception as exc:  # noqa: BLE001 – alte Liste bleibt in Gebrauch
                 fehler[url] = f"{type(exc).__name__}: {exc}"[:300]
                 log.warning("Blockliste %s: %s", url, fehler[url])
-        self.load_lists()
+        if force or neu or set(self.listen_stand) != set(self.cfg.blocklisten):
+            await self.listen_laden()
         return {"listen": self.listen_stand, "eintraege": len(self.blocked), "fehler": fehler}
 
     async def update_loop(self):
@@ -384,10 +413,9 @@ class InternetProxy:
                 (time.time(), script, url[:2000], domain, status, quelle, (begr or "")[:1000], http_status, size,
                  int((time.monotonic() - started) * 1000) if started else None))
 
+    @_nutzung
     async def fetch(self, script: str | None, url: str, *, mode: str = "text", method: str = "GET",
                     headers: dict | None = None, data: str | None = None, json_body=None) -> dict:
-        if not self.cfg.aktiv:
-            raise InternetError("Internetzugang ist abgeschaltet")
         if mode not in ("text", "raw"):
             raise InternetError("mode muss text oder raw sein")
         method = method.upper()
@@ -410,7 +438,9 @@ class InternetProxy:
                                                   content=data.encode() if isinstance(data, str) else None,
                                                   json=json_body)
                 resp = await self.client().send(req, stream=True)
+                self.verbindungsfehler = 0
             except httpx.HTTPError as exc:
+                self.verbindungsfehler += 1
                 self._log(script, current, domain, "FEHLER", v["quelle"], f"{type(exc).__name__}: {exc}",
                           started=started)
                 raise InternetError(f"Abruf fehlgeschlagen: {type(exc).__name__}: {exc}") from exc
@@ -468,6 +498,7 @@ class InternetProxy:
         return out
 
     # -- Suche --------------------------------------------------------------
+    @_nutzung
     async def search(self, script: str | None, query: str, anzahl: int = 10) -> list[dict]:
         query = (query or "").strip()
         if not query:
@@ -541,7 +572,13 @@ class InternetProxy:
             cols = [c[0] for c in cur.description]
             return [dict(zip(cols, r)) for r in cur.fetchall()]
 
+    def kurzstatus(self) -> dict:
+        """Für die Live-Anzeige in der Kopfzeile."""
+        return {"aktiv": self.cfg.aktiv,
+                "genutzt": self.laufend > 0 or time.time() - self.letzte_nutzung < NUTZUNG_ANZEIGE_S,
+                "gestoert": self.verbindungsfehler >= STOERUNG_AB}
+
     def status(self) -> dict:
-        return {"aktiv": self.cfg.aktiv, "ki_bewertung": self.cfg.ki_bewertung,
+        return {**self.kurzstatus(), "ki_bewertung": self.cfg.ki_bewertung,
                 "bei_bewertungsfehler": self.cfg.bei_bewertungsfehler, "blocklisten": self.listen_stand,
                 "blocklisten_eintraege": len(self.blocked), "suche_anbieter": self.cfg.suche_anbieter}

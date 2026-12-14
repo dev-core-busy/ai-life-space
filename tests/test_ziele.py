@@ -39,6 +39,7 @@ def geist_vorbereiten(monkeypatch, plaene, max_schritte=2):
         prompts.append(prompt)
         return next(it, standard)
     monkeypatch.setattr(g.kg, "frage_json", frage_json)
+    monkeypatch.setattr(g.kg, "eingeschaltet", lambda dienst: True)
     monkeypatch.setattr(g, "werkzeug", lambda aktion, eingabe: aufrufe.append(aktion) or f"ok:{aktion}")
     k = {"daten": {"key": "ziel:t1"}}
     st = {"max_schritte": max_schritte}
@@ -181,3 +182,23 @@ def test_neugier_machbarkeit():
     assert n.machbar({**gut, "erfolgskriterium": " "}, 6) == "nicht_pruefbar"
     assert n.machbar({**gut, "schritte": "viele"}, 6) == "nicht_pruefbar"
     assert n.machbar({**gut, "text": "Brier-Score verbessern"}, 6) == "selbstbezug"
+
+
+def test_abgeschaltetes_llm_verbraucht_keine_runde(monkeypatch):
+    g, mem, k, st, prompts, _ = geist_vorbereiten(monkeypatch, [])
+    monkeypatch.setattr(g.kg, "eingeschaltet", lambda dienst: dienst != "llm")
+    g.ziel_verfolgen(k, st)
+    z = mem.get("ziel:t1", geteilt=True)
+    assert z["status"] == "offen" and "runden" not in z and not prompts
+
+
+def test_abgeschalteter_dienst_zaehlt_nicht_gegen_eine_faehigkeit(monkeypatch):
+    f, mem, an = lade("faehigkeiten"), Speicher(), {"internet": False}
+    monkeypatch.setattr(f.lifespace.memory, "get", mem.get)
+    monkeypatch.setattr(f.lifespace.memory, "set", mem.set)
+    monkeypatch.setattr(f.kg, "eingeschaltet", lambda dienst: an.get(dienst, True))
+    for _ in range(f.FEHLER_MAX + f.LEER_MAX):
+        assert f.bilanz("wetter", {"fehler": "Internetzugang ist abgeschaltet"}) is None
+        assert f.bilanz("wetter", {"ergebnis": {}}) is None
+    an["internet"] = True
+    assert [f.bilanz("wetter", {"fehler": "kaputt"}) for _ in range(f.FEHLER_MAX)][-1]

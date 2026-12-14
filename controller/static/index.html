@@ -26,12 +26,16 @@
   header .version { color: var(--muted); font-size: 12px; }
   #abmelden { margin-left: 4px; background: none; border: 1px solid var(--line); border-radius: 6px; padding: 0 8px; height: 28px;
               color: var(--muted); cursor: pointer; font: inherit; font-size: 12px; }
-  header h1, header .version, #live, #theme, #abmelden, #geraete-kopf { white-space: nowrap; flex-shrink: 0; }
-  #geraete-kopf { display: flex; gap: 4px; margin-left: 8px; }
-  #geraete-kopf button { background: none; border: 1px solid var(--line); border-radius: 6px; padding: 0; width: 30px; height: 28px;
+  header h1, header .version, #live, #theme, #abmelden, .schalter-kopf { white-space: nowrap; flex-shrink: 0; }
+  .schalter-kopf { display: flex; gap: 4px; margin-left: 8px; }
+  #geraete-kopf, #dienste-kopf { display: contents; }
+  .schalter-kopf button { background: none; border: 1px solid var(--line); border-radius: 6px; padding: 0; width: 30px; height: 28px;
                          color: var(--muted); cursor: pointer; }
-  #geraete-kopf button.an { color: #fff; background: var(--ok); border-color: var(--ok); }
-  #geraete-kopf button.wartet { color: var(--warn); border-color: var(--warn); }
+  .schalter-kopf button.an { color: #fff; background: var(--ok); border-color: var(--ok); }
+  .schalter-kopf button.wartet { color: var(--warn); border-color: var(--warn); }
+  .schalter-kopf button.gestoert { color: #fff; background: var(--warn); border-color: var(--warn); }
+  .schalter-kopf button.genutzt { animation: genutzt 1.2s ease-in-out infinite; }
+  @keyframes genutzt { 50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 55%, transparent); } }
   nav { display: flex; gap: 2px; margin-left: 8px; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
   nav button { background: none; border: 0; padding: 6px 9px; border-radius: 6px; color: var(--muted); cursor: pointer;
                font: inherit; white-space: nowrap; }
@@ -48,17 +52,23 @@
   #live.gelb { background: #e0a400; }
   #live.gruen { background: var(--ok); }
   main { padding: 20px; max-width: 1200px; margin: 0 auto; }
-  /* Livebild der eingeschalteten Browser-Kamera: hängt an der (klebenden) Kopfzeile. Es verdeckt nichts, weil der
+  /* Livebild der eingeschalteten Browser-Kamera samt Pegeln: hängt an der (klebenden) Kopfzeile. Es verdeckt nichts, weil der
      Inhalt rechts Platz lässt (124px = Bild + Abstände, abzüglich des ohnehin freien Rands) – schmal: in der Kopfzeile. */
-  #kamera-bild { display: none; position: absolute; top: calc(100% + 12px); right: 12px; width: 100px; height: 100px;
-                 object-fit: cover; background: #000; border-radius: 8px; }
-  .kamera-an #kamera-bild { display: block; }
+  #kamera-box { display: none; position: absolute; top: calc(100% + 12px); right: 12px; width: 100px; }
+  .kamera-an #kamera-box { display: block; }
+  #kamera-bild { display: block; width: 100px; height: 100px; object-fit: cover; background: #000; border-radius: 8px; }
+  .pegel { position: relative; height: 14px; margin-top: 6px; border-radius: 4px; overflow: hidden;
+           background: var(--line); }
+  .pegel i { position: absolute; inset: 0; clip-path: inset(0 100% 0 0);
+             background: linear-gradient(90deg, var(--ok) 60%, #e0a400 80%, var(--err) 97%); }
+  .pegel svg { position: absolute; left: 3px; top: 1px; width: 12px; height: 12px; color: var(--text); }
+  .pegel.aus { opacity: .45; }
   .kamera-an main { padding-right: max(20px, calc(124px - max(0px, (100% - 1200px) / 2))); }
   .kamera-an section > .panel { overflow-x: auto; }   /* zu breite Tabellen scrollen im Panel statt unter das Bild */
   @media (max-width: 800px) {
-    .kamera-an header { padding-bottom: 124px; flex-wrap: wrap; gap: 10px; }
+    .kamera-an header { padding-bottom: 164px; flex-wrap: wrap; gap: 10px; }
     .kamera-an nav { order: 1; width: 100%; margin-left: 0; }
-    .kamera-an #kamera-bild { top: auto; bottom: 12px; }
+    .kamera-an #kamera-box { top: auto; bottom: 12px; }
     .kamera-an main { padding-right: 20px; }
   }
   section { display: none; } section.active { display: block; }
@@ -189,12 +199,16 @@
   <button id="pause-btn" title="Pause: hält alle Skripte, Zeitpläne, Auslöser, Hardware und Aktualisierungen an">⏸</button>
   <button id="fg-badge" class="badge warn" style="display:none;margin-left:auto;border:0;cursor:pointer;font:inherit;font-size:12px"></button>
   <span id="live" title="Keine Verbindung zum Controller"></span>
-  <span id="geraete-kopf">
+  <span class="schalter-kopf"><span id="geraete-kopf">
     <button data-geraet="mikrofon"></button><button data-geraet="lautsprecher"></button><button data-geraet="kamera"></button>
-  </span>
+  </span><span id="dienste-kopf"><button data-dienst="internet"></button><button data-dienst="llm"></button></span></span>
   <button id="theme" title="Farbschema wechseln"></button>
   <button id="abmelden" title="Von der Weboberfläche abmelden">Abmelden</button>
-  <video id="kamera-bild" muted autoplay playsinline title="Livebild der Kamera dieses Browsers"></video>
+  <div id="kamera-box">
+    <video id="kamera-bild" muted autoplay playsinline title="Livebild der Kamera dieses Browsers"></video>
+    <div class="pegel" data-pegel="mikrofon"></div>
+    <div class="pegel" data-pegel="lautsprecher"></div>
+  </div>
 </header>
 <main>
   <div id="pause-banner" class="alert" hidden></div>
@@ -713,6 +727,8 @@ function ampel() {
   if (s.skripte_gesperrt && !s.pause) gruende.push(s.skripte_gesperrt);
   if (s.llm && s.llm.default_gestoert_bis) gruende.push("Default-LLM gestört – Fallback aktiv");
   if (s.llm && s.llm.aktiv === "fallback" && !s.llm.default_gestoert_bis) gruende.push("Fallback-LLM aktiv");
+  if (s.llm && s.llm.eingeschaltet === false) gruende.push("LLM abgeschaltet");
+  if (s.internet && !s.internet.aktiv) gruende.push("Internet abgeschaltet");
   if ((s.freigaben || []).length) gruende.push(`${s.freigaben.length} offene Freigabe(n)`);
   el.className = gruende.length ? "gelb" : "gruen";
   el.title = `Verbunden mit Controller ${s.version || ""}` + (gruende.length ? " – eingeschränkt: " + gruende.join("; ") : " – alles in Ordnung");
@@ -728,6 +744,42 @@ function connectLive() {
   };
   ws.onmessage = ev => { state = JSON.parse(ev.data); renderStatus(); };
 }
+// Schalter in der Kopfzeile für Dienste des ganzen Systems (nicht nur dieses Browsers)
+const DIENSTE = {
+  internet: ["Internet", '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3.5 6 3.5 9s-.5 6-3.5 9c-3-3-3.5-6-3.5-9S9 6 12 3z"/>',
+             "Websuche und Seitenabrufe der Skripte"],
+  llm: ["LLM", '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M10 10h4v4h-4zM9 6V3M15 6V3M9 21v-3M15 21v-3M6 9H3M6 15H3M21 9h-3M21 15h-3"/>',
+        "Denken und Antworten des Geists"]};
+function dienstStand(d) {
+  const s = state || {};
+  if (d === "internet") { const i = s.internet || {}; return {an: !!i.aktiv, genutzt: i.genutzt, stoerung: i.gestoert ? "mehrere Abrufe in Folge fehlgeschlagen" : ""}; }
+  const l = s.llm || {}, b = (l.aktiv === "fallback" && l.fallback) || l.default || {};
+  return {an: l.eingeschaltet !== false, genutzt: l.genutzt,
+          stoerung: l.default_gestoert_bis ? "Default nicht erreichbar" + (l.fallback ? " – Fallback aktiv" : "")
+            : b.letzter_fehler ? "letzter Aufruf fehlgeschlagen: " + b.letzter_fehler : ""};
+}
+function diensteKopf() {
+  document.querySelectorAll("#dienste-kopf button").forEach(b => {
+    const [name, svg, wofuer] = DIENSTE[b.dataset.dienst], z = dienstStand(b.dataset.dienst);
+    const klasse = (!z.an ? "" : z.stoerung ? "gestoert" : "an") + (z.an && z.genutzt ? " genutzt" : "");
+    if (b.className !== klasse || !b.firstChild) {          // nur bei Änderung, sonst ruckelt die Animation
+      b.className = klasse; b.innerHTML = SVG(svg + (z.an ? "" : '<path d="M3 3l18 18"/>'));
+    }
+    b.title = `${name} (${wofuer}): ` + (!z.an ? "aus" : z.stoerung ? "an, gestört – " + z.stoerung : z.genutzt ? "an, wird gerade genutzt" : "an")
+      + " (klicken zum Umschalten)";
+    b.setAttribute("aria-label", name); b.setAttribute("aria-pressed", String(z.an));
+  });
+}
+document.querySelectorAll("#dienste-kopf button").forEach(b => b.onclick = async () => {
+  if (!state) return;
+  const d = b.dataset.dienst, an = !dienstStand(d).an;
+  b.disabled = true;
+  const ok = await act(() => rpc("config.set", {[d]: {aktiv: an}}), `${DIENSTE[d][0]} ${an ? "eingeschaltet" : "abgeschaltet"}`);
+  b.disabled = false;
+  if (!ok) return;
+  if (d === "internet") (state.internet ||= {}).aktiv = an; else state.llm.eingeschaltet = an;
+  diensteKopf(); ampel();
+});
 let letzteSkriptHtml = "";
 function renderStatus() {
   const s = state;
@@ -737,7 +789,7 @@ function renderStatus() {
   pb.textContent = s.pause ? "▶" : "⏸";
   pb.title = s.pause ? "Fortsetzen: Skripte laufen weiter, Zeitpläne und Auslöser wieder aktiv"
                      : "Pause: hält alle Skripte, Zeitpläne, Auslöser, Hardware und Aktualisierungen an";
-  ampel();
+  ampel(); diensteKopf();
   banner.hidden = !s.pause;
   if (s.pause) banner.textContent = `⏸ Das System ist pausiert seit ${fmtTime(s.pause.seit)} – `
     + `${(s.pause.skripte || []).length} Skripte eingefroren, keine Zeitpläne, Auslöser, Neustarts oder Aktualisierungen.`;
@@ -1755,6 +1807,29 @@ function gerKopf() {
   const strom = kameraAn ? GER.stream : null;
   document.body.classList.toggle("kamera-an", kameraAn);
   if (bild.srcObject !== strom) { bild.srcObject = strom; if (strom) bild.play().catch(() => {}); }
+  document.querySelectorAll(".pegel").forEach(p => {
+    const g = p.dataset.pegel, an = GER.gewollt && (GER.geraete || []).includes(g), [name, svg] = GER_KOPF[g];
+    p.className = "pegel" + (an ? "" : " aus");
+    p.title = `${name}-Pegel` + (an ? "" : " – in diesem Browser ausgeschaltet");
+    if (!p.firstChild) p.innerHTML = "<i></i>" + SVG(svg);
+  });
+  if (kameraAn && !GER.pegelLauf) GER.pegelLauf = requestAnimationFrame(pegelZeichnen);
+}
+// Aussteuerung in dB: −60 dB = leer, 0 dB = voll; steigt sofort, fällt weich ab
+function pegelMesser(ctx) { const a = ctx.createAnalyser(); a.fftSize = 1024; a.wert = 0; return a; }
+function pegelZeichnen() {
+  if (!document.body.classList.contains("kamera-an")) { GER.pegelLauf = null; return; }
+  document.querySelectorAll(".pegel").forEach(p => {
+    const a = GER.messer && GER.messer[p.dataset.pegel];
+    let w = 0;
+    if (a) {
+      const x = new Float32Array(a.fftSize); a.getFloatTimeDomainData(x);
+      const rms = Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length);
+      a.wert = w = Math.max(rms > 0 ? Math.max(0, Math.min(100, (20 * Math.log10(rms) + 60) / 60 * 100)) : 0, a.wert - 2);
+    }
+    if (p.firstChild) p.firstChild.style.clipPath = `inset(0 ${(100 - w).toFixed(1)}% 0 0)`;
+  });
+  GER.pegelLauf = requestAnimationFrame(pegelZeichnen);
 }
 function gerKopfUmschalten(g) {
   const box = $("#ger-" + g);
@@ -1798,6 +1873,7 @@ async function gerAbspielen(kopf, daten) {
     for (let i = 0; i < pcm.length; i++) f[i] = pcm[i] / 32768;
     const src = ctx.createBufferSource(), gain = ctx.createGain();
     gain.gain.value = kopf.lautstaerke ?? 1; src.buffer = buf; src.connect(gain).connect(ctx.destination);
+    if (GER.messer) gain.connect(GER.messer.lautsprecher);
     src.onended = () => { if (GER.quelle === src) GER.quelle = null; fertig(); };
     GER.quelle = src; src.start();
   } catch (e) { fertig(String(e.message || e)); }
@@ -1806,7 +1882,7 @@ function gerAufraeumen() {
   clearInterval(GER.timer); GER.timer = null;
   if (GER.stream) GER.stream.getTracks().forEach(t => t.stop());
   if (GER.ctx) GER.ctx.close().catch(() => {});
-  GER.stream = GER.ctx = GER.quelle = GER.kopf = null; GER.bedarf = {};
+  GER.stream = GER.ctx = GER.quelle = GER.kopf = GER.messer = null; GER.bedarf = {};
   $("#ger-video").srcObject = null;
 }
 async function gerVerbinden() {
@@ -1821,6 +1897,7 @@ async function gerVerbinden() {
   gerStatus();
   try {
     GER.ctx = new AudioContext();
+    GER.messer = {mikrofon: pegelMesser(GER.ctx), lautsprecher: pegelMesser(GER.ctx)};
     if (medien) {
       GER.stream = await navigator.mediaDevices.getUserMedia({
         audio: geraete.includes("mikrofon") ? {channelCount: 1, echoCancellation: true, noiseSuppression: true} : false,
@@ -1831,7 +1908,8 @@ async function gerVerbinden() {
       await GER.ctx.audioWorklet.addModule(url); URL.revokeObjectURL(url);
       const node = new AudioWorkletNode(GER.ctx, "als-mikrofon"), stumm = GER.ctx.createGain();
       stumm.gain.value = 0;
-      GER.ctx.createMediaStreamSource(GER.stream).connect(node).connect(stumm).connect(GER.ctx.destination);
+      const ton = GER.ctx.createMediaStreamSource(GER.stream);
+      ton.connect(node).connect(stumm).connect(GER.ctx.destination); ton.connect(GER.messer.mikrofon);
       node.port.onmessage = e => { if (GER.bedarf.mikrofon) gerSenden(1, e.data.buffer); };
     }
     if (geraete.includes("kamera")) { const v = $("#ger-video"); v.srcObject = GER.stream; gerStatus(); await v.play().catch(() => {}); }

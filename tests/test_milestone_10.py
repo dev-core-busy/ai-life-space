@@ -196,3 +196,25 @@ def test_tagesgrenze_ist_einstellung_und_wird_im_controller_durchgesetzt(ext, tm
     finally:
         admin.call("config.set", {"geist": {"eigene_ziele_pro_tag": 10}})
         admin.close()
+
+
+def test_llm_und_internet_lassen_sich_abschalten(ext, tmp_path):
+    ext.cfg.config_path = tmp_path / "controller.toml"            # nie die echte Konfiguration beschreiben
+    ext.cfg.secrets_path = tmp_path / "secrets.toml"
+    admin = Client(str(ext.cfg.admin_socket))
+    try:
+        assert kg.eingeschaltet("llm") and admin.call("controller.status")["llm"]["eingeschaltet"]
+        admin.call("config.set", {"llm": {"aktiv": False}, "internet": {"aktiv": False}})
+        s = admin.call("controller.status")
+        assert s["llm"]["eingeschaltet"] is False and s["internet"]["aktiv"] is False
+        assert not kg.eingeschaltet("llm") and not kg.eingeschaltet("internet")
+        with pytest.raises(LifespaceError, match="LLM ist abgeschaltet"):
+            lifespace.llm.chat([{"role": "user", "content": "Hallo"}])
+        with pytest.raises(LifespaceError, match="Internetzugang ist abgeschaltet"):
+            lifespace.web.search("Hallo")
+        admin.call("config.set", {"llm": {"aktiv": True}})
+        assert lifespace.llm.chat([{"role": "user", "content": "Hallo"}])["content"]
+        assert admin.call("controller.status")["llm"]["genutzt"]
+    finally:
+        admin.call("config.set", {"llm": {"aktiv": True}, "internet": {"aktiv": True}})
+        admin.close()
