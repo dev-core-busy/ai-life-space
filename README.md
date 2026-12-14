@@ -105,6 +105,10 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   LLM für das ganze System (grün = an, gelb = gestört, pulsierend = wird gerade genutzt). Bei eingeschalteter
   Kamera zeigt jede Seite oben rechts das Livebild mit Pegeln für Mikrofon und Lautsprecher. Ist das LLM
   abgeschaltet, warten offene Ziele, statt zu scheitern.
+- **Nachricht sprechen (0.11.6):** Mikrofonsymbol neben „Senden“ im Dialog – die Aufnahme endet bei einer Sprechpause,
+  der erkannte Text erscheint im Eingabefeld. Das Weckwort zählt auch in gleich klingender Schreibweise (Kyma = Kima),
+  mehrere Weckwörter mit Komma trennen. Eine gestörte Spracherkennung wird in Kopfzeile und Dialog angezeigt.
+  Spricht der Geist über diesen Browser, erscheint unter den Pegeln ein Gesicht aus Lichtlinien, das sich mit der Stimme bewegt.
 - **Sinne ohne LLM und Gespräch über Stimme (0.11):** lokal im Container, ohne Netz, jeweils als eigener
   Hilfsprozess des Controllers (ein Absturz trifft nie den Controller, ohne Nutzung wird der Speicher frei).
   Sprachausgabe mit Piper (`lifespace.lautsprecher.sagen(text)`, deutsche Stimmen „thorsten“ und „kerstin“)

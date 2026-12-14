@@ -25,9 +25,11 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 import struct
 import time
+import unicodedata
 import uuid
 import wave
 from dataclasses import dataclass, field
@@ -157,6 +159,31 @@ def rms(pcm: bytes) -> float:
         return 0.0
     samples = struct.unpack(f"<{n}h", pcm[: n * 2])
     return math.sqrt(sum(s * s for s in samples) / n)
+
+
+def _klang(text: str) -> list[str]:
+    """Wörter in vereinfachter Lautschrift – die Spracherkennung schreibt Namen nach Gehör (Kyma → Kima, Küma)."""
+    t = unicodedata.normalize("NFKD", text.lower().replace("ß", "ss"))
+    t = "".join(c for c in t if not unicodedata.combining(c) or c == "\u0308")
+    for muster, ersatz in (("u\u0308|y|ie", "i"), ("a\u0308", "e"), ("o\u0308", "o"), ("\u0308", ""), ("sch", "$"),
+                           ("ph", "f"), ("ck|ch|c|q", "k"), ("v", "w"), ("z", "s"), ("dt|th", "t"),
+                           ("(?<=[aeiou])h", ""), ("(?<=[kg])h", ""), (r"(.)\1+", r"\1")):
+        t = re.sub(muster, ersatz, t)
+    return re.findall(r"[a-z0-9$]+", t)
+
+
+def weckwort_gefunden(text: str, weckwort: str) -> bool:
+    """Kommt das Weckwort vor – wörtlich oder gleich klingend als ganzes Wort? Mehrere mit Komma trennen."""
+    gehoert = _klang(text)
+    for wort in (w.strip() for w in weckwort.split(",")):
+        if not wort:
+            continue
+        if wort.lower() in text.lower():
+            return True
+        k = _klang(wort)
+        if k and any(gehoert[i:i + len(k)] == k for i in range(len(gehoert) - len(k) + 1)):
+            return True
+    return False
 
 
 async def to_pcm(audio: bytes) -> bytes:
@@ -358,7 +385,7 @@ class BrowserGeraete:
             except HardwareError as exc:
                 log.warning("%s", exc)
 
-    async def abspielen(self, pcm: bytes, lautstaerke: float):
+    async def abspielen(self, pcm: bytes, lautstaerke: float, sprache: bool = False):
         if not self.bietet("lautsprecher"):
             raise HardwareError("Kein Browser als Lautsprecher verbunden")
         self._nr += 1
@@ -366,7 +393,8 @@ class BrowserGeraete:
         fut = asyncio.get_running_loop().create_future()
         self._wiedergaben[nr] = fut
         try:
-            await self._senden({"typ": "wiedergabe", "id": nr, "lautstaerke": round(lautstaerke, 3), "rate": RATE})
+            await self._senden({"typ": "wiedergabe", "id": nr, "lautstaerke": round(lautstaerke, 3), "rate": RATE,
+                                "sprache": sprache})
             await self._senden(pcm)
             await asyncio.wait_for(fut, len(pcm) / (RATE * 2) + 10)
         except asyncio.TimeoutError as exc:
@@ -742,6 +770,7 @@ class _Playback:
     volume: float = field(compare=False)
     script: str = field(compare=False)
     done: asyncio.Future = field(compare=False)
+    sprache: bool = field(default=False, compare=False)   # gesprochener Text (nicht Testton, Musik …)
 
 
 class Lautsprecher:
@@ -768,7 +797,7 @@ class Lautsprecher:
                 "spielt": self.current, "warteschlange": self.queue.qsize()}
 
     async def play(self, audio: bytes, script: str, prioritaet: int = 5, lautstaerke: float = 1.0,
-                   warten: bool = True) -> dict:
+                   warten: bool = True, sprache: bool = False) -> dict:
         if not self.cfg.aktiv:
             raise HardwareError("Lautsprecher ist nicht aktiviert")
         pcm = await to_pcm(audio)
@@ -776,7 +805,8 @@ class Lautsprecher:
             raise HardwareError("Keine Audiodaten")
         vol = max(0.0, min(self.cfg.lautstaerke * float(lautstaerke), self.cfg.max_lautstaerke))
         self._seq += 1
-        item = _Playback(int(prioritaet), self._seq, pcm, vol, script, asyncio.get_running_loop().create_future())
+        item = _Playback(int(prioritaet), self._seq, pcm, vol, script, asyncio.get_running_loop().create_future(),
+                         sprache)
         await self.queue.put(item)
         if not self._worker or self._worker.done():
             self._worker = asyncio.create_task(self._work())
@@ -793,7 +823,7 @@ class Lautsprecher:
             self.current = {"skript": item.script, "prioritaet": item.prio,
                             "dauer_s": round(len(item.pcm) / (RATE * 2), 2), "seit": time.time()}
             try:
-                await self._output(item.pcm, item.volume)
+                await self._output(item.pcm, item.volume, item.sprache)
                 self.played.append({"skript": item.script, "prioritaet": item.prio, "ts": time.time(),
                                     "dauer_s": self.current["dauer_s"]})
                 self.played = self.played[-50:]
@@ -807,10 +837,10 @@ class Lautsprecher:
                 self.current = None
                 self.ende = time.monotonic()
 
-    async def _output(self, pcm: bytes, volume: float):
+    async def _output(self, pcm: bytes, volume: float, sprache: bool = False):
         quelle = effektive_quelle(self.cfg, "lautsprecher", self.browser)
         if quelle == "browser":
-            await self.browser.abspielen(pcm, volume)
+            await self.browser.abspielen(pcm, volume, sprache)
             return
         if quelle == "sim":
             self.sim_dir.mkdir(parents=True, exist_ok=True)
@@ -907,10 +937,17 @@ class STT:
             self.letzter_fehler = str(exc)
             raise
         except Exception as exc:  # noqa: BLE001
-            self.letzter_fehler = f"{type(exc).__name__}: {exc}"[:300]
+            code = getattr(getattr(exc, "response", None), "status_code", None)
+            self.letzter_fehler = (self._abgelehnt(code) if code in (401, 403)
+                                   else f"{type(exc).__name__}: {exc}"[:300])
             raise HardwareError(f"STT fehlgeschlagen: {self.letzter_fehler}") from exc
         self.letzter_fehler = ""
         return text
+
+    @staticmethod
+    def _abgelehnt(code: int) -> str:
+        return (f"Der Dienst lehnt den Zugang ab (HTTP {code}) – Token prüfen unter "
+                "Konfiguration → Hardware → Spracherkennung")
 
     def _ssl(self):
         """Mit Anker: Vertrauen allein in das hinterlegte Server-Zertifikat (keine fremde CA)."""
@@ -927,6 +964,8 @@ class STT:
             r = await c.post(url, headers=headers,
                              data={"model": self.cfg.modell, "language": sprache or self.cfg.sprache},
                              files={"file": ("aufnahme.wav", pcm_to_wav(pcm), "audio/wav")})
+        if r.status_code in (401, 403):
+            raise HardwareError(self._abgelehnt(r.status_code))
         if r.status_code >= 400:
             raise HardwareError(f"STT-Fehler {r.status_code}: {r.text[:200]}")
         return str(r.json().get("text", "")).strip()
@@ -1004,6 +1043,8 @@ class HardwareHub:
         """Neue Einstellungen übernehmen; geänderte oder abgeschaltete Geräte neu öffnen bzw. schließen."""
         old = self.cfg
         self.cfg = cfg
+        if old.stt != cfg.stt:
+            self.stt.letzter_fehler = ""       # gilt nur für die alte Einstellung
         self.stt.cfg = cfg.stt
         self.tts.cfg = cfg.tts
         self.vision.cfg = cfg.vision
@@ -1046,7 +1087,7 @@ class HardwareHub:
         async with self._sagen_lock:
             try:
                 async for wav in self.tts.saetze_erzeugen(text):
-                    info = await self.lautsprecher.play(wav, script, prioritaet, 1.0, False)
+                    info = await self.lautsprecher.play(wav, script, prioritaet, 1.0, False, sprache=True)
                     dauer += info["dauer_s"]
                     letzte = self.lautsprecher.queue.qsize()
             except TTSFehler as exc:
@@ -1091,8 +1132,7 @@ class HardwareHub:
         if not text:
             return
         await self._emit("mikrofon.transkript", {"text": text})
-        ww = self.cfg.mikrofon.weckwort.strip().lower()
-        if ww and ww in text.lower():
+        if weckwort_gefunden(text, self.cfg.mikrofon.weckwort):
             await self._emit("mikrofon.weckwort", {"text": text, "weckwort": self.cfg.mikrofon.weckwort})
 
     async def _motion(self, staerke: float):

@@ -35,6 +35,10 @@
   .schalter-kopf button.wartet { color: var(--warn); border-color: var(--warn); }
   .schalter-kopf button.gestoert { color: #fff; background: var(--warn); border-color: var(--warn); }
   .schalter-kopf button.genutzt { animation: genutzt 1.2s ease-in-out infinite; }
+  #chat-mik { flex-shrink: 0; width: 38px; padding: 0; align-self: stretch; min-height: 32px; }
+  #chat-mik.hoert { color: #fff; background: var(--err); border-color: var(--err); animation: hoert 1.2s ease-in-out infinite; }
+  #chat-mik.erkennt { color: var(--warn); border-color: var(--warn); cursor: progress; }
+  @keyframes hoert { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--err) 45%, transparent); } }
   @keyframes genutzt { 50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 55%, transparent); } }
   nav { display: flex; gap: 2px; margin-left: 8px; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
   nav button { background: none; border: 0; padding: 6px 9px; border-radius: 6px; color: var(--muted); cursor: pointer;
@@ -55,7 +59,13 @@
   /* Livebild der eingeschalteten Browser-Kamera samt Pegeln: hängt an der (klebenden) Kopfzeile. Es verdeckt nichts, weil der
      Inhalt rechts Platz lässt (124px = Bild + Abstände, abzüglich des ohnehin freien Rands) – schmal: in der Kopfzeile. */
   #kamera-box { display: none; position: absolute; top: calc(100% + 12px); right: 12px; width: 100px; }
-  .kamera-an #kamera-box { display: block; }
+  :is(.kamera-an, .spricht) #kamera-box { display: block; }
+  body:not(.kamera-an) :is(#kamera-bild, .pegel) { display: none; }
+  #stimme { display: none; width: 100px; height: 100px; margin-top: 6px; background: #000; border-radius: 8px;
+            opacity: 0; transition: opacity .5s; }
+  .spricht #stimme { display: block; }
+  .spricht #stimme.da { opacity: 1; }
+  body:not(.kamera-an) #stimme { margin-top: 0; }
   #kamera-bild { display: block; width: 100px; height: 100px; object-fit: cover; background: #000; border-radius: 8px; }
   .pegel { position: relative; height: 14px; margin-top: 6px; border-radius: 4px; overflow: hidden;
            background: var(--line); }
@@ -63,13 +73,18 @@
              background: linear-gradient(90deg, var(--ok) 60%, #e0a400 80%, var(--err) 97%); }
   .pegel svg { position: absolute; left: 3px; top: 1px; width: 12px; height: 12px; color: var(--text); }
   .pegel.aus { opacity: .45; }
-  .kamera-an main { padding-right: max(20px, calc(124px - max(0px, (100% - 1200px) / 2))); }
-  .kamera-an section > .panel { overflow-x: auto; }   /* zu breite Tabellen scrollen im Panel statt unter das Bild */
+  :is(.kamera-an, .spricht) main { padding-right: max(20px, calc(124px - max(0px, (100% - 1200px) / 2))); }
+  :is(.kamera-an, .spricht) section > .panel { overflow-x: auto; }   /* zu breite Tabellen scrollen im Panel statt unter das Bild */
   @media (max-width: 800px) {
-    .kamera-an header { padding-bottom: 164px; flex-wrap: wrap; gap: 10px; }
-    .kamera-an nav { order: 1; width: 100%; margin-left: 0; }
-    .kamera-an #kamera-box { top: auto; bottom: 12px; }
-    .kamera-an main { padding-right: 20px; }
+    header { flex-wrap: wrap; gap: 10px; }
+    nav { order: 1; width: 100%; margin-left: 0; }
+    #pause-banner { position: static; }             /* die Kopfzeile ist hier mehrzeilig, ihre Höhe schwankt */
+    section > .panel { overflow-x: auto; }
+    .kamera-an header { padding-bottom: 164px; }
+    .spricht:not(.kamera-an) header { padding-bottom: 124px; }
+    :is(.kamera-an, .spricht) #kamera-box { top: auto; bottom: 12px; }
+    .kamera-an #stimme { position: absolute; top: 0; right: 106px; margin-top: 0; }   /* neben dem Bild: die Kopfzeile wächst nicht */
+    :is(.kamera-an, .spricht) main { padding-right: 20px; }
   }
   section { display: none; } section.active { display: block; }
   :root { --series-1: #257de0; --series-2: #f47230; --st-gut: #1f8a4c; --st-warn: #b7791f; --st-krit: #c0392b; --st-leer: #9aa3af; }
@@ -208,6 +223,7 @@
     <video id="kamera-bild" muted autoplay playsinline title="Livebild der Kamera dieses Browsers"></video>
     <div class="pegel" data-pegel="mikrofon"></div>
     <div class="pegel" data-pegel="lautsprecher"></div>
+    <canvas id="stimme" role="img" aria-label="Sprachausgabe läuft"></canvas>
   </div>
 </header>
 <main>
@@ -268,7 +284,9 @@
       <h2>Dialog</h2>
       <div id="chat" style="height:60vh;min-height:260px;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:4px"></div>
       <div class="row" style="margin-top:10px"><input id="chat-in" placeholder="Nachricht an den Geist …" style="flex:1">
+        <button class="btn" id="chat-mik"></button>
         <button class="btn primary" id="chat-send">Senden</button></div>
+      <div class="alert" id="chat-stt" style="margin-top:8px" hidden></div>
       <div class="muted" style="margin-top:6px">Antwortet nur, wenn das Skript <span class="mono">geist</span> läuft.</div>
     </div>
     <div class="panel" id="p-personen">
@@ -551,7 +569,7 @@
           <label>Stille beendet Äußerung (ms)</label><input name="stille_ms" type="number">
           <label>Mindestlänge Sprache (ms)</label><input name="min_sprache_ms" type="number">
           <label>Max. Äußerung (s)</label><input name="max_aeusserung_s" type="number">
-          <label>Weckwort</label><input name="weckwort" placeholder="z. B. jarvis">
+          <label>Weckwort</label><input name="weckwort" placeholder="z. B. jarvis" title="Gleich klingende Schreibweisen zählen mit (Kyma = Kima). Mehrere Weckwörter mit Komma trennen.">
         </form>
         <div class="row" style="margin-top:12px"><button class="btn primary" data-save="mikrofon">Speichern</button></div>
       </div>
@@ -716,6 +734,7 @@ $("#fold-all").onclick = () => {
 
 // Live-Status: Ampel rot (keine Verbindung) / gelb (verbunden, aber eingeschränkt) / grün
 let verbunden = false;
+function sttFehler() { return state?.hardware?.stt?.letzter_fehler || ""; }
 function ampel() {
   const el = $("#live");
   if (!verbunden) {
@@ -729,6 +748,7 @@ function ampel() {
   if (s.llm && s.llm.aktiv === "fallback" && !s.llm.default_gestoert_bis) gruende.push("Fallback-LLM aktiv");
   if (s.llm && s.llm.eingeschaltet === false) gruende.push("LLM abgeschaltet");
   if (s.internet && !s.internet.aktiv) gruende.push("Internet abgeschaltet");
+  if (sttFehler()) gruende.push("Spracherkennung gestört");
   if ((s.freigaben || []).length) gruende.push(`${s.freigaben.length} offene Freigabe(n)`);
   el.className = gruende.length ? "gelb" : "gruen";
   el.title = `Verbunden mit Controller ${s.version || ""}` + (gruende.length ? " – eingeschränkt: " + gruende.join("; ") : " – alles in Ordnung");
@@ -789,7 +809,8 @@ function renderStatus() {
   pb.textContent = s.pause ? "▶" : "⏸";
   pb.title = s.pause ? "Fortsetzen: Skripte laufen weiter, Zeitpläne und Auslöser wieder aktiv"
                      : "Pause: hält alle Skripte, Zeitpläne, Auslöser, Hardware und Aktualisierungen an";
-  ampel(); diensteKopf();
+  ampel(); diensteKopf(); diktatZeigen();
+  if (sttFehler() !== GER.stt) { GER.stt = sttFehler(); gerKopf(); }
   banner.hidden = !s.pause;
   if (s.pause) banner.textContent = `⏸ Das System ist pausiert seit ${fmtTime(s.pause.seit)} – `
     + `${(s.pause.skripte || []).length} Skripte eingefroren, keine Zeitpläne, Auslöser, Neustarts oder Aktualisierungen.`;
@@ -1651,6 +1672,76 @@ $("#chat-send").onclick = async () => {
     $("#chat-in").value = ""; loadChat();
   }
 };
+// Diktat: Mikrofon dieses Browsers → Spracherkennung → Text ins Eingabefeld (unabhängig von Weckwort und Kopfzeile)
+const DIKTAT = {phase: "", stream: null, ctx: null, teile: []};
+const DIKTAT_STILLE_S = 1.6, DIKTAT_WARTEN_S = 10, DIKTAT_MAX_S = 60;
+function diktatZeigen() {
+  const b = $("#chat-mik"), f = sttFehler();
+  b.className = "btn " + DIKTAT.phase; b.disabled = DIKTAT.phase === "erkennt";
+  b.title = DIKTAT.phase === "hoert" ? "Ich höre zu – zum Beenden klicken" : DIKTAT.phase === "erkennt" ? "Sprache wird erkannt …"
+    : "Nachricht sprechen (der Text erscheint im Feld)";
+  b.setAttribute("aria-label", b.title);
+  if (!b.firstChild) b.innerHTML = SVG(GER_KOPF.mikrofon[1]);
+  $("#chat-in").placeholder = DIKTAT.phase === "hoert" ? "Ich höre zu …" : DIKTAT.phase === "erkennt" ? "Sprache wird erkannt …"
+    : "Nachricht an den Geist …";
+  $("#chat-stt").hidden = !f;
+  $("#chat-stt").textContent = f ? "Spracherkennung gestört: " + f : "";
+}
+function diktatWav(teile) {               // PCM s16le 16 kHz mono mit WAV-Kopf, als Base64
+  const n = teile.reduce((s, t) => s + t.length, 0), b = new Uint8Array(44 + n * 2), v = new DataView(b.buffer);
+  const txt = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  txt(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); txt(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true); v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true); txt(36, "data"); v.setUint32(40, n * 2, true);
+  let o = 44; for (const t of teile) { b.set(new Uint8Array(t.buffer, t.byteOffset, t.byteLength), o); o += t.byteLength; }
+  let s = ""; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768));
+  return btoa(s);
+}
+function diktatAus() {
+  if (DIKTAT.stream) DIKTAT.stream.getTracks().forEach(t => t.stop());
+  if (DIKTAT.ctx) DIKTAT.ctx.close().catch(() => {});
+  DIKTAT.stream = DIKTAT.ctx = null;
+}
+async function diktatStart() {
+  if (!window.isSecureContext || !navigator.mediaDevices) return toast("Das Mikrofon gibt der Browser nur über HTTPS frei – die Seite über https:// öffnen", true);
+  DIKTAT.phase = "hoert"; DIKTAT.teile = []; diktatZeigen();
+  try {
+    const ctx = DIKTAT.ctx = new AudioContext();
+    DIKTAT.stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1, echoCancellation: true, noiseSuppression: true}});
+    const url = URL.createObjectURL(new Blob([GER_WORKLET], {type: "text/javascript"}));
+    await ctx.audioWorklet.addModule(url); URL.revokeObjectURL(url);
+    if (DIKTAT.phase !== "hoert") return diktatAus();       // inzwischen wieder abgebrochen
+    const node = new AudioWorkletNode(ctx, "als-mikrofon"), stumm = ctx.createGain();
+    stumm.gain.value = 0;
+    ctx.createMediaStreamSource(DIKTAT.stream).connect(node).connect(stumm).connect(ctx.destination);
+    let grund = Infinity, gesprochen = 0, still = 0, dauer = 0;
+    node.port.onmessage = e => {
+      if (DIKTAT.phase !== "hoert" || DIKTAT.ctx !== ctx) return;
+      const t = e.data, s = t.length / 16000, pegel = Math.sqrt(t.reduce((a, x) => a + x * x, 0) / t.length);
+      DIKTAT.teile.push(t); dauer += s; grund = Math.min(grund, Math.max(pegel, 60));
+      if (pegel > Math.max(300, grund * 3)) { gesprochen += s; still = 0; } else still += s;
+      if (gesprochen >= 0.3 ? still >= DIKTAT_STILLE_S : dauer >= DIKTAT_WARTEN_S) diktatEnde();
+      else if (dauer >= DIKTAT_MAX_S) diktatEnde();
+    };
+  } catch (e) {
+    DIKTAT.phase = ""; diktatAus(); diktatZeigen();
+    toast("Mikrofon nicht verfügbar: " + (e.message || e.name), true);
+  }
+}
+async function diktatEnde() {
+  const teile = DIKTAT.teile; DIKTAT.teile = [];
+  diktatAus();
+  if (teile.length < 3) { DIKTAT.phase = ""; return diktatZeigen(); }
+  DIKTAT.phase = "erkennt"; diktatZeigen();
+  const r = await act(() => rpc("stt.transkribieren", {audio_base64: diktatWav(teile)}));
+  DIKTAT.phase = ""; diktatZeigen();
+  if (!r) return;
+  const text = (r.text || "").trim(), feld = $("#chat-in");
+  if (!text) return toast("Ich habe nichts verstanden", true);
+  feld.value = (feld.value.trim() + " " + text).trim();
+  feld.focus(); feld.setSelectionRange(feld.value.length, feld.value.length);
+}
+$("#chat-mik").onclick = () => DIKTAT.phase === "hoert" ? diktatEnde() : !DIKTAT.phase && diktatStart();
 $("#chat-in").onkeydown = e => { if (e.key === "Enter") $("#chat-send").click(); };
 $("#chat").addEventListener("click", async ev => {
   const b = ev.target.closest(".chat-ikon");
@@ -1796,11 +1887,12 @@ function gerKopf() {
   document.querySelectorAll("#geraete-kopf button").forEach(b => {
     const g = b.dataset.geraet, [name, svg] = GER_KOPF[g];
     const gewaehlt = GER.gewollt && (GER.geraete || []).includes(g);
-    const zustand = !gewaehlt ? "aus" : verbunden ? "an" : "wartet";
+    const taub = g === "mikrofon" && verbunden && state?.hardware?.mikrofon?.zuhoeren ? sttFehler() : "";
+    const zustand = !gewaehlt ? "aus" : taub ? "gestoert" : verbunden ? "an" : "wartet";
     b.className = zustand === "aus" ? "" : zustand;
     b.innerHTML = SVG(svg + (zustand === "aus" ? '<path d="M3 3l18 18"/>' : ""));
     b.title = `${name} dieses Browsers: ` + (zustand === "an" ? (GER.bedarf[g] ? "an, wird gerade genutzt" : "an")
-      : zustand === "wartet" ? "verbinde …" : "aus") + " (klicken zum Umschalten)";
+      : zustand === "wartet" ? "verbinde …" : taub ? "hört zu, versteht aber nichts. " + taub : "aus") + " (klicken zum Umschalten)";
     b.setAttribute("aria-pressed", String(gewaehlt));
   });
   const kameraAn = GER.gewollt && (GER.geraete || []).includes("kamera"), bild = $("#kamera-bild");
@@ -1874,11 +1966,118 @@ async function gerAbspielen(kopf, daten) {
     const src = ctx.createBufferSource(), gain = ctx.createGain();
     gain.gain.value = kopf.lautstaerke ?? 1; src.buffer = buf; src.connect(gain).connect(ctx.destination);
     if (GER.messer) gain.connect(GER.messer.lautsprecher);
-    src.onended = () => { if (GER.quelle === src) GER.quelle = null; fertig(); };
+    src.onended = () => { if (GER.quelle === src) GER.quelle = null; if (kopf.sprache) gesichtAus(); fertig(); };
     GER.quelle = src; src.start();
+    if (kopf.sprache) gesichtAn(gain.gain.value);
   } catch (e) { fertig(String(e.message || e)); }
 }
+// Gesicht aus Lichtlinien, solange der Geist spricht: Die Lippen öffnen sich mit der Lautstärke, die Linie durch
+// den Mund schwingt als Schallwelle. Koordinaten in einem Feld von 100×100.
+const GESICHT = {lauf: null, bis: 0, start: 0, v: 0, laut: 1, daten: null};
+const GESICHT_NACHLAUF_MS = 1500;         // überbrückt die Pausen zwischen den Sätzen
+const GESICHT_LINIEN = [                   // Stützpunkte, Strichstärke, Helligkeit, Art
+  [[[25,22],[40,23.5],[53,19],[66,11.5],[76,8.5],[81.5,12],[80,18.5],[74,23.5],[62,30],[50,37.5],[42,46],[37.5,55],[36.5,64],[40.5,74],[48.5,83],[59,89.5],[71,95]], 1.7, 1, "krempe"],
+  [[[65,1.5],[71,10],[75,20],[75.6,27],[74,33.5],[75.5,41.5],[73.6,51],[70.5,60],[67.5,68],[62,71.2],[54,70.2],[45,66.5],[37,61.5],[32,55],[29.5,50]], 1.5, .95, "kiefer"],
+  [[[67,28],[68.6,35.5],[71.6,42.5],[70.6,45],[67.5,47]], 1.3, .9, ""],
+  [[[13.5,22.5],[11.5,29],[18,39],[29,43],[41,45.8],[49,49.5],[56,55]], 1.5, .95, "welle"],
+  [[[70.5,57],[75,54.5],[80,52],[84,53.5],[87,58]], 1.3, .85, "welle"],
+  [[[51,36.5],[45.5,42.5],[44,50],[48.5,55],[56,55]], 1.5, .6, ""],
+  [[[18,32.5],[20,43],[25.5,50],[29.5,50]], 1, .55, ""],
+  [[[26,51],[27,60.5],[25,70],[19,80],[8,88.5]], 1.7, .8, ""],
+  [[[61,64.5],[53.5,70.5],[49.5,79],[49,88],[51.5,97]], 1.4, .7, "hals"]];
+function gesichtKurve(p, n = 8) {          // Catmull-Rom durch die Stützpunkte
+  const out = [];
+  for (let i = 0; i < p.length - 1; i++) {
+    const a = p[i - 1] || p[i], b = p[i], c = p[i + 1], d = p[i + 2] || c;
+    for (let k = 0; k < n; k++) {
+      const t = k / n, f = j => .5 * (2 * b[j] + (c[j] - a[j]) * t + (2 * a[j] - 5 * b[j] + 4 * c[j] - d[j]) * t * t + (3 * b[j] - a[j] - 3 * c[j] + d[j]) * t ** 3);
+      out.push([f(0), f(1)]);
+    }
+  }
+  out.push(p[p.length - 1]);
+  return out;
+}
+const GESICHT_KURVEN = GESICHT_LINIEN.map(([p, w, h, art]) => ({p: gesichtKurve(p), w, h, art}));
+const GOLD = (h, weiss = 0) => `rgb(${[[226, 255], [178, 236], [72, 170]].map(([a, b]) => Math.round((a + (b - a) * weiss) * h)).join(",")})`;
+function gesichtMalen(g, v, t, fortschritt, ruhig) {
+  const offen = .3 + v * 5.5, mix = (x, a, b) => Math.max(0, Math.min(1, (x - a) / (b - a)));
+  g.globalCompositeOperation = "source-over"; g.clearRect(0, 0, 100, 100);
+  // Lippen: je eine Fläche aus Außen- und Innenkante
+  const oben = gesichtKurve([[56,55],[60.5,52.2],[64.8,50.4 - v * .6],[66.9,51.4 - v * .6],[69,50.9 - v * .5],[70.6,53.2],[70,55.4]]);
+  const innenO = gesichtKurve([[56,55],[61,54.3 - v * .5],[65.5,53.9 - v * .8],[70,55.4]]);
+  const innenU = gesichtKurve([[56,55],[61,54.8 + offen * .75],[65.8,54.9 + offen],[70,55.4]]);
+  const unten = gesichtKurve([[56,55],[59.8,58.6 + offen * .7],[64.5,60.6 + offen],[68.6,59 + offen * .8],[70,55.4]]);
+  const zug = (pkt, neu) => pkt.forEach(([x, y], i) => i || !neu ? g.lineTo(x, y) : g.moveTo(x, y));
+  if (fortschritt > .5) {
+    g.globalAlpha = mix(fortschritt, .5, 1);
+    for (const [a, b] of [[oben, innenO], [innenU, unten]]) {
+      g.beginPath(); zug(a, true); zug([...b].reverse(), false); g.closePath(); g.fillStyle = GOLD(.42 + v * .2); g.fill();
+    }
+    g.globalAlpha = 1; g.fillStyle = "#0a0602";            // Mundinneres bleibt dunkel, trotz Lichtschein
+    g.beginPath(); zug(innenO, true); zug([...innenU].reverse(), false); g.closePath(); g.fill();
+    g.globalAlpha = 1;
+  }
+  g.globalCompositeOperation = "lighten"; g.lineCap = "round"; g.lineJoin = "round";   // Kreuzungen behalten die hellere Linie
+  const linie = (pkt, w, h) => {
+    const n = pkt.length - 1, ende = Math.round(n * fortschritt);
+    for (let i = 0; i < ende; i++) {
+      const s = Math.sin(Math.PI * (i + .5) / n);          // Enden laufen dünn und dunkel aus
+      g.strokeStyle = GOLD(Math.min(1, h * (.12 + .88 * s ** .6) * (.92 + v * .25)), v * .7 * s);
+      g.lineWidth = w * (.4 + .6 * s);
+      g.beginPath(); g.moveTo(...pkt[i]); g.lineTo(...pkt[i + 1]); g.stroke();
+    }
+  };
+  for (const {p, w, h, art} of GESICHT_KURVEN) {
+    const n = p.length - 1;
+    linie(p.map(([x, y], i) => {
+      if (art === "kiefer") return [x, y + offen * .8 * mix(y, 54, 66) * mix(x, 30, 56)];
+      if (art === "hals") return [x, y + offen * .5 * (1 - i / n)];
+      if (ruhig) return [x, y];
+      if (art === "krempe") return [x, y + Math.sin(t * 1.3 + i * .05) * .7 * Math.sin(Math.PI * i / n)];
+      if (art === "welle") {
+        const d = Math.hypot(x - 63, y - 55);
+        return [x, y + Math.sin(d * .4 - t * 10) * (v * 3.6 + .25) * mix(d, 7, 16) * (d > 45 ? 1 - mix(d, 45, 60) : 1)];
+      }
+      return [x, y];
+    }), w, h);
+  }
+  for (const [p, w, h] of [[oben, 1.1, 1], [unten, 1.2, 1], [innenO, .7, .8], [innenU, .7, .8]]) linie(p, w, h);
+}
+function gesichtSchritt(jetzt) {
+  const c = $("#stimme"), vorbei = jetzt > GESICHT.bis;
+  c.classList.toggle("da", !vorbei);
+  if (jetzt > GESICHT.bis + 600) {          // ausgeblendet: Platz wieder freigeben
+    GESICHT.lauf = null; GESICHT.v = 0; document.body.classList.remove("spricht"); return;
+  }
+  const a = GER.messer && GER.messer.lautsprecher;
+  let ziel = 0;
+  if (a) {
+    const x = GESICHT.daten && GESICHT.daten.length === a.fftSize ? GESICHT.daten : (GESICHT.daten = new Float32Array(a.fftSize));
+    a.getFloatTimeDomainData(x);
+    ziel = Math.min(1, Math.sqrt(x.reduce((s, w) => s + w * w, 0) / x.length) / Math.max(.05, GESICHT.laut) * 4);
+  }
+  GESICHT.v += (ziel - GESICHT.v) * (ziel > GESICHT.v ? .45 : .18);
+  const px = Math.round(100 * (window.devicePixelRatio || 1));
+  const linien = GESICHT.linien || (GESICHT.linien = document.createElement("canvas"));
+  for (const x of [c, linien]) if (x.width !== px) x.width = x.height = px;
+  const g = linien.getContext("2d"), bild = c.getContext("2d"), ruhig = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  g.setTransform(px / 100, 0, 0, px / 100, 0, 0);
+  gesichtMalen(g, GESICHT.v, jetzt / 1000, ruhig ? 1 : Math.min(1, (jetzt - GESICHT.start) / 900), ruhig);
+  bild.shadowBlur = 0; bild.fillStyle = "#000"; bild.fillRect(0, 0, px, px);
+  // Lichtschein einmal für das ganze Bild statt je Strich (das kostete den Großteil der Rechenzeit)
+  bild.shadowColor = `rgba(255, 180, 50, ${.75 + GESICHT.v * .25})`; bild.shadowBlur = (3 + GESICHT.v * 6) * px / 100;
+  bild.drawImage(linien, 0, 0); bild.drawImage(linien, 0, 0);
+  GESICHT.lauf = requestAnimationFrame(gesichtSchritt);
+}
+function gesichtAn(lautstaerke) {
+  GESICHT.laut = lautstaerke; GESICHT.bis = Infinity;
+  if (GESICHT.lauf) return;                 // nächster Satz: einfach weiterzeichnen
+  GESICHT.start = performance.now(); document.body.classList.add("spricht");
+  GESICHT.lauf = requestAnimationFrame(gesichtSchritt);
+}
+function gesichtAus(sofort = false) { if (GESICHT.lauf) GESICHT.bis = Math.min(GESICHT.bis, performance.now() + (sofort ? 0 : GESICHT_NACHLAUF_MS)); }
 function gerAufraeumen() {
+  gesichtAus(true);
   clearInterval(GER.timer); GER.timer = null;
   if (GER.stream) GER.stream.getTracks().forEach(t => t.stop());
   if (GER.ctx) GER.ctx.close().catch(() => {});
@@ -1910,7 +2109,9 @@ async function gerVerbinden() {
       stumm.gain.value = 0;
       const ton = GER.ctx.createMediaStreamSource(GER.stream);
       ton.connect(node).connect(stumm).connect(GER.ctx.destination); ton.connect(GER.messer.mikrofon);
-      node.port.onmessage = e => { if (GER.bedarf.mikrofon) gerSenden(1, e.data.buffer); };
+      node.port.onmessage = e => { if (!GER.bedarf.mikrofon) return;
+        if (DIKTAT.phase === "hoert") e.data.fill(0);      // Diktat nicht zusätzlich als Mitgehörtes verarbeiten
+        gerSenden(1, e.data.buffer); };
     }
     if (geraete.includes("kamera")) { const v = $("#ger-video"); v.srcObject = GER.stream; gerStatus(); await v.play().catch(() => {}); }
   } catch (e) {
@@ -1963,7 +2164,7 @@ try {
     gerVerbinden();
   }
 } catch (_) {}
-gerStatus();
+gerStatus(); diktatZeigen();
 $("#hw-ton-stopp").onclick = () => act(() => rpc("lautsprecher.stopp"), r => r.gestoppt ? "gestoppt" : "nichts zu stoppen");
 
 // Pakete

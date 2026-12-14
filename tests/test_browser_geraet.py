@@ -148,6 +148,7 @@ def test_lautsprecher_im_browser(tmp_path):
         info = await hub.lautsprecher.play(pcm_to_wav(wav_pcm), "s", warten=True)
         kopf = [d for d in fb.json if d.get("typ") == "wiedergabe"][0]
         assert info["gespielt"] and kopf["lautstaerke"] == 0.5 and fb.bytes == [wav_pcm]
+        assert kopf["sprache"] is False                            # Ton eines Skripts: kein sprechendes Gesicht
         # Browser getrennt mitten in der Wiedergabe → Fehler statt Hängen
         fb.fertig = False
         laeuft = asyncio.create_task(hub.lautsprecher.play(pcm_to_wav(wav_pcm), "s", warten=True))
@@ -156,6 +157,23 @@ def test_lautsprecher_im_browser(tmp_path):
         await hub.browser.trennen(fb)
         with pytest.raises(HardwareError, match="getrennt"):
             await laeuft
+        await hub.stop()
+    asyncio.run(go())
+
+
+def test_gesprochenes_ist_fuer_den_browser_gekennzeichnet(tmp_path, monkeypatch):
+    async def go():
+        from controller.hardware import pcm_to_wav
+        hub = hub_mit(tmp_path, lautsprecher=LautsprecherConfig(aktiv=True, quelle="browser"))
+
+        async def saetze(text):
+            for _ in text.split("."):
+                yield pcm_to_wav(ton(3200))
+        monkeypatch.setattr(hub.tts, "saetze_erzeugen", saetze)
+        fb = FakeBrowser(hub)
+        await hub.browser.verbinden(fb, ["lautsprecher"])
+        assert (await hub.sagen("Eins. Zwei", "geist"))["gesprochen"]
+        assert [d["sprache"] for d in fb.json if d.get("typ") == "wiedergabe"] == [True, True]
         await hub.stop()
     asyncio.run(go())
 

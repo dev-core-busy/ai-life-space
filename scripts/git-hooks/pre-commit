@@ -19,11 +19,17 @@ import tomllib, pathlib, urllib.parse
 # Geheime bzw. umgebungsspezifische Felder aus ALLEN Abschnitten der lokalen Konfiguration
 KEYS = {"api_key", "session_key", "token", "passwort", "benutzer", "suche_key", "api_url", "url",
         "suche_url", "quelle", "model", "domain"}
+# Feste Gerätearten sind gewöhnliche Wörter, keine Geheimnisse – nur bei diesen Geräten und nur genau diese Werte.
+# (netzlaufwerk.quelle ist dagegen eine Adresse und wird weiter geprüft.)
+GERAETE = {"mikrofon", "kamera", "lautsprecher"}
+GERAETEARTEN = {"sim", "alsa", "pulse", "v4l2", "browser"}
 vals = set()
-def walk(d):
+def walk(d, abschnitt=""):
     for k, v in d.items():
         if isinstance(v, dict):
-            walk(v)
+            walk(v, k)
+        elif k == "quelle" and abschnitt in GERAETE and v in GERAETEARTEN:
+            continue
         elif k in KEYS and isinstance(v, str):
             v = v.strip()
             if len(v) >= 6:

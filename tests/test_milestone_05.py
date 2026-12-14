@@ -14,7 +14,8 @@ import pytest
 
 import lifespace
 from controller.hardware import (HardwareConfig, HardwareError, KameraConfig, Lautsprecher, LautsprecherConfig,
-                                 MikrofonConfig, STT, STTConfig, motion_score, pcm_to_wav, rms, to_pcm)
+                                 MikrofonConfig, STT, STTConfig, motion_score, pcm_to_wav, rms, to_pcm,
+                                 weckwort_gefunden)
 from controller.llm import to_anthropic, to_openai
 from lifespace.client import Client, LifespaceError
 
@@ -93,6 +94,35 @@ def test_stt_fern_protocol():
     assert run(go()) == "32000 Bytes gehört"
     assert received["start"]["sampleRate"] == 16000 and received["start"]["language"] == "de"
     assert received["auth"] is None                          # Token nur über wss://
+
+
+def test_stt_ablehnung_wird_verstaendlich_gemeldet():
+    import websockets
+
+    async def ablehnen(conn, req):
+        return conn.respond(403, "Forbidden")
+
+    async def go():
+        async with websockets.serve(lambda ws: None, "127.0.0.1", 0, process_request=ablehnen) as srv:
+            stt = STT(STTConfig(anbieter="fern", url=f"ws://127.0.0.1:{srv.sockets[0].getsockname()[1]}/ws/stt"))
+            with pytest.raises(HardwareError, match="HTTP 403.*Token prüfen"):
+                await stt.transcribe(pcm_to_wav(tone(0.3)))
+            return stt.status()["letzter_fehler"]
+    assert "lehnt den Zugang ab" in run(go())
+
+
+@pytest.mark.parametrize("text, erwartet", [
+    ("Hallo Kyma, wie geht es dir?", True), ("Kima, bist du da?", True), ("hey KÜMA!", True), ("Kimma hörst du", True),
+    ("Chyma?", True), ("Das Klima ist warm.", False), ("Er kam nie an.", False), ("Komm mal her", False),
+    ("Prima!", False), ("Kim aß ein Eis", False), ("", False)])
+def test_weckwort_nach_klang(text, erwartet):
+    assert weckwort_gefunden(text, "Kyma") is erwartet
+
+
+def test_mehrere_und_mehrteilige_weckwoerter():
+    assert weckwort_gefunden("Okay Jarwis, Licht an", "Kyma, jarvis")
+    assert weckwort_gefunden("hei, hey Kima!", "Hey Kyma") and not weckwort_gefunden("Kima allein", "Hey Kyma")
+    assert not weckwort_gefunden("irgendetwas", "") and not weckwort_gefunden("irgendetwas", " , ")
 
 
 def test_stt_openai():
