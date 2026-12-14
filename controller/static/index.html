@@ -26,7 +26,12 @@
   header .version { color: var(--muted); font-size: 12px; }
   #abmelden { margin-left: 4px; background: none; border: 1px solid var(--line); border-radius: 6px; padding: 0 8px; height: 28px;
               color: var(--muted); cursor: pointer; font: inherit; font-size: 12px; }
-  header h1, header .version, #live, #theme, #abmelden { white-space: nowrap; flex-shrink: 0; }
+  header h1, header .version, #live, #theme, #abmelden, #geraete-kopf { white-space: nowrap; flex-shrink: 0; }
+  #geraete-kopf { display: flex; gap: 4px; margin-left: 8px; }
+  #geraete-kopf button { background: none; border: 1px solid var(--line); border-radius: 6px; padding: 0; width: 30px; height: 28px;
+                         color: var(--muted); cursor: pointer; }
+  #geraete-kopf button.an { color: #fff; background: var(--ok); border-color: var(--ok); }
+  #geraete-kopf button.wartet { color: var(--warn); border-color: var(--warn); }
   nav { display: flex; gap: 2px; margin-left: 8px; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
   nav button { background: none; border: 0; padding: 6px 9px; border-radius: 6px; color: var(--muted); cursor: pointer;
                font: inherit; white-space: nowrap; }
@@ -171,6 +176,9 @@
   <button id="pause-btn" title="Pause: hält alle Skripte, Zeitpläne, Auslöser, Hardware und Aktualisierungen an">⏸</button>
   <button id="fg-badge" class="badge warn" style="display:none;margin-left:auto;border:0;cursor:pointer;font:inherit;font-size:12px"></button>
   <span id="live" title="Keine Verbindung zum Controller"></span>
+  <span id="geraete-kopf">
+    <button data-geraet="mikrofon"></button><button data-geraet="lautsprecher"></button><button data-geraet="kamera"></button>
+  </span>
   <button id="theme" title="Farbschema wechseln"></button>
   <button id="abmelden" title="Von der Weboberfläche abmelden">Abmelden</button>
 </header>
@@ -1669,6 +1677,9 @@ $("#hw-vision-test").onclick = async () => {
   img.src = "data:image/jpeg;base64," + r.jpeg_base64;
 };
 
+// Strichsymbole (Kopfzeile)
+const SVG = inhalt => `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+  stroke-linecap="round" stroke-linejoin="round" style="display:block;margin:auto">${inhalt}</svg>`;
 // Dieser Browser als Gerät (WS /api/geraet): Ton als PCM 16 kHz, Bilder als JPEG + 64×48-Graubild
 const GER = {ws: null, stream: null, ctx: null, timer: null, quelle: null, kopf: null, bedarf: {}, gewollt: false,
              kamera: {breite: 640, hoehe: 480, fps: 5, jpeg_qualitaet: 0.85}, fehler: ""};
@@ -1707,7 +1718,35 @@ function gerStatus() {
   } else if (GER.gewollt) teile.push("verbinde …");
   if (GER.fehler) teile.push(GER.fehler);
   $("#ger-st").textContent = teile.join(" · ");
+  gerKopf();
 }
+// Schalter in der Kopfzeile: je Gerät „dieser Browser als …“ an/aus
+const GER_KOPF = {
+  mikrofon: ["Mikrofon", '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>'],
+  lautsprecher: ["Lautsprecher", '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>'],
+  kamera: ["Kamera", '<path d="M3 8a2 2 0 0 1 2-2h2l2-2h6l2 2h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.5" r="3.5"/>']};
+function gerKopf() {
+  const verbunden = GER.ws && GER.ws.readyState === 1;
+  document.querySelectorAll("#geraete-kopf button").forEach(b => {
+    const g = b.dataset.geraet, [name, svg] = GER_KOPF[g];
+    const gewaehlt = GER.gewollt && (GER.geraete || []).includes(g);
+    const zustand = !gewaehlt ? "aus" : verbunden ? "an" : "wartet";
+    b.className = zustand === "aus" ? "" : zustand;
+    b.innerHTML = SVG(svg + (zustand === "aus" ? '<path d="M3 3l18 18"/>' : ""));
+    b.title = `${name} dieses Browsers: ` + (zustand === "an" ? (GER.bedarf[g] ? "an, wird gerade genutzt" : "an")
+      : zustand === "wartet" ? "verbinde …" : "aus") + " (klicken zum Umschalten)";
+    b.setAttribute("aria-pressed", String(gewaehlt));
+  });
+}
+function gerKopfUmschalten(g) {
+  const box = $("#ger-" + g);
+  const aktuell = GER.gewollt ? GER.geraete || [] : [];
+  // Ausgangspunkt ist, was gerade verbunden ist – nicht die Haken der Konfiguration
+  ["mikrofon", "kamera", "lautsprecher"].forEach(x => $("#ger-" + x).checked = aktuell.includes(x));
+  box.checked = !aktuell.includes(g);
+  if (gerWahl().length) gerVerbinden(); else gerTrennen();
+}
+document.querySelectorAll("#geraete-kopf button").forEach(b => b.onclick = () => gerKopfUmschalten(b.dataset.geraet));
 function gerKamera() {
   clearInterval(GER.timer); GER.timer = null;
   if (!GER.bedarf.kamera || !GER.stream || !GER.stream.getVideoTracks().length) return;
@@ -1790,6 +1829,7 @@ async function gerVerbinden() {
     ws.send(JSON.stringify({typ: "hallo", geraete, name}));
   };
   ws.onmessage = e => {
+    if (GER.ws !== ws) return;
     if (typeof e.data !== "string") {
       if (GER.kopf) { const k = GER.kopf; GER.kopf = null; gerAbspielen(k, e.data); }
       return;
@@ -1855,8 +1895,6 @@ $("#audit-table").onchange = loadAudit; $("#audit-reload").onclick = loadAudit;
 
 rpc("controller.status").then(s => { state = s; renderStatus(); }).catch(() => {});
 // Hell / Dunkel / System
-const SVG = inhalt => `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-  stroke-linecap="round" stroke-linejoin="round" style="display:block;margin:auto">${inhalt}</svg>`;
 const THEMES = [
   ["", SVG('<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/>'),
    "Farbschema: wie das System (klicken für Hell)"],
