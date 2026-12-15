@@ -13,7 +13,7 @@ import signal
 import sqlite3
 from datetime import datetime
 
-from lifespace import protocol
+from lifespace import kognition, protocol
 
 from . import HOME, ROOT, __version__, settings
 from .anmeldung import Anmeldung
@@ -630,6 +630,8 @@ class Controller:
             raise RpcError(protocol.INVALID_PARAMS, "n und maximum müssen ganze Zahlen sein") from exc
         if str(params.get("key") or "").startswith(self.EIGENE_ZIELE_PREFIX):
             maximum = self.cfg.geist.eigene_ziele_pro_tag      # Einstellung gilt, nicht der Wert des Skripts
+        elif str(params.get("key") or "").startswith(self.NEUVERSUCHE_PREFIX):
+            maximum = kognition.NEUVERSUCHE_PRO_TAG            # feste Grenze aus dem SDK
         return {"wert": await self._mem_call(self.store.mem_incr, self._ns(ctx, params), params.get("key"), n, maximum)}
 
     async def _mem_delete(self, ctx, params):
@@ -745,6 +747,7 @@ class Controller:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
 
     EIGENE_ZIELE_PREFIX = "metrik:eigene_ziele:"
+    NEUVERSUCHE_PREFIX = "metrik:neuversuche:"
 
     async def _geist_grenzen(self, ctx, params):
         return {"eigene_ziele_pro_tag": self.cfg.geist.eigene_ziele_pro_tag,

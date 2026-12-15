@@ -35,7 +35,7 @@ HW_SECTIONS = {
     "vision": ("aktiv",),
 }
 UPDATE_FIELDS = ("aktiv", "zweig", "intervall_min", "tests")
-FREIGABE_FIELDS = ("aktiv", "selbstaenderung", "neue_domain", "timeout_s", "anwesend_s", "selbstaenderung_ohne_ablauf")
+FREIGABE_FIELDS = ("aktiv", "selbstaenderung", "neue_domain", "timeout_s", "anwesend_s")
 INTERNET_FIELDS = ("aktiv", "ki_bewertung", "bei_bewertungsfehler", "bewertung_gueltig_tage", "blocklisten",
                    "aktualisierung_stunden", "max_bytes", "timeout", "suche_anbieter", "suche_url", "suche_sprache")
 
@@ -209,6 +209,7 @@ def save(cfg, update: dict) -> tuple:
     u_fg = update.get("freigabe") or {}
     if u_fg or "freigabe" in raw:
         raw["freigabe"] = {**raw.get("freigabe", {}), **{k: u_fg[k] for k in FREIGABE_FIELDS if k in u_fg}}
+        raw["freigabe"].pop("selbstaenderung_ohne_ablauf", None)   # frühere, doppelte Einstellung
 
     u_gs = update.get("geist") or {}
     if u_gs or "geist" in raw:
@@ -218,7 +219,7 @@ def save(cfg, update: dict) -> tuple:
     from .approvals import FreigabeConfig
     from .config import hardware_from_raw, internet_from_raw
     new_hw = hardware_from_raw(raw, secrets)
-    new_fg = FreigabeConfig(**raw.get("freigabe", {}))
+    new_fg = FreigabeConfig.aus_raw(raw.get("freigabe", {}))
     from .updater import AktualisierungConfig
     new_up = AktualisierungConfig(**raw.get("aktualisierung", {}))
     new_gs = GeistConfig(**{k: v for k, v in raw.get("geist", {}).items() if k in GEIST_FIELDS})

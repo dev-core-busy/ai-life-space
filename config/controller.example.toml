@@ -154,11 +154,10 @@ eigene_ziele_pro_tag = 10   # selbst gesetzte Ziele je Tag (Schutz vor Rückkopp
 [freigabe]
 # Human-in-the-Loop: kritische Aktionen warten auf "Erlauben" in der Oberfläche.
 aktiv = false
-selbstaenderung = true    # Übernahme einer bestandenen Selbständerung
+selbstaenderung = true    # Übernahme einer bestandenen Selbständerung (wartet immer auf Entscheidung)
 neue_domain = true        # erster Aufruf einer Domain ohne bisheriges Urteil
-timeout_s = 600           # ohne Entscheidung danach abgelehnt – nur wenn niemand anwesend ist
+timeout_s = 600           # neue Domain ohne Entscheidung danach abgelehnt – nur wenn niemand anwesend ist
 anwesend_s = 600          # Mensch gilt so lange nach Chat/Sprache als anwesend: aktiv im Chat nachfragen
-selbstaenderung_ohne_ablauf = true   # wichtige Frage: wartet auf Entscheidung statt abzulehnen
 
 [netzlaufwerk]
 # life-space/ optional auf ein Netzlaufwerk legen. Eingehängt wird vom Controller über das

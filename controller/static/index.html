@@ -511,14 +511,12 @@
         <h2>Freigaben (Human-in-the-Loop)</h2>
         <form class="grid" id="fg-form" autocomplete="off">
           <label title="Hauptschalter: Nur wenn er an ist, fragt das System bei den beiden folgenden Punkten einen Menschen um Erlaubnis. Aus = alles läuft ohne Rückfrage nach den automatischen Prüfungen.">Freigaben aktiv</label><input name="aktiv" type="checkbox" title="Hauptschalter: Nur wenn er an ist, fragt das System bei den beiden folgenden Punkten einen Menschen um Erlaubnis. Aus = alles läuft ohne Rückfrage nach den automatischen Prüfungen.">
-          <label title="Will ein Skript seinen eigenen Code ändern, muss ein Mensch die Änderung (mit Diff) erst bestätigen, nachdem sie Test und Messwertvergleich bestanden hat. Ohne Freigabe wird sie nach den automatischen Prüfungen direkt übernommen.">Selbständerungen freigeben</label><input name="selbstaenderung" type="checkbox" title="Will ein Skript seinen eigenen Code ändern, muss ein Mensch die Änderung (mit Diff) erst bestätigen, nachdem sie Test und Messwertvergleich bestanden hat. Ohne Freigabe wird sie nach den automatischen Prüfungen direkt übernommen.">
+          <label title="Will ein Skript seinen eigenen Code ändern, muss ein Mensch die Änderung (mit Diff) erst bestätigen, nachdem sie Test und Messwertvergleich bestanden hat. Die Frage wird nie automatisch abgelehnt, sie wartet auf eine Entscheidung. Ohne Freigabe wird die Änderung nach den automatischen Prüfungen direkt übernommen.">Selbständerungen freigeben</label><input name="selbstaenderung" type="checkbox" title="Will ein Skript seinen eigenen Code ändern, muss ein Mensch die Änderung (mit Diff) erst bestätigen, nachdem sie Test und Messwertvergleich bestanden hat. Die Frage wird nie automatisch abgelehnt, sie wartet auf eine Entscheidung. Ohne Freigabe wird die Änderung nach den automatischen Prüfungen direkt übernommen.">
           <label title="Ruft ein Skript eine Domain auf, über die noch kein Mensch entschieden hat, wird zuerst um Erlaubnis gefragt; die Antwort gilt dauerhaft für diese Domain. Ohne Freigabe entscheiden allein Blocklisten und die KI-Bewertung.">Erste Aufrufe neuer Domains freigeben</label><input name="neue_domain" type="checkbox" title="Ruft ein Skript eine Domain auf, über die noch kein Mensch entschieden hat, wird zuerst um Erlaubnis gefragt; die Antwort gilt dauerhaft für diese Domain. Ohne Freigabe entscheiden allein Blocklisten und die KI-Bewertung.">
           <label>Wartezeit bis Ablehnung (s)</label><input name="timeout_s" type="number" min="10"
-            title="Gilt nur, wenn niemand anwesend ist. Solange ein Mensch in Reichweite ist, läuft keine Frist ab.">
+            title="Gilt nur für neue Domains und nur, wenn niemand anwesend ist. Solange ein Mensch in Reichweite ist, läuft keine Frist ab; Selbständerungen warten immer.">
           <label>Mensch gilt als anwesend (s nach Chat/Sprache)</label><input name="anwesend_s" type="number" min="30"
             title="Dann fragt das System aktiv im Chat nach; „ja“/„nein“ im Chat oder per Sprache entscheidet.">
-          <label>Selbständerungen nie automatisch ablehnen</label><input name="selbstaenderung_ohne_ablauf" type="checkbox"
-            title="Wichtige Frage: wartet auf eine Entscheidung statt nach der Wartezeit abzulehnen.">
         </form>
         <div class="row" style="margin-top:12px"><button class="btn primary" id="fg-save">Speichern</button></div>
       </div>
@@ -1879,8 +1877,15 @@ async function loadGeist() {
   $("#g-einsichten").innerHTML = g.einsichten.map(e => `<tr><td>${esc(e.text)}</td><td class="muted" style="width:90px">Stimmen ${e.stimmen ?? 1}</td></tr>`).join("")
     || '<tr><td class="muted">Noch keine Einsichten</td></tr>';
   const ZS = {offen: "", in_arbeit: "warn", unterbrochen: "warn", erreicht: "ok", gescheitert: "err"};
+  // Hartnäckigkeit: Neuversuche nach dem Scheitern und Zusatzrunden bei Fortschritt (Felder sind fremdbeschreibbar)
+  const zielZusatz = z => {
+    const nv = Number(z.neuversuche) || 0, bonus = Number(z.bonus) || 0, teile = [];
+    if (nv > 0) teile.push(`<span class="badge" title="Erneut versucht, weil sich seit dem Scheitern etwas geändert hat (höchstens 2-mal)">Neuversuch ${esc(nv)}/2</span>`);
+    if (bonus > 0) teile.push(`<span class="badge" title="Zusätzliche Runde, weil die letzte messbar Neues brachte (höchstens 2)">+${esc(bonus)} Runde${bonus > 1 ? "n" : ""}</span>`);
+    return teile.length ? `<div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">${teile.join("")}</div>` : "";
+  };
   $("#g-ziele").innerHTML = g.ziele.map(z => `<tr><td>${fmtTime(z.erstellt)}</td><td>${esc(z.text)}${z.ergebnis ? `<div class="muted">${esc(String(z.ergebnis).slice(0, 300))}</div>` : ""}</td>
-    <td>${esc(z.kategorie || "")}</td><td><span class="badge ${ZS[z.status] || ""}">${esc(z.status)}</span></td><td>${esc(z.quelle || "")}</td></tr>`).join("")
+    <td>${esc(z.kategorie || "")}</td><td><span class="badge ${ZS[z.status] || ""}">${esc(z.status)}</span>${zielZusatz(z)}</td><td>${esc(z.quelle || "")}</td></tr>`).join("")
     || '<tr><td colspan="5" class="muted">Noch keine Ziele</td></tr>';
   $("#g-faehigkeiten").innerHTML = (g.faehigkeiten || []).map(f => `<tr><td class="mono" style="width:200px">${esc(f.name)}</td><td>${esc(f.beschreibung)}</td></tr>`).join("")
     || '<tr><td class="muted">Noch keine Fähigkeiten</td></tr>';

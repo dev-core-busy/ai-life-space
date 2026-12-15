@@ -271,7 +271,7 @@ def load(config_path: Path | None = None, secrets_path: Path | None = None) -> C
         netzlaufwerk=MountConfig(**nl),
         internet=internet_from_raw(raw.get("internet", {}), secrets.get("internet", {})),
         hardware=hardware_from_raw(raw, secrets),
-        freigabe=FreigabeConfig(**raw.get("freigabe", {})),
+        freigabe=FreigabeConfig.aus_raw(raw.get("freigabe", {})),
         aktualisierung=AktualisierungConfig(**raw.get("aktualisierung", {})),
         geist=GeistConfig(**{k: v for k, v in raw.get("geist", {}).items() if k in GEIST_FIELDS}),
         sandbox=SandboxConfig(**{"benutzer": os.environ.get("LIFESPACE_SANDBOX_BENUTZER", ""),

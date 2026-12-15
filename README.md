@@ -74,6 +74,12 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Teil, der Controller die Verbindung zur Welt. Unveränderlich im SDK: Wertekern, Gedächtnis-Aufbau
   (`lifespace.kognition`) und die eingefrorene, deterministische Bewertung (`lifespace.bewertung`).
   Selbständerungen dürfen Test und Bewertungsfelder nicht ändern (Schutz gegen Messwert-Fälschung).
+- **Hartnäckigkeit bei Zielen (0.11.11):** Ein Ziel bekommt drei Runden; bringt die letzte messbar Neues,
+  gibt es bis zu zwei Zusatzrunden. Wartende Ziele kommen reihum dran (am längsten nicht bearbeitete zuerst).
+  Ein gescheitertes Ziel wird höchstens zweimal neu versucht – frühestens nach 24 h und nur, wenn sich seitdem
+  etwas geändert hat (neue Fähigkeit, neues Paket, eine Lehre aus genau diesem Ziel); ein Hinweis des Menschen
+  auf eine Hilfe-Bitte löst den Neuversuch sofort aus. Selbst gesetzte Ziele höchstens 3 Neuversuche pro Tag
+  (Grenze im SDK, vom Controller durchgesetzt), nach 14 Tagen bleibt Gescheitertes gescheitert.
 - **Automatische Aktualisierung mit signierten Commits:** Der Container holt den Stand von `main`
   (Read-only-Deploy-Key) und übernimmt ihn nur mit gültiger SSH-Signatur – geprüft gegen
   `deploy/allowed_signers` der laufenden Version. Der neue Stand wird getestet, aktiviert und der

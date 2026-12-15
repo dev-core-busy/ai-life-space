@@ -20,15 +20,26 @@ class Speicher(dict):
     def set(self, key, wert, geteilt=False):  # noqa: A003
         self[(geteilt, key)] = wert
 
+    def keys(self, prefix="", geteilt=False):  # noqa: A003
+        return sorted(k for g, k in super().keys() if g == geteilt and k.startswith(prefix))
+
+    def erhoehen(self, key, n=1, maximum=None, geteilt=False):
+        wert = self.get(key, 0, geteilt) + n
+        if maximum is not None and wert > maximum:
+            return None
+        self.set(key, wert, geteilt)
+        return wert
+
 
 def geist_vorbereiten(monkeypatch, plaene, max_schritte=2):
     g = lade("geist")
     mem = Speicher()
     mem.set("ziel:t1", {"text": "Drei Wolkenarten herausfinden", "status": "offen", "quelle": "neugier",
                         "kategorie": "wissen", "erstellt": 1}, geteilt=True)
-    for attr, fn in (("get", mem.get), ("set", mem.set)):
+    for attr, fn in (("get", mem.get), ("set", mem.set), ("keys", mem.keys), ("erhoehen", mem.erhoehen)):
         monkeypatch.setattr(g.lifespace.memory, attr, fn)
     monkeypatch.setattr(g.lifespace.events, "publish", lambda *a, **k: None)
+    monkeypatch.setattr(g.kg, "ziel_stand", lambda: {"faehigkeiten": ["wetter"], "pakete": []})
     for attr, fn in (("selbst", lambda f, d=None: d), ("kontextblock", lambda *a, **k: ""),
                      ("zaehle", lambda *a, **k: None), ("merke", lambda *a, **k: None)):
         monkeypatch.setattr(g.kg, attr, fn)
@@ -211,3 +222,158 @@ def test_gespraech_unterbricht_ein_ziel_ohne_runde_zu_kosten(monkeypatch):
     z = mem.get("ziel:t1", geteilt=True)
     assert z["status"] == "unterbrochen" and z["runden"] == 0 and not prompts
     assert g.eingang.get_nowait()["data"]["key"] == "ziel:t1"     # geht nach dem Gespräch weiter
+
+
+# --------------------------------------------------------------------------- Hartnäckigkeit
+def test_zusatzrunden_nur_bei_fortschritt(monkeypatch):
+    plaene = [{"aktion": "suchen", "eingabe": f"q{i}"} for i in range(40)]
+    g, mem, k, st, prompts, _ = geist_vorbereiten(monkeypatch, plaene, max_schritte=2)
+    zaehler = iter(range(1000))
+    monkeypatch.setattr(g, "werkzeug", lambda aktion, eingabe: f"Neuer Fund {next(zaehler)}")
+    for _ in range(g.ZIEL_RUNDEN):
+        g.ziel_verfolgen(k, st)
+    z = mem.get("ziel:t1", geteilt=True)
+    assert z["status"] == "unterbrochen" and z["bonus"] == 1 and "Zusatzrunde 1" in z["ergebnis"]
+    g.ziel_verfolgen(k, st)
+    assert mem.get("ziel:t1", geteilt=True)["bonus"] == 2
+    assert f"Runde {g.ZIEL_RUNDEN + 1} von {g.ZIEL_RUNDEN + 1}" in prompts[-1]     # Zusatzrunde im Prompt sichtbar
+    g.ziel_verfolgen(k, st)                                   # mehr als BONUS_RUNDEN gibt es nie
+    z = mem.get("ziel:t1", geteilt=True)
+    assert z["status"] == "gescheitert" and z["runden"] == g.ZIEL_RUNDEN + g.BONUS_RUNDEN
+    assert z["stand"] == {"faehigkeiten": ["wetter"], "pakete": []}   # Vergleichsbasis für einen Neuversuch
+
+
+def test_keine_zusatzrunde_bei_fehlern_und_wiederholungen(monkeypatch):
+    plaene = [{"aktion": "suchen", "eingabe": f"q{i}"} for i in range(40)]
+    g, mem, k, st, _, _ = geist_vorbereiten(monkeypatch, plaene, max_schritte=3)
+    antworten = iter(["Fehler: gesperrt", "keine Treffer", "immer dasselbe"] * 20)
+    monkeypatch.setattr(g, "werkzeug", lambda aktion, eingabe: next(antworten))
+    for _ in range(g.ZIEL_RUNDEN):
+        g.ziel_verfolgen(k, st)
+    z = mem.get("ziel:t1", geteilt=True)
+    assert z["status"] == "gescheitert" and not z.get("bonus")
+
+
+def test_wiederaufnahme_reihum(monkeypatch):
+    g = lade("geist")
+    ziele = [{"key": f"ziel:{i}", "status": "unterbrochen", "erstellt": i, "zuletzt": 100 - i} for i in range(10)]
+    ziele.append({"key": "ziel:neu", "status": "offen", "erstellt": 50})        # nie bearbeitet: nach Alter
+    monkeypatch.setattr(g.kg, "ziele", lambda status, n=50: [z for z in ziele if z["status"] == status][-n:])
+    reihe = [z["key"] for z in g.wiederaufnahme(4)]
+    assert reihe == ["ziel:neu", "ziel:9", "ziel:8", "ziel:7"]              # am längsten nicht bearbeitet zuerst
+
+
+def kg_vorbereiten(monkeypatch, faehigkeiten=("wetter",)):
+    import lifespace.packages as pakete
+    from lifespace import kognition as kg
+    mem = Speicher()
+    for attr, fn in (("get", mem.get), ("set", mem.set), ("keys", mem.keys), ("erhoehen", mem.erhoehen)):
+        monkeypatch.setattr(kg.memory, attr, fn)
+    monkeypatch.setattr(pakete, "list_installed", lambda: [{"name": "requests", "version": "1"}])
+    mem.set("selbst:faehigkeiten", [{"name": n} for n in faehigkeiten], geteilt=True)
+    return kg, mem
+
+
+def gescheitert(kg, vor_s, **mehr):
+    return {"text": "Wetter in Bonn", "status": "gescheitert", "quelle": "neugier", "erledigt": kg.jetzt() - vor_s,
+            "ergebnis": "keine Wetterquelle", "stand": {"faehigkeiten": ["wetter"], "pakete": ["requests"]}, **mehr}
+
+
+def test_neuversuch_nur_wenn_sich_etwas_geaendert_hat(monkeypatch):
+    kg, mem = kg_vorbereiten(monkeypatch)
+    tag = 86400
+    assert kg.neuversuch_faellig("ziel:w", gescheitert(kg, 2 * tag)) == []           # nichts Neues
+    kg, mem = kg_vorbereiten(monkeypatch, ("wetter", "wetter_api"))
+    assert kg.neuversuch_faellig("ziel:w", gescheitert(kg, 3600)) == []              # zu früh
+    gruende = kg.neuversuch_faellig("ziel:w", gescheitert(kg, 2 * tag))
+    assert gruende == ["neue Fähigkeiten: wetter_api"]
+    assert kg.neuversuch_faellig("ziel:w", gescheitert(kg, 2 * tag, neuversuche=2)) == []   # Höchstzahl
+    assert kg.neuversuch_faellig("ziel:w", gescheitert(kg, 20 * tag)) == []         # zu lange her
+    alt = gescheitert(kg, 2 * tag)
+    alt.pop("stand")                                                                  # vor dieser Version gescheitert
+    assert kg.neuversuch_faellig("ziel:w", alt) == []
+    # Eine Lehre aus genau diesem Ziel zählt, eine ältere nicht
+    kg, mem = kg_vorbereiten(monkeypatch)
+    mem.set("einsicht:a", {"text": "Wetterdienste haben APIs", "belege": ["ziel:w"], "erstellt": kg.jetzt()}, geteilt=True)
+    mem.set("einsicht:b", {"text": "alt", "belege": ["ziel:w"], "erstellt": 1}, geteilt=True)
+    assert kg.neuversuch_faellig("ziel:w", gescheitert(kg, 2 * tag)) == ["Lehre: Wetterdienste haben APIs"]
+    # Ein Hinweis vom Menschen wirkt sofort – auch ohne gespeicherten Stand
+    alt["hinweis"], alt["erledigt"] = "Nimm open-meteo.com", kg.jetzt() - 60
+    assert kg.neuversuch_faellig("ziel:w", alt) == ["Hinweis vom Menschen: Nimm open-meteo.com"]
+
+
+def test_neuversuch_starten_mit_tagesgrenze(monkeypatch):
+    kg, mem = kg_vorbereiten(monkeypatch)
+    for i in range(kg.NEUVERSUCHE_PRO_TAG):
+        z = gescheitert(kg, 2 * 86400, protokoll=["x"])
+        assert kg.neuversuch_starten(f"ziel:{i}", z, ["neue Fähigkeiten: a"])
+        z = mem.get(f"ziel:{i}", geteilt=True)
+        assert z["status"] == "offen" and z["neuversuche"] == 1 and z["runden"] == 0
+        assert "keine Wetterquelle" in z["neuversuch_kontext"] and "neue Fähigkeiten: a" in z["neuversuch_kontext"]
+        assert "erledigt" not in z and "protokoll" not in z
+    assert not kg.neuversuch_starten("ziel:x", gescheitert(kg, 2 * 86400), ["Lehre: y"])   # Tagesgrenze
+    assert kg.neuversuch_starten("ziel:m", gescheitert(kg, 2 * 86400, quelle="mensch"), ["Lehre: y"])
+    assert kg.neuversuch_starten("ziel:h", gescheitert(kg, 60, hinweis="so"), ["Hinweis vom Menschen: so"])
+    assert "hinweis" not in mem.get("ziel:h", geteilt=True)               # verbraucht – löst nichts erneut aus
+    assert not kg.neuversuch_starten("ziel:y", gescheitert(kg, 2 * 86400, quelle="mensch"), [])
+
+
+def test_neuversuch_kennt_das_neue(monkeypatch):
+    g, mem, k, st, prompts, _ = geist_vorbereiten(monkeypatch, [{"aktion": "fertig", "eingabe": "ok", "erreicht": True}])
+    z = mem.get("ziel:t1", geteilt=True)
+    z.update({"neuversuche": 1, "neuversuch_kontext": "Neuer Versuch 1 von 2. Seitdem neu:\n- Lehre: API nutzen"})
+    g.ziel_verfolgen(k, st)
+    assert "Lehre: API nutzen" in prompts[0] and mem.get("ziel:t1", geteilt=True)["status"] == "erreicht"
+
+
+def test_hinweis_des_menschen_loest_neuversuch_aus(monkeypatch):
+    g, mem, _, _, prompts, _ = geist_vorbereiten(monkeypatch, [
+        {"hinweis": ""}, {"hinweis": "Probier die API von open-meteo.com"}])
+    monkeypatch.setattr(g.kg, "ziele", lambda status, n=50: [
+        {"key": k, **v} for (_, k), v in mem.items() if k.startswith("ziel:") and v.get("status") == status])
+    monkeypatch.setattr(g.kg, "neues_seit_scheitern",
+                        lambda key, z, basis=None: [f"Hinweis vom Menschen: {z['hinweis']}"] if z.get("hinweis") else [])
+    mem.set("ziel:t1", {"text": "Wetter in Bonn", "status": "gescheitert", "quelle": "mensch", "fuer": "anna",
+                        "erstellt": 1, "erledigt": g.kg.jetzt(), "hilfe_ts": g.kg.jetzt(), "ergebnis": "keine Quelle"},
+            geteilt=True)
+    g.hinweis_aufnehmen("bernd", "Hallo")                     # anderer Mensch: keine Prüfung
+    assert not prompts
+    g.hinweis_aufnehmen("anna", "Wie geht es dir?")           # kein Hinweis
+    assert mem.get("ziel:t1", geteilt=True)["status"] == "gescheitert"
+    g.hinweis_aufnehmen("anna", "Probier open-meteo.com")
+    z = mem.get("ziel:t1", geteilt=True)
+    assert z["status"] == "offen" and z["neuversuche"] == 1 and "open-meteo" in z["neuversuch_kontext"]
+    assert g.eingang.get_nowait()["data"]["key"] == "ziel:t1"
+
+
+def test_hinweis_nur_begrenzt_geprueft(monkeypatch):
+    g, mem, _, _, prompts, _ = geist_vorbereiten(monkeypatch, [])
+    monkeypatch.setattr(g.kg, "ziele", lambda status, n=50: [
+        {"key": k, **v} for (_, k), v in mem.items() if k.startswith("ziel:") and v.get("status") == status])
+    mem.set("ziel:t1", {"text": "x", "status": "gescheitert", "fuer": "anna", "hilfe_ts": g.kg.jetzt()}, geteilt=True)
+    for _ in range(g.kg.HILFE_PRUEFUNGEN + 3):
+        g.hinweis_aufnehmen("anna", "Plauderei")
+    assert len(prompts) == g.kg.HILFE_PRUEFUNGEN
+    mem.set("ziel:t2", {"text": "y", "status": "gescheitert", "fuer": "anna",
+                        "hilfe_ts": g.kg.jetzt() - g.kg.HILFE_FENSTER_S - 1}, geteilt=True)
+    g.hinweis_aufnehmen("anna", "Plauderei")                  # Bitte zu lange her
+    assert len(prompts) == g.kg.HILFE_PRUEFUNGEN
+
+
+def test_neuversuche_im_geist(monkeypatch):
+    g, mem, _, _, _, _ = geist_vorbereiten(monkeypatch, [])
+    kg = g.kg
+    monkeypatch.setattr(kg, "ziele", lambda status, n=50: [
+        {"key": k, **v} for (_, k), v in mem.items() if k.startswith("ziel:") and v.get("status") == status])
+    monkeypatch.setattr(kg, "vergleichsbasis", lambda: {"stand": {"faehigkeiten": ["wetter", "neu"], "pakete": []},
+                                                        "einsichten": []})
+    alt = kg.jetzt() - 2 * 86400
+    for i in range(kg.NEUVERSUCHE_PRO_TAG + 1):
+        mem.set(f"ziel:e{i}", {"text": f"eigen {i}", "status": "gescheitert", "quelle": "neugier", "erledigt": alt + i,
+                               "stand": {"faehigkeiten": ["wetter"]}}, geteilt=True)
+    mem.set("ziel:m", {"text": "vom Menschen", "status": "gescheitert", "quelle": "mensch", "erledigt": alt - 10,
+                       "stand": {"faehigkeiten": ["wetter"]}}, geteilt=True)
+    g.neuversuche()
+    offen = sorted(k for (_, k), v in mem.items() if k.startswith("ziel:") and v.get("neuversuche"))
+    assert offen == ["ziel:e1", "ziel:e2", "ziel:e3", "ziel:m"]   # neueste eigene bis zur Grenze, Mensch immer
+    assert "neue Fähigkeiten: neu" in mem.get("ziel:m", geteilt=True)["neuversuch_kontext"]

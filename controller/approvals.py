@@ -7,7 +7,8 @@ Freigabepflichtig (einzeln abschaltbar, global per ``[freigabe] aktiv``):
 Ist ein Mensch in Reichweite (Chat oder Mikrofon in den letzten ``anwesend_s``), fragt der Controller
 aktiv im Chat; „ja“/„nein“ im Chat oder per Sprache entscheidet (``antwort_aus_text``). Solange jemand
 anwesend ist, läuft keine Frist ab. Ohne Anwesenheit gilt eine Anfrage nach ``timeout_s`` als abgelehnt –
-außer wichtige Arten (``ohne_ablauf``, z. B. Selbständerungen): die warten auf eine Entscheidung.
+außer wichtige Arten (``OHNE_ABLAUF``, Selbständerungen): die warten immer auf eine Entscheidung – wer sie
+nicht abwarten will, schaltet ihre Freigabepflicht ab.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import asyncio
 import itertools
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 
 
 @dataclass
@@ -26,8 +27,17 @@ class FreigabeConfig:
     neue_domain: bool = True
     timeout_s: int = 600
     anwesend_s: int = 600                 # so lange nach dem letzten Chat/Sprachkontakt gilt ein Mensch als da
-    selbstaenderung_ohne_ablauf: bool = True   # wichtige Frage: nie automatisch ablehnen
     max_warten_h: int = 72                # Obergrenze auch für Anfragen ohne Ablauf
+
+    @classmethod
+    def aus_raw(cls, raw: dict) -> "FreigabeConfig":
+        """Unbekannte Schlüssel (z. B. das frühere ``selbstaenderung_ohne_ablauf``) werden ignoriert."""
+        namen = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in (raw or {}).items() if k in namen})
+
+
+# Wichtige Fragen: laufen ohne Anwesenheit nicht nach ``timeout_s`` ab, sondern warten (bis ``max_warten_h``).
+OHNE_ABLAUF = frozenset({"selbstaenderung"})
 
 
 JA = re.compile(r"^\s*(ja|jawohl|jo|ok(ay)?|klar|gerne?|erlaub\w*|genehmig\w*|einverstanden|mach( das)?|freigeben)\b"
@@ -81,7 +91,7 @@ class ApprovalManager:
         return time.time() - self.letzter_kontakt < self.cfg.anwesend_s
 
     def ohne_ablauf(self, art: str) -> bool:
-        return bool(getattr(self.cfg, f"{art}_ohne_ablauf", False))
+        return art in OHNE_ABLAUF
 
     async def _nachfragen(self, a: Approval):
         a.gefragt = True

@@ -161,6 +161,8 @@ def test_feedback_loop_brakes(ext):
     import time as _t
     grenze = kg.eigene_ziele_pro_tag()
     assert grenze == kg.EIGENE_ZIELE_PRO_TAG                          # Standard der Einstellung
+    # Das Gedächtnis teilen sich alle Tests eines Workers – der Tageszähler kann schon angebrochen sein
+    lifespace.memory.set(f"metrik:eigene_ziele:{_t.strftime('%Y-%m-%d')}", 0, geteilt=True)
     keys = [kg.ziel_anlegen(f"Ziel {i}", quelle="neugier") for i in range(grenze + 3)]
     assert all(keys[:grenze]) and keys[-1] is None
     assert kg.ziel_anlegen("vom Menschen", quelle="mensch")             # Menschen sind nicht begrenzt
@@ -175,6 +177,28 @@ def test_feedback_loop_brakes(ext):
         assert all(z.get("quelle") == "mensch" for z in kg.ziele(None, 100))
     finally:
         admin.close()
+
+
+def test_neuversuche_tagesgrenze_im_controller(ext):
+    """Die Grenze für Neuversuche gescheiterter Ziele kommt aus dem SDK, nicht vom Wert des Skripts."""
+    tag = f"metrik:neuversuche:test-{uuid.uuid4().hex}"
+    werte = [lifespace.memory.erhoehen(tag, 1, 999, geteilt=True) for _ in range(kg.NEUVERSUCHE_PRO_TAG + 2)]
+    assert werte == list(range(1, kg.NEUVERSUCHE_PRO_TAG + 1)) + [None, None]
+    # Ende zu Ende mit echtem Gedächtnis: neue Fähigkeit seit dem Scheitern → Neuversuch
+    key = f"ziel:test-{uuid.uuid4().hex}"
+    stand = kg.ziel_stand()
+    lifespace.memory.set(key, {"text": "x", "status": "gescheitert", "quelle": "mensch", "erledigt": kg.jetzt() - 2 * 86400,
+                               "ergebnis": "nicht geschafft", "stand": {**stand, "faehigkeiten": []}}, geteilt=True)
+    vorher = lifespace.memory.get("selbst:faehigkeiten", None, geteilt=True)
+    try:
+        kg.setze_selbst("faehigkeiten", [{"name": f"neu_{uuid.uuid4().hex[:6]}"}])
+        z = lifespace.memory.get(key, geteilt=True)
+        gruende = kg.neuversuch_faellig(key, z, {})
+        assert gruende and gruende[0].startswith("neue Fähigkeiten")
+        assert kg.neuversuch_starten(key, z, gruende)
+        assert lifespace.memory.get(key, geteilt=True)["status"] == "offen"
+    finally:
+        kg.setze_selbst("faehigkeiten", vorher or [])
 
 
 def test_tagesgrenze_ist_einstellung_und_wird_im_controller_durchgesetzt(ext, tmp_path):

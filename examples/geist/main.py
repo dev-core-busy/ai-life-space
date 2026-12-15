@@ -384,6 +384,10 @@ def dialog(k: dict, st: dict):
     kg.setze_selbst("dialogverlauf", verlauf[-12:])
     kg.merke(f"{person}: {text}\nIch: {antwort}", typ="dialog", quelle=person)
     bild.update({"name": person, "letzte_interaktion": kg.jetzt()})
+    try:
+        hinweis_aufnehmen(person, text)
+    except Exception as exc:  # noqa: BLE001 – Nebensache: darf das Gespräch nicht stören
+        print(f"Hinweis-Prüfung: {type(exc).__name__}: {exc}", flush=True)
     lerne = kg.frage_json(
         f"Gespräch:\n{person}: {text}\nIch: {antwort}\n\nGibt es etwas Dauerhaftes über {person} zu merken "
         '(Vorlieben, Fakten, Anliegen)? {"notiz": "…"} oder {"notiz": ""}', {"notiz": ""})
@@ -910,6 +914,36 @@ def bilder_im_text(text: str) -> str:
     return "\n".join(teile)
 
 
+def hinweis_aufnehmen(person: str, text: str):
+    """Habe ich diesen Menschen bei einem gescheiterten Ziel um Hilfe gebeten, kann seine Nachricht die Antwort
+    sein. Enthält sie einen Hinweis, wird das Ziel damit sofort neu versucht (``kg.neuversuch_starten``).
+    Geprüft werden nur die ersten ``HILFE_PRUEFUNGEN`` Nachrichten innerhalb von ``HILFE_FENSTER_S``."""
+    jetzt = kg.jetzt()
+    for z in kg.ziele("gescheitert", 50):
+        if z.get("fuer") != person or z.get("hinweis") or not isinstance(z.get("hilfe_ts"), (int, float)):
+            continue
+        if jetzt - z["hilfe_ts"] > kg.HILFE_FENSTER_S or int(zahl(z.get("hilfe_pruefungen"), 0)) >= kg.HILFE_PRUEFUNGEN \
+                or int(zahl(z.get("neuversuche"), 0)) >= kg.NEUVERSUCHE_MAX:
+            continue
+        key = z.pop("key")
+        z["hilfe_pruefungen"] = int(zahl(z.get("hilfe_pruefungen"), 0)) + 1
+        lifespace.memory.set(key, z, geteilt=True)
+        antwort = kg.frage_json(
+            f"Ich hatte {person} um Hilfe gebeten, weil ich das Ziel „{str(z.get('text'))[:300]}“ nicht erreicht "
+            f"habe ({str(z.get('ergebnis') or '')[-300:]}).\nJetzt schreibt {person}: {text[:1500]}\n\n"
+            "Enthält die Nachricht einen Hinweis, eine Antwort oder Hilfe zu diesem Ziel? Dann gib ihn knapp wieder, "
+            'sonst leer. {"hinweis": "…"}', {"hinweis": ""})
+        hinweis = str((antwort or {}).get("hinweis") or "").strip() if isinstance(antwort, dict) else ""
+        if not hinweis:
+            continue
+        z["hinweis"] = hinweis[:600]
+        if kg.neuversuch_starten(key, z, kg.neues_seit_scheitern(key, z)):
+            kg.merke(f"Hinweis von {person} zu meinem Ziel '{z.get('text')}': {hinweis[:300]} – ich versuche es neu.",
+                     typ="ziel", quelle=person, wichtigkeit=6)
+            eingang.put({"topic": "ziel.neu", "data": {"key": key, "text": z.get("text", "")}})
+        return                                   # eine Nachricht hilft höchstens einem Ziel
+
+
 def rueckmeldung(z: dict, erreicht: bool):
     """Ziele aus einer behaupteten Grenze im Gespräch: dem Menschen das Ergebnis melden – oder ihn als
     Supervisor konkret um Hilfe bitten."""
@@ -930,7 +964,11 @@ def rueckmeldung(z: dict, erreicht: bool):
 ZIEL_AKTIONEN = ("suchen", "lesen", "erinnern", "merken", "faehigkeit", "bild_suchen", "bild_ansehen", "kamera_foto", "sprechen",
                  "faehigkeit_lernen", "skript_anlegen", "fertig")
 MERKEN_FREI = 2           # so oft darf ein Ziel je Runde etwas merken, ohne dass es einen Schritt kostet
-ZIEL_RUNDEN = 3           # ohne „fertig“ nach so vielen Runden gilt ein Ziel als gescheitert
+ZIEL_RUNDEN = 3           # ohne „fertig“ nach so vielen Runden gilt ein Ziel als gescheitert …
+BONUS_RUNDEN = 2          # … außer die letzte Runde brachte messbar Neues: dann bis zu so viele Zusatzrunden
+FORTSCHRITT_MIN = 2       # so viele neue, brauchbare Beobachtungen in einer Runde gelten als Fortschritt
+WIEDERAUFNAHME = 6        # so viele wartende Ziele werden je Zielrunde (10 min) wieder eingereiht
+LEER = re.compile(r"^(Fehler|keine Treffer|nichts gefunden|keine Antwort|unbekanntes Werkzeug|Lernauftrag erteilt)")
 ZIEL_OFFEN = ("offen", "unterbrochen")
 
 
@@ -948,7 +986,8 @@ def aktion_erkennen(aktion) -> str | None:
 def ziel_verfolgen(k: dict, st: dict):
     """Eine Runde an einem Ziel (ReAct). Es zählen nur echte Handlungen als Schritt: ein unbrauchbarer Plan,
     ein unbekanntes Werkzeug und die ersten ``MERKEN_FREI`` Notizen kosten keinen. Ist das Schrittbudget
-    ohne „fertig“ verbraucht, wird das Ziel ``unterbrochen`` und später mit seinem Protokoll fortgesetzt."""
+    ohne „fertig“ verbraucht, wird das Ziel ``unterbrochen`` und später mit seinem Protokoll fortgesetzt –
+    höchstens ``ZIEL_RUNDEN`` Runden, plus bis zu ``BONUS_RUNDEN``, solange jede Runde messbar Neues bringt."""
     key = k["daten"].get("key")
     z = lifespace.memory.get(key, None, geteilt=True) if key else None
     if not isinstance(z, dict) or z.get("status") not in ZIEL_OFFEN:
@@ -960,13 +999,18 @@ def ziel_verfolgen(k: dict, st: dict):
         return                                   # ohne LLM kein Plan: warten statt Runden zu verbrauchen
     z["status"] = "in_arbeit"
     z["runden"] = int(zahl(z.get("runden"), 0)) + 1
+    z["zuletzt"] = kg.jetzt()
+    bonus = max(0, min(BONUS_RUNDEN, int(zahl(z.get("bonus"), 0))))
     lifespace.memory.set(key, z, geteilt=True)
     gesehen.clear()
     gezeichnet.clear()
     faehigkeiten = kg.selbst("faehigkeiten", []) or []
     alt = z.get("protokoll")                     # fremdbeschreibbar: nur Texte übernehmen
     frueher = [p for p in alt if isinstance(p, str)][-8:] if isinstance(alt, list) else []
+    neuversuch = z.get("neuversuch_kontext") if isinstance(z.get("neuversuch_kontext"), str) else ""
+    bekannt = "\n".join(frueher)
     protokoll: list[str] = []
+    fortschritt = 0
     ergebnis, erreicht, fertig = "", False, False
     max_schritte = max(1, int(zahl(st.get("max_schritte"), 5)))
     schritte, gemerkt = 0, 0
@@ -983,7 +1027,9 @@ def ziel_verfolgen(k: dict, st: dict):
                   + (f"Erfolgskriterium: {str(z['erfolgskriterium'])[:300]}\n" if z.get("erfolgskriterium") else "")
                   + f"\n{WERKZEUGE}\n"
                   f"Vorhandene Fähigkeiten: {', '.join(f.get('name', '') for f in faehigkeiten) or 'keine'}\n\n"
-                  + (f"Aus früheren Runden an diesem Ziel (Runde {z['runden']} von {ZIEL_RUNDEN}):\n"
+                  + (f"{neuversuch[:2000]}\nNutze das Neue – wiederhole nicht, was schon gescheitert ist.\n\n"
+                     if neuversuch else "")
+                  + (f"Aus früheren Runden an diesem Ziel (Runde {z['runden']} von {ZIEL_RUNDEN + bonus}):\n"
                      + "\n".join(frueher) + "\n\n" if frueher else "")
                   + "Bisherige Schritte:\n" + ("\n".join(protokoll) or "keine") +
                   f"\n\nSchritt {schritte + 1} von {max_schritte}. Antworte als JSON: "
@@ -1011,17 +1057,36 @@ def ziel_verfolgen(k: dict, st: dict):
         else:
             schritte += 1
         beobachtung = werkzeug(aktion, plan.get("eingabe"))
+        kern = str(beobachtung).strip()[:120]
+        if aktion != "merken" and kern and not LEER.match(kern) and kern not in bekannt:
+            fortschritt += 1                     # neue, brauchbare Beobachtung
+            bekannt += "\n" + kern
         protokoll.append(f"{schritte if aktion != 'merken' else '–'}. {str(plan.get('gedanke') or '')[:200]} → "
                          f"{aktion}({str(plan.get('eingabe'))[:150]}) = {beobachtung[:400]}")
-    if not fertig and z["runden"] < ZIEL_RUNDEN:
+    grenze = ZIEL_RUNDEN + bonus
+    zusatz = not fertig and z["runden"] >= grenze and bonus < BONUS_RUNDEN and fortschritt >= FORTSCHRITT_MIN
+    if zusatz:                                   # kurz vor dem Ende, aber auf gutem Weg: eine Runde mehr
+        bonus += 1
+        grenze += 1
+        z["bonus"] = bonus
+        kg.zaehle("ziele", "zusatzrunde")
+    if not fertig and z["runden"] < grenze:
         z.update({"status": "unterbrochen", "protokoll": (frueher + protokoll)[-12:],
-                  "ergebnis": f"Runde {z['runden']} ohne Abschluss – wird fortgesetzt"})
+                  "ergebnis": f"Runde {z['runden']} ohne Abschluss – wird fortgesetzt"
+                              + (f" (Zusatzrunde {bonus} von {BONUS_RUNDEN}: {fortschritt} neue Beobachtungen)"
+                                 if zusatz else "")})
         lifespace.memory.set(key, z, geteilt=True)
         kg.zaehle("ziele", "unterbrochen")
         return
     z.update({"status": "erreicht" if erreicht else "gescheitert", "ergebnis": ergebnis or "\n".join(protokoll)[-1500:],
               "erledigt": kg.jetzt()})
     z.pop("protokoll", None)
+    if not erreicht:
+        z["stand"] = kg.ziel_stand()             # Vergleichsbasis: Neuversuch nur, wenn sich etwas ändert
+        if z.get("fuer"):
+            z.update({"hilfe_ts": kg.jetzt(), "hilfe_pruefungen": 0})
+    elif z.get("neuversuche"):
+        kg.zaehle("ziele", "neuversuch_erreicht")
     lifespace.memory.set(key, z, geteilt=True)
     kg.zaehle(f"ziele:{z.get('kategorie', 'allgemein')}", "erfolg" if erreicht else "misserfolg")
     kg.merke(f"Ziel '{z['text']}' {'erreicht' if erreicht else 'nicht erreicht'}: {z['ergebnis'][:600]}",
@@ -1110,6 +1175,28 @@ def zyklus():
         gedanke_umsetzen(sieger)
 
 
+def wiederaufnahme(n: int = WIEDERAUFNAHME) -> list[dict]:
+    """Wartende Ziele reihum: am längsten nicht bearbeitete zuerst – sonst kämen bei vielen offenen Zielen
+    immer nur die neuesten dran und ältere verhungerten."""
+    wartend = [z for s in ZIEL_OFFEN for z in kg.ziele(s, 200)]
+    wartend.sort(key=lambda z: zahl(z.get("zuletzt"), 0) or zahl(z.get("erstellt"), 0))
+    return wartend[:n]
+
+
+def neuversuche():
+    """Gescheiterte Ziele erneut angehen, wenn sich seitdem etwas geändert hat (Regeln und Grenzen in
+    ``kognition.neuversuch_faellig``/``neuversuch_starten``)."""
+    basis: dict = {}                                    # wird erst bei Bedarf und nur einmal geholt
+    gescheitert = sorted(kg.ziele("gescheitert", 200), key=lambda z: -zahl(z.get("erledigt"), 0))
+    for z in gescheitert:                               # zuletzt Gescheiterte zuerst
+        key = z.pop("key")
+        gruende = kg.neuversuch_faellig(key, z, basis)
+        if not gruende or not kg.neuversuch_starten(key, z, gruende):
+            continue                                    # nichts Neues bzw. Tagesgrenze (gilt nicht für Menschen-Ziele)
+        kg.merke(f"Neuer Versuch an meinem Ziel '{z.get('text')}', weil: {'; '.join(gruende)[:400]}",
+                 typ="ziel", quelle="geist", wichtigkeit=5)
+
+
 def main():
     for muster in list(WAHRNEHMUNG) + ["ws.kandidat"]:
         lifespace.events.subscribe(muster, eingang.put)
@@ -1127,7 +1214,8 @@ def main():
     while True:
         try:
             if time.time() >= naechste_zielrunde:      # offene (auch zurückgestellte) Ziele erneut einreihen
-                for z in kg.ziele("offen", 3) + kg.ziele("unterbrochen", 3):
+                neuversuche()
+                for z in wiederaufnahme():
                     eingang.put({"topic": "ziel.neu", "data": {"key": z["key"], "text": z.get("text", "")}})
                 naechste_zielrunde = time.time() + 600
             zyklus()

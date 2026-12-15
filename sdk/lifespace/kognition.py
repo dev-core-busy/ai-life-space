@@ -8,7 +8,8 @@ Psi-Theorie, Voyager, OMNI).
 Gedächtnis (geteilter Bereich, ``lifespace.memory`` mit ``geteilt=True``):
   ep:<zeit>:<id>     Episode      {text, typ, quelle, erstellt, wichtigkeit, stichwoerter, zugriffe}
   einsicht:<id>      Einsicht     {text, belege[], stimmen, erstellt, geaendert}
-  ziel:<id>          Ziel         {text, kategorie, status, erstellt, ergebnis, quelle}
+  ziel:<id>          Ziel         {text, kategorie, status, erstellt, ergebnis, quelle,
+                                   runden, bonus, zuletzt, neuversuche, stand, neuversuch_kontext}
   person:<id>        Personenbild {name, notizen[], letzte_interaktion}
   selbst:*           Selbstmodell (biografie, faehigkeiten, antrieb, stimmung)
   metrik:<name>      Zähler       {erfolg, misserfolg, …}
@@ -310,6 +311,110 @@ def ziele(status: str | None = None, n: int = 50) -> list[dict]:
             out.append({"key": k, **z})
     out.sort(key=lambda z: z.get("erstellt", 0))
     return out[-n:]
+
+
+# --------------------------------------------------------------------------- Hartnäckigkeit
+# Ein gescheitertes Ziel wird nur neu versucht, wenn sich seitdem etwas geändert hat – sonst wäre es bloße
+# Wiederholung. Die Grenzen liegen hier im schreibgeschützten SDK, die Tagesgrenze setzt der Controller durch.
+NEUVERSUCHE_MAX = 2                  # je Ziel
+NEUVERSUCHE_PRO_TAG = 3              # selbst gesetzte Ziele zusammen; Ziele vom Menschen zählen nicht mit
+NEUVERSUCH_ABSTAND_S = 24 * 3600     # frühestens so lange nach dem Scheitern (ein Hinweis vom Menschen sofort)
+NEUVERSUCH_FENSTER_S = 14 * 86400    # länger Gescheitertes bleibt gescheitert
+HILFE_FENSTER_S = 24 * 3600          # so lange gilt eine Nachricht des Menschen als mögliche Antwort auf eine Hilfe-Bitte
+HILFE_PRUEFUNGEN = 3                 # so viele Nachrichten werden darauf geprüft, ob sie einen Hinweis enthalten
+
+
+def _namen(liste) -> list[str]:
+    if not isinstance(liste, list):
+        return []
+    return sorted({str(x.get("name") if isinstance(x, dict) else x)[:80] for x in liste if x})
+
+
+def ziel_stand() -> dict:
+    """Was dem Geist beim Scheitern zur Verfügung stand – Vergleichsbasis für einen Neuversuch."""
+    try:
+        from . import packages
+        pakete = _namen(packages.list_installed())
+    except Exception:  # noqa: BLE001 – ohne Paketliste zählen nur die übrigen Änderungen
+        pakete = []
+    return {"faehigkeiten": _namen(selbst("faehigkeiten", [])), "pakete": pakete}
+
+
+def vergleichsbasis() -> dict:
+    """Heutiger Stand und alle Einsichten – einmal geholt, für viele Ziele verwendbar."""
+    einsichten = []
+    for k in memory.keys("einsicht:", geteilt=True):
+        e = memory.get(k, None, geteilt=True)
+        if isinstance(e, dict) and isinstance(e.get("text"), str) and isinstance(e.get("belege"), list):
+            einsichten.append(e)
+    return {"stand": ziel_stand(), "einsichten": einsichten}
+
+
+def neues_seit_scheitern(key: str, z: dict, basis: dict | None = None) -> list[str]:
+    """Was sich seit dem Scheitern geändert hat: neue Fähigkeiten oder Pakete, eine Lehre aus diesem Ziel,
+    ein Hinweis vom Menschen. Ohne gespeicherten Stand (vor 0.11.11 gescheitert) zählt nur ein Hinweis."""
+    gruende: list[str] = []
+    seit = z.get("erledigt") if isinstance(z.get("erledigt"), (int, float)) else 0
+    if isinstance(z.get("hinweis"), str) and z["hinweis"].strip():
+        gruende.append(f"Hinweis vom Menschen: {z['hinweis'][:400]}")
+    alt = z.get("stand")
+    if not isinstance(alt, dict):
+        return gruende
+    basis = basis or vergleichsbasis()
+    for art, wort in (("faehigkeiten", "neue Fähigkeiten"), ("pakete", "neue Pakete")):
+        vorher = set(_namen(alt.get(art)))
+        neu = [n for n in basis["stand"].get(art, []) if n not in vorher]
+        if neu:
+            gruende.append(f"{wort}: {', '.join(neu[:8])}")
+    for e in basis["einsichten"]:
+        erstellt = e.get("erstellt") if isinstance(e.get("erstellt"), (int, float)) else 0
+        if key in e["belege"] and erstellt > seit:
+            gruende.append(f"Lehre: {e['text'][:300]}")
+    return gruende
+
+
+def neuversuch_faellig(key: str, z: dict, basis: dict | None = None, jetzt_s: float | None = None) -> list[str]:
+    """Gründe für einen Neuversuch dieses gescheiterten Ziels – leer, wenn keiner fällig ist. Billige
+    Prüfungen zuerst. Ein leeres dict als ``basis`` wird beim ersten Bedarf gefüllt (``vergleichsbasis()``)
+    und lässt sich so für viele Ziele wiederverwenden."""
+    if not isinstance(z, dict) or z.get("status") != "gescheitert":
+        return []
+    try:
+        versuche = int(z.get("neuversuche") or 0)
+        seit = float(z.get("erledigt") or 0)
+    except (TypeError, ValueError):
+        return []
+    jetzt_s = jetzt() if jetzt_s is None else jetzt_s
+    if versuche >= NEUVERSUCHE_MAX or jetzt_s - seit > NEUVERSUCH_FENSTER_S:
+        return []
+    hinweis = isinstance(z.get("hinweis"), str) and z["hinweis"].strip()
+    if not hinweis and (jetzt_s - seit < NEUVERSUCH_ABSTAND_S or not isinstance(z.get("stand"), dict)):
+        return []
+    if basis is not None and not basis:
+        basis.update(vergleichsbasis())
+    return neues_seit_scheitern(key, z, basis)
+
+
+def neuversuch_starten(key: str, z: dict, gruende: list[str]) -> bool:
+    """Setzt das Ziel wieder auf „offen“, mit dem, was seitdem neu ist. Selbst gesetzte Ziele nur bis zur
+    Tagesgrenze. Gibt False zurück, wenn heute kein Neuversuch mehr erlaubt ist."""
+    if not gruende:
+        return False
+    if z.get("quelle") not in ("mensch", "admin") and not z.get("hinweis"):
+        heute = time.strftime("%Y-%m-%d")
+        if memory.erhoehen(f"metrik:neuversuche:{heute}", 1, NEUVERSUCHE_PRO_TAG, geteilt=True) is None:
+            return False
+    n = int(z.get("neuversuche") or 0) + 1
+    frueher = str(z.get("ergebnis") or "")[-500:]
+    z.update({"status": "offen", "neuversuche": n, "runden": 0, "bonus": 0, "zuletzt": 0,
+              "neuversuch_kontext": (f"Neuer Versuch {n} von {NEUVERSUCHE_MAX}. Beim letzten Mal gescheitert: "
+                                     f"{frueher}\nSeitdem neu:\n" + "\n".join(f"- {g}" for g in gruende))[:2000],
+              "ergebnis": f"Neuversuch {n} von {NEUVERSUCHE_MAX} – " + "; ".join(g[:80] for g in gruende)[:300]})
+    for feld in ("erledigt", "protokoll", "hinweis"):
+        z.pop(feld, None)
+    memory.set(key, {k: v for k, v in z.items() if k != "key"}, geteilt=True)
+    zaehle("ziele", "neuversuch")
+    return True
 
 
 def zaehle(name: str, feld: str, n: int = 1):
