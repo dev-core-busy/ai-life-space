@@ -81,12 +81,12 @@
   .pegel svg { position: absolute; left: 3px; top: 1px; width: 12px; height: 12px; color: var(--text); }
   .pegel.aus { opacity: .45; }
   :is(.kamera-an, .spricht) main { padding-right: max(20px, calc(124px - max(0px, (100% - 1200px) / 2))); }
-  :is(.kamera-an, .spricht) section > .panel { overflow-x: auto; }   /* zu breite Tabellen scrollen im Panel statt unter das Bild */
+  :is(.kamera-an, .spricht) :is(section, .unterinhalt) > .panel { overflow-x: auto; }   /* zu breite Tabellen scrollen im Panel statt unter das Bild */
   @media (max-width: 800px) {
     header { flex-wrap: wrap; gap: 10px; }
     nav { order: 1; width: 100%; margin-left: 0; }
     #pause-banner { position: static; }             /* die Kopfzeile ist hier mehrzeilig, ihre Höhe schwankt */
-    section > .panel { overflow-x: auto; }
+    :is(section, .unterinhalt) > .panel { overflow-x: auto; }
     .kamera-an header { padding-bottom: 164px; }
     .spricht:not(.kamera-an) header { padding-bottom: 124px; }
     :is(.kamera-an, .spricht) #kamera-box { top: auto; bottom: 12px; }
@@ -94,6 +94,25 @@
     :is(.kamera-an, .spricht) main { padding-right: 20px; }
   }
   section { display: none; } section.active { display: block; }
+  /* Dialog als eigene Seite: der Verlauf füllt das Fenster */
+  #dialog #chat { height: calc(100vh - 230px) !important; height: calc(100dvh - 230px) !important; }
+  /* Seiten mit Untermenü (Geist): links das Menü, rechts zentriert genau ein Container */
+  section.active[data-untermenue] { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 20px; align-items: start; }
+  .untermenue { position: sticky; top: 76px; display: flex; flex-direction: column; gap: 2px; padding: 8px;
+                background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+  .untermenue button { background: none; border: 0; border-radius: 6px; padding: 7px 10px; text-align: left; font: inherit;
+                       color: var(--muted); cursor: pointer; white-space: nowrap; }
+  .untermenue button:hover { color: var(--text); background: var(--bg); }
+  .untermenue button.active { color: var(--text); font-weight: 600; background: var(--bg);
+                              box-shadow: inset 3px 0 0 var(--accent); }
+  .unterinhalt { width: 100%; max-width: 920px; margin: 0 auto; min-width: 0; }
+  .unterinhalt > .panel:not(.aktiv) { display: none; }
+  @media (max-width: 800px) {
+    section.active[data-untermenue] { display: block; }
+    .untermenue { position: static; flex-direction: row; overflow-x: auto; margin-bottom: 12px; scrollbar-width: thin; }
+    .untermenue button.active { box-shadow: inset 0 -3px 0 var(--accent); }
+    #dialog #chat { height: calc(100dvh - 330px) !important; }   /* Kopfzeile ist hier mehrzeilig */
+  }
   :root { --series-1: #257de0; --series-2: #f47230; --st-gut: #1f8a4c; --st-warn: #b7791f; --st-krit: #c0392b; --st-leer: #9aa3af; }
   :root[data-theme="dark"] { --series-1: #338ced; --series-2: #e76624; --st-gut: #0aac23; --st-warn: #d28e05; --st-krit: #eb6263; --st-leer: #6b7280; }
   @media (prefers-color-scheme: dark) {
@@ -163,7 +182,12 @@
   .panel h2 { font-size: 14px; margin: 0 0 10px; }
   table { width: 100%; border-collapse: collapse; }
   table.fest { table-layout: fixed; }   /* feste Spaltenbreiten, lange URLs brechen um statt die Tabelle zu sprengen */
-  table.fest td.umbruch { overflow-wrap: anywhere; }
+  td.umbruch { overflow-wrap: anywhere; }   /* lange Wörter (URLs, Code, reguläre Ausdrücke) brechen um statt die Tabelle zu sprengen */
+  details.lang summary { cursor: pointer; list-style: none; }
+  details.lang summary::-webkit-details-marker { display: none; }
+  details.lang summary .mehr { color: var(--accent); white-space: nowrap; }
+  details.lang[open] summary { display: none; }
+  details.lang > div { white-space: pre-wrap; }
   th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
   th { color: var(--muted); font-weight: 500; font-size: 12px; }
   tr.sel td { background: color-mix(in srgb, var(--accent) 8%, transparent); }
@@ -230,6 +254,7 @@
   <nav>
     <button data-tab="dashboard">Dashboard</button>
     <button data-tab="skripte">Skripte</button>
+    <button data-tab="dialog">Dialog</button>
     <button data-tab="geist">Geist</button>
     <button data-tab="optimierung">Selbstoptimierung</button>
     <button data-tab="ereignisse">Ereignisse</button>
@@ -305,10 +330,9 @@
     </div>
   </section>
 
-  <!-- Geist -->
-  <section id="geist">
+  <!-- Dialog -->
+  <section id="dialog">
     <div class="panel" id="p-dialog">
-      <h2>Dialog</h2>
       <div id="chat" style="height:60vh;min-height:260px;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:4px"></div>
       <div id="chat-stand" class="muted" aria-live="polite" style="min-height:20px;margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></div>
       <div class="row" style="margin-top:4px"><input id="chat-in" placeholder="Nachricht an den Geist …" style="flex:1">
@@ -317,14 +341,20 @@
       <div class="alert" id="chat-stt" style="margin-top:8px" hidden></div>
       <div class="muted" style="margin-top:6px">Antwortet nur, wenn das Skript <span class="mono">geist</span> läuft.</div>
     </div>
-    <div class="panel" id="p-personen">
+  </section>
+
+  <!-- Geist: links das Untermenü (aus data-menue der Container), rechts der gewählte Container -->
+  <section id="geist" data-untermenue>
+    <div class="untermenue" role="navigation" aria-label="Geist"></div>
+    <div class="unterinhalt">
+    <div class="panel" id="p-personen" data-menue="Personen">
       <h2>Personen (Kamera)</h2>
       <div class="muted">Gesichter, die das Skript <span class="mono">anwesenheit</span> ohne LLM erkannt hat. Namen vergibst du hier
         oder der Geist im Gespräch („Ich bin …“). Löschen entfernt die Gesichtsdaten endgültig.</div>
       <div id="g-anwesend" style="margin-top:8px"></div>
       <div id="g-personen" style="display:flex;flex-wrap:wrap;gap:12px;margin-top:10px"></div>
     </div>
-    <div class="panel" id="p-indikatoren">
+    <div class="panel" id="p-indikatoren" data-menue="Indikatoren">
       <h2>Funktionale Bewusstseins-Indikatoren</h2>
       <div class="muted">Architektur-Eigenschaften, die führende Bewusstseinstheorien für notwendig halten
         (Butlin, Long u. a. 2023). Nur „kausal“ zählt als Nachweis – und auch das belegt <b>kein</b>
@@ -333,22 +363,23 @@
         <span class="muted" id="g-ind-sum"></span></div>
       <table style="margin-top:8px"><thead><tr><th>Indikator</th><th>Stufe</th><th>Beleg</th></tr></thead><tbody id="g-ind"></tbody></table>
     </div>
-    <div class="panel" id="p-arbeitsbereich"><h2>Arbeitsbereich (Global Workspace)</h2><table><tbody id="g-ws"></tbody></table></div>
-    <div class="panel" id="p-strom"><h2>Gedankenstrom</h2><table><tbody id="g-strom"></tbody></table></div>
-    <div class="panel" id="p-selbstbild"><h2>Selbstbild</h2><div id="g-bio"></div></div>
-    <div class="panel" id="p-einsichten"><h2>Einsichten</h2><table><tbody id="g-einsichten"></tbody></table></div>
-    <div class="panel" id="p-ziele">
+    <div class="panel" id="p-arbeitsbereich" data-menue="Arbeitsbereich"><h2>Arbeitsbereich (Global Workspace)</h2><table><tbody id="g-ws"></tbody></table></div>
+    <div class="panel" id="p-strom" data-menue="Gedankenstrom"><h2>Gedankenstrom</h2><table><tbody id="g-strom"></tbody></table></div>
+    <div class="panel" id="p-selbstbild" data-menue="Selbstbild"><h2>Selbstbild</h2><div id="g-bio"></div></div>
+    <div class="panel" id="p-einsichten" data-menue="Einsichten"><h2>Einsichten</h2><table><tbody id="g-einsichten"></tbody></table></div>
+    <div class="panel" id="p-ziele" data-menue="Ziele">
       <h2>Ziele</h2>
       <div class="row"><input id="g-ziel" placeholder="Ziel vorgeben, z. B. „Finde heraus, was Bubblewrap ist“" style="flex:1">
         <button class="btn primary" id="g-ziel-send">Vorgeben</button></div>
       <table style="margin-top:10px"><thead><tr><th>Zeit</th><th>Ziel</th><th>Kategorie</th><th>Status</th><th>Quelle</th></tr></thead>
         <tbody id="g-ziele"></tbody></table>
     </div>
-    <div class="panel" id="p-faehigkeiten"><h2>Fähigkeiten</h2><table><tbody id="g-faehigkeiten"></tbody></table></div>
-    <div class="panel" id="p-evolution">
+    <div class="panel" id="p-faehigkeiten" data-menue="Fähigkeiten"><h2>Fähigkeiten</h2><table><tbody id="g-faehigkeiten"></tbody></table></div>
+    <div class="panel" id="p-evolution" data-menue="Evolution">
       <h2>Evolution der Gesprächsstrategie</h2>
       <table><thead><tr><th>Zeit</th><th>Variante</th><th>Eltern</th><th>Messwert</th><th>Status</th><th>Stil</th></tr></thead>
         <tbody id="g-evo"></tbody></table>
+    </div>
     </div>
   </section>
 
@@ -712,17 +743,53 @@ async function act(fn, ok) {
 // Seiten (Menü) – Daten lädt eine Seite beim Öffnen
 const LOADERS = {git: () => loadGit(), config: () => { loadConfig(); loadInternet(); loadPkgs(); loadHardware(); },
                  audit: () => { loadAudit(); loadApprovalHistory(); }, optimierung: () => loadOpt(), ereignisse: () => loadEvents(),
-                 geist: () => loadGeist(), dashboard: () => loadDashboard()};
+                 geist: () => loadGeist(), dialog: () => loadChat(), dashboard: () => loadDashboard()};
 let currentTab = "dashboard";
+// Seiten mit Untermenü (data-untermenue): ein Container zur Zeit, Auswahl als #seite/container und im Browser gespeichert
+const unterWahl = JSON.parse(localStorage.getItem("unterseiten") || "{}");
+const unterKey = p => p.id.replace(/^p-/, "");
+function unterseiteZeigen(sec, key) {
+  const panels = [...sec.querySelectorAll(".unterinhalt > .panel[data-menue]")];
+  const p = panels.find(x => unterKey(x) === key) || panels.find(x => unterKey(x) === unterWahl[sec.id]) || panels[0];
+  if (!p) return "";
+  panels.forEach(x => x.classList.toggle("aktiv", x === p));
+  sec.querySelectorAll(".untermenue button").forEach(b => {
+    b.classList.toggle("active", b.dataset.unter === unterKey(p));
+    if (b.dataset.unter === unterKey(p) && sec.classList.contains("active")) {   // schmal: waagerechte Leiste mitscrollen
+      const m = b.parentElement;
+      requestAnimationFrame(() => {
+        if (m.scrollWidth > m.clientWidth)
+          m.scrollLeft += b.getBoundingClientRect().left - m.getBoundingClientRect().left - (m.clientWidth - b.offsetWidth) / 2;
+      });
+    }
+  });
+  unterWahl[sec.id] = unterKey(p);
+  localStorage.setItem("unterseiten", JSON.stringify(unterWahl));
+  return unterKey(p);
+}
+document.querySelectorAll("main > section[data-untermenue]").forEach(sec => {
+  const menue = sec.querySelector(".untermenue");
+  menue.innerHTML = [...sec.querySelectorAll(".unterinhalt > .panel[data-menue]")]
+    .map(p => `<button type="button" data-unter="${esc(unterKey(p))}">${esc(p.dataset.menue)}</button>`).join("");
+  menue.onclick = ev => {
+    const b = ev.target.closest("button[data-unter]");
+    if (!b) return;
+    history.replaceState(null, "", `#${sec.id}/${unterseiteZeigen(sec, b.dataset.unter)}`);
+    window.scrollTo(0, 0);
+  };
+});
 function showPage(id) {
-  if (["hardware", "internet", "pakete"].includes(id)) id = "config";   // alte Lesezeichen: jetzt unter Konfiguration
-  if (!document.querySelector(`main > section#${CSS.escape(id)}`)) id = "dashboard";
-  currentTab = id;
-  document.querySelectorAll("main > section").forEach(x => x.classList.toggle("active", x.id === id));
-  document.querySelectorAll("nav button[data-tab]").forEach(b => b.classList.toggle("active", b.dataset.tab === id));
-  history.replaceState(null, "", "#" + id);
+  let [seite, unter] = String(id).split("/");
+  if (["hardware", "internet", "pakete"].includes(seite)) seite = "config";   // alte Lesezeichen: jetzt unter Konfiguration
+  if (!document.querySelector(`main > section#${CSS.escape(seite)}`)) seite = "dashboard";
+  currentTab = seite;
+  document.querySelectorAll("main > section").forEach(x => x.classList.toggle("active", x.id === seite));
+  document.querySelectorAll("nav button[data-tab]").forEach(b => b.classList.toggle("active", b.dataset.tab === seite));
+  const sec = document.querySelector(`main > section#${CSS.escape(seite)}`);
+  const gewaehlt = sec.hasAttribute("data-untermenue") ? unterseiteZeigen(sec, unter) : "";
+  history.replaceState(null, "", "#" + seite + (gewaehlt ? "/" + gewaehlt : ""));
   window.scrollTo(0, 0);
-  if (LOADERS[id]) LOADERS[id]();
+  if (LOADERS[seite]) LOADERS[seite]();
 }
 document.querySelectorAll("nav button[data-tab]").forEach(b => b.onclick = () => showPage(b.dataset.tab));
 
@@ -753,7 +820,9 @@ function makeFoldable(panel, defaultCollapsed = false) {
   panel.classList.toggle("collapsed", k in foldState ? foldState[k] : defaultCollapsed);
 }
 function initFolds(root = document) {   // Gruppen auf „Konfiguration“ starten zugeklappt (Übersicht)
-  root.querySelectorAll(".panel").forEach(p => makeFoldable(p, p.classList.contains("gruppe")));
+  root.querySelectorAll(".panel").forEach(p => {
+    if (!p.closest("[data-untermenue]")) makeFoldable(p, p.classList.contains("gruppe"));   // dort wählt das Untermenü
+  });
 }
 $("#fold-all").onclick = () => {
   const panels = [...document.querySelectorAll(`#${currentTab} .panel`)].filter(p => p.querySelector(".panel-head"));
@@ -1463,6 +1532,11 @@ const OPT_STATUS = {angenommen: ["ok", "angenommen"], angenommen_ungeprueft: ["w
   abgelehnt: ["err", "abgelehnt"], zurueckgenommen: ["", "zurückgenommen"], in_arbeit: ["", "in Arbeit"],
   abgeschaltet: ["warn", "abgeschaltet"], neu_angelegt: ["ok", "neues Skript"]};
 let optCache = [];
+function langText(text, max = 240) {          // lange Texte (z. B. Code in Beschreibungen) gekürzt, aufklappbar
+  const s = String(text ?? "");
+  if (s.length <= max) return esc(s);
+  return `<details class="lang"><summary>${esc(s.slice(0, max).replace(/\s+/g, " "))}… <span class="mehr">mehr</span></summary><div>${esc(s)}</div></details>`;
+}
 async function loadOpt() {
   const sel = $("#opt-skript"), cur = sel.value;
   if (state) sel.innerHTML = '<option value="">alle Skripte</option>' + state.scripts.map(x => `<option>${esc(x.name)}</option>`).join("");
@@ -1472,9 +1546,9 @@ async function loadOpt() {
     const [cls, label] = OPT_STATUS[o.status] || ["", o.status];
     const mw = o.messwert_vorher != null || o.messwert_nachher != null
       ? `${o.messwert_vorher ?? "–"} → ${o.messwert_nachher ?? "–"}` : "";
-    return `<tr><td>${fmtTime(o.ts)}</td><td>${esc(o.script)}</td><td>${esc(o.beschreibung)}
+    return `<tr><td>${fmtTime(o.ts)}</td><td>${esc(o.script)}</td><td class="umbruch">${langText(o.beschreibung)}
         <div class="muted mono">${esc((o.dateien || []).join(", "))}</div></td>
-      <td><span class="badge ${cls}">${label}</span></td><td class="mono">${esc(mw)}</td><td>${esc(o.grund)}</td>
+      <td><span class="badge ${cls}">${esc(label)}</span></td><td class="mono">${esc(mw)}</td><td class="umbruch">${langText(o.grund)}</td>
       <td><div class="row">${o.test_ausgabe ? `<button class="btn" onclick="optDetail(${o.id})">Test</button>` : ""}
         ${o.status.startsWith("angenommen") || o.status === "abgeschaltet" ? `<button class="btn danger" onclick="optRestore(${o.id})">Zurücknehmen</button>` : ""}</div></td></tr>`;
   }).join("") || '<tr><td colspan="7" class="muted">Noch keine Änderungen vorgeschlagen</td></tr>';
@@ -1870,7 +1944,6 @@ $("#g-personen").addEventListener("click", async ev => {
   }
 });
 async function loadGeist() {
-  loadChat();
   if (!document.activeElement?.dataset?.person) loadPersonen();
   const g = await act(() => rpc("geist.zustand"));
   if (!g) return;
@@ -2026,7 +2099,7 @@ $("#g-ziel-send").onclick = async () => {
   const text = $("#g-ziel").value.trim();
   if (text && await act(() => rpc("geist.ziel", {text}), "Ziel vorgegeben")) { $("#g-ziel").value = ""; loadGeist(); }
 };
-setInterval(() => { if (currentTab === "geist") loadChat(); }, 2000);
+setInterval(() => { if (currentTab === "dialog") loadChat(); }, 2000);
 setInterval(() => { if (currentTab === "geist") loadGeist(); }, 15000);
 
 // Hardware
