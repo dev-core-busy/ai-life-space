@@ -253,10 +253,9 @@
   <h1>ai-life-space</h1><span class="version" id="version"></span>
   <nav>
     <button data-tab="dashboard">Dashboard</button>
-    <button data-tab="skripte">Skripte</button>
     <button data-tab="dialog">Dialog</button>
     <button data-tab="geist">Geist</button>
-    <button data-tab="optimierung">Selbstoptimierung</button>
+    <button data-tab="skripte">Skripte</button>
     <button data-tab="git">Versionierung</button>
     <button data-tab="logs">Logs</button>
     <button data-tab="config">Konfiguration</button>
@@ -327,6 +326,14 @@
         <span class="muted" style="margin-left:auto">aktualisiert automatisch</span></div>
       <pre id="log" style="margin-top:10px"></pre>
     </div>
+    <div class="panel" id="p-optimierung">
+      <div class="row"><h2 style="margin:0">Selbstoptimierung <span class="muted" style="font-weight:400">– Änderungen der Skripte an sich selbst</span></h2>
+        <select id="opt-skript" style="width:auto;margin-left:auto"><option value="">alle Skripte</option></select>
+        <button class="btn" id="opt-reload">Aktualisieren</button></div>
+      <table style="margin-top:10px"><thead><tr><th>Zeit</th><th>Skript</th><th>Beschreibung</th><th>Status</th>
+        <th>Messwert</th><th>Grund</th><th></th></tr></thead><tbody id="opt-body"></tbody></table>
+    </div>
+    <div class="panel" id="opt-detail" hidden><h2 id="opt-detail-title"></h2><pre id="opt-detail-text"></pre></div>
   </section>
 
   <!-- Dialog -->
@@ -380,18 +387,6 @@
         <tbody id="g-evo"></tbody></table>
     </div>
     </div>
-  </section>
-
-  <!-- Selbstoptimierung -->
-  <section id="optimierung">
-    <div class="panel">
-      <div class="row"><h2 style="margin:0">Änderungen der Skripte an sich selbst</h2>
-        <select id="opt-skript" style="width:auto;margin-left:auto"><option value="">alle Skripte</option></select>
-        <button class="btn" id="opt-reload">Aktualisieren</button></div>
-      <table style="margin-top:10px"><thead><tr><th>Zeit</th><th>Skript</th><th>Beschreibung</th><th>Status</th>
-        <th>Messwert</th><th>Grund</th><th></th></tr></thead><tbody id="opt-body"></tbody></table>
-    </div>
-    <div class="panel" id="opt-detail" hidden><h2 id="opt-detail-title"></h2><pre id="opt-detail-text"></pre></div>
   </section>
 
   <!-- Versionierung -->
@@ -673,24 +668,26 @@
   </section>
 
   <!-- Logs: Ereignisse, Gedächtnis-Überblick, Audit-Log, Freigaben-Verlauf -->
-  <section id="logs">
-    <div class="panel">
+  <section id="logs" data-untermenue>
+    <div class="untermenue" role="navigation" aria-label="Logs"></div>
+    <div class="unterinhalt">
+    <div class="panel" id="p-ausloesen" data-menue="Ereignis auslösen">
       <h2>Ereignis auslösen</h2>
       <div class="row"><input id="ev-topic" placeholder="Thema, z. B. tuer.offen" style="flex:1">
         <input id="ev-data" placeholder='Daten als JSON, z. B. {"raum": "Flur"}' style="flex:2">
         <button class="btn primary" id="ev-send">Senden</button></div>
     </div>
-    <div class="panel">
+    <div class="panel" id="p-ereignisse" data-menue="Ereignisse">
       <div class="row"><h2 style="margin:0">Letzte Ereignisse</h2>
         <button class="btn" id="ev-reload" style="margin-left:auto">Aktualisieren</button></div>
       <table style="margin-top:10px"><thead><tr><th>Zeit</th><th>Thema</th><th>Von</th><th>Daten</th></tr></thead>
         <tbody id="ev-body"></tbody></table>
     </div>
-    <div class="panel">
+    <div class="panel" id="p-gedaechtnis" data-menue="Gedächtnis">
       <h2>Gedächtnis der Skripte</h2>
       <table><thead><tr><th>Bereich</th><th>Einträge</th><th>Zuletzt geändert</th></tr></thead><tbody id="mem-body"></tbody></table>
     </div>
-    <div class="panel">
+    <div class="panel" id="p-audit" data-menue="Audit-Log">
       <div class="row"><h2 style="margin:0">Audit-Log</h2>
         <select id="audit-table" style="width:auto;margin-left:auto">
           <option value="ipc_log">Aufrufe</option><option value="llm_usage">LLM-Verbrauch</option>
@@ -698,11 +695,12 @@
         <button class="btn" id="audit-reload">Aktualisieren</button></div>
       <table style="margin-top:10px"><thead id="audit-head"></thead><tbody id="audit-body"></tbody></table>
     </div>
-    <div class="panel" id="p-fg-verlauf">
+    <div class="panel" id="p-freigaben-verlauf" data-menue="Freigaben-Verlauf">
       <div class="row"><h2 style="margin:0">Freigaben – Verlauf</h2>
         <button class="btn" id="fg-reload" style="margin-left:auto">Aktualisieren</button></div>
       <table style="margin-top:10px"><thead><tr><th>Zeit</th><th>Art</th><th>Skript</th><th>Titel</th><th>Status</th><th>Notiz</th></tr></thead>
         <tbody id="fg-hist"></tbody></table>
+    </div>
     </div>
   </section>
 </main>
@@ -737,7 +735,7 @@ async function act(fn, ok) {
 
 // Seiten (Menü) – Daten lädt eine Seite beim Öffnen
 const LOADERS = {git: () => loadGit(), config: () => { loadConfig(); loadInternet(); loadPkgs(); loadHardware(); },
-                 logs: () => { loadEvents(); loadAudit(); loadApprovalHistory(); }, optimierung: () => loadOpt(),
+                 logs: () => { loadEvents(); loadAudit(); loadApprovalHistory(); }, skripte: () => loadOpt(),
                  geist: () => loadGeist(), dialog: () => loadChat(), dashboard: () => loadDashboard()};
 let currentTab = "dashboard";
 // Seiten mit Untermenü (data-untermenue): ein Container zur Zeit, Auswahl als #seite/container und im Browser gespeichert
@@ -777,6 +775,7 @@ function showPage(id) {
   let [seite, unter] = String(id).split("/");
   if (["hardware", "internet", "pakete"].includes(seite)) seite = "config";   // alte Lesezeichen: jetzt unter Konfiguration
   if (["ereignisse", "audit"].includes(seite)) seite = "logs";                // … bzw. unter Logs
+  if (seite === "optimierung") seite = "skripte";                             // … bzw. unter Skripte
   if (!document.querySelector(`main > section#${CSS.escape(seite)}`)) seite = "dashboard";
   currentTab = seite;
   document.querySelectorAll("main > section").forEach(x => x.classList.toggle("active", x.id === seite));
@@ -898,6 +897,7 @@ let letzteSkriptHtml = "";
 function renderStatus() {
   const s = state;
   $("#version").textContent = "Controller " + s.version;
+  optSkripteFuellen();
   const pb = $("#pause-btn"), banner = $("#pause-banner");
   pb.classList.toggle("paused", !!s.pause);
   pb.textContent = s.pause ? "▶" : "⏸";
@@ -1534,10 +1534,15 @@ function langText(text, max = 240, voll = null) {   // lange Texte (Code, JSON) 
   return `<details class="lang"><summary>${esc(s.slice(0, max).replace(/\s+/g, " "))}… <span class="mehr">mehr</span></summary><div>${esc(voll ?? s)}</div></details>`;
 }
 const jsonText = (wert, max = 8000) => { try { return String(JSON.stringify(wert, null, 2) ?? "null").slice(0, max); } catch { return String(wert); } };
+function optSkripteFuellen() {               // Auswahl der Selbstoptimierung, sobald der Status da ist bzw. sich ändert
+  const sel = $("#opt-skript"), cur = sel.value, namen = (state?.scripts || []).map(x => x.name);
+  if (namen.join("\n") === [...sel.options].slice(1).map(o => o.value).join("\n")) return;
+  sel.innerHTML = '<option value="">alle Skripte</option>' + namen.map(n => `<option>${esc(n)}</option>`).join("");
+  sel.value = namen.includes(cur) ? cur : "";
+}
 async function loadOpt() {
-  const sel = $("#opt-skript"), cur = sel.value;
-  if (state) sel.innerHTML = '<option value="">alle Skripte</option>' + state.scripts.map(x => `<option>${esc(x.name)}</option>`).join("");
-  sel.value = cur;
+  optSkripteFuellen();
+  const sel = $("#opt-skript");
   const rows = optCache = await act(() => rpc("optimierung.list", {skript: sel.value, limit: 200})) || [];
   $("#opt-body").innerHTML = rows.map(o => {
     const [cls, label] = OPT_STATUS[o.status] || ["", o.status];
@@ -2526,7 +2531,7 @@ async function loadAudit() {
   $("#audit-head").innerHTML = "<tr>" + cols.map(c => `<th>${esc(c)}</th>`).join("") + "</tr>";
   $("#audit-body").innerHTML = rows.map(r => "<tr>" + cols.map(c =>
     c === "ts" ? `<td style="white-space:nowrap">${fmtTime(r[c])}</td>`
-      : `<td class="mono umbruch">${langText(String(r[c] ?? "").slice(0, 8000), 200)}</td>`).join("") + "</tr>").join("")
+      : `<td class="mono${String(r[c] ?? "").length > 40 ? " umbruch" : ""}">${langText(String(r[c] ?? "").slice(0, 8000), 200)}</td>`).join("") + "</tr>").join("")
     || '<tr><td class="muted">Keine Einträge</td></tr>';
 }
 $("#audit-table").onchange = loadAudit; $("#audit-reload").onclick = loadAudit;
