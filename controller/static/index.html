@@ -96,7 +96,7 @@
   section { display: none; } section.active { display: block; }
   /* Dialog als eigene Seite: der Verlauf füllt das Fenster */
   #dialog #chat { height: calc(100vh - 230px) !important; height: calc(100dvh - 230px) !important; }
-  /* Seiten mit Untermenü (Geist): links das Menü, rechts zentriert genau ein Container */
+  /* Seiten mit Untermenü (Geist, Skripte, Logs): links das Menü, rechts zentriert genau ein Container */
   section.active[data-untermenue] { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 20px; align-items: start; }
   .untermenue { position: sticky; top: 76px; display: flex; flex-direction: column; gap: 2px; padding: 8px;
                 background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
@@ -106,7 +106,7 @@
   .untermenue button.active { color: var(--text); font-weight: 600; background: var(--bg);
                               box-shadow: inset 3px 0 0 var(--accent); }
   .unterinhalt { width: 100%; max-width: 920px; margin: 0 auto; min-width: 0; }
-  .unterinhalt > .panel:not(.aktiv) { display: none; }
+  .unterinhalt > .panel[data-menue]:not(.aktiv) { display: none; }
   @media (max-width: 800px) {
     section.active[data-untermenue] { display: block; }
     .untermenue { position: static; flex-direction: row; overflow-x: auto; margin-bottom: 12px; scrollbar-width: thin; }
@@ -306,34 +306,38 @@
     </div>
     <div class="panel" id="p-bedarf"><h2>Innerer Zustand <span class="info" title="Gemessene Zustände der Geist-Skripte, keine Selbstauskunft. Mit der Maus über eine Kachel fahren für die Erklärung.">ⓘ</span></h2>
       <div class="viz-zustand" id="d-zustand"></div><div id="d-bedarf"></div></div>
-    <div class="panel" id="p-selbst"><h2>Selbst entwickelt</h2><div id="d-selbst"></div></div>
   </section>
 
-  <!-- Skripte -->
-  <section id="skripte">
+  <!-- Skripte: links das Untermenü (Skripte, Selbstoptimierung), darüber offene Freigaben -->
+  <section id="skripte" data-untermenue>
+    <div class="untermenue" role="navigation" aria-label="Skripte"></div>
+    <div class="unterinhalt">
     <div id="sperre" class="alert" hidden></div>
     <div class="panel" id="p-freigaben" hidden>
       <h2>Offene Freigaben <span class="muted" style="font-weight:400">– Human-in-the-Loop</span></h2>
       <div id="fg-list"></div>
     </div>
-    <div class="panel">
-      <h2>Skripte in life-space/</h2>
-      <table><thead><tr><th>Name</th><th>Status</th><th>Ziel</th><th>Start</th><th></th></tr></thead>
+    <div class="panel" id="p-liste" data-menue="Skripte">
+      <div class="row"><h2 style="margin:0">Skripte in life-space/</h2>
+        <label class="row" style="margin-left:auto;gap:6px;cursor:pointer" title="Nur Skripte zeigen, die das System selbst angelegt hat (process.spawn)">
+          <input type="checkbox" id="nur-selbst"> selbst entwickelt <span class="muted" id="nur-selbst-zahl"></span></label></div>
+      <table style="margin-top:10px"><thead><tr><th>Name</th><th>Status</th><th>Ziel</th><th>Start</th><th></th></tr></thead>
         <tbody id="scripts"></tbody></table>
+      <div id="logpanel" hidden style="margin-top:16px">
+        <div class="row"><b>Ausgabe: <span id="logname"></span></b>
+          <span class="muted" style="margin-left:auto">aktualisiert automatisch</span></div>
+        <pre id="log" style="margin-top:10px"></pre>
+      </div>
     </div>
-    <div class="panel" id="logpanel" hidden>
-      <div class="row"><h2 style="margin:0">Ausgabe: <span id="logname"></span></h2>
-        <span class="muted" style="margin-left:auto">aktualisiert automatisch</span></div>
-      <pre id="log" style="margin-top:10px"></pre>
-    </div>
-    <div class="panel" id="p-optimierung">
+    <div class="panel" id="p-optimierung" data-menue="Selbstoptimierung">
       <div class="row"><h2 style="margin:0">Selbstoptimierung <span class="muted" style="font-weight:400">– Änderungen der Skripte an sich selbst</span></h2>
         <select id="opt-skript" style="width:auto;margin-left:auto"><option value="">alle Skripte</option></select>
         <button class="btn" id="opt-reload">Aktualisieren</button></div>
       <table style="margin-top:10px"><thead><tr><th>Zeit</th><th>Skript</th><th>Beschreibung</th><th>Status</th>
         <th>Messwert</th><th>Grund</th><th></th></tr></thead><tbody id="opt-body"></tbody></table>
+      <div id="opt-detail" hidden style="margin-top:16px"><b id="opt-detail-title"></b><pre id="opt-detail-text" style="margin-top:10px"></pre></div>
     </div>
-    <div class="panel" id="opt-detail" hidden><h2 id="opt-detail-title"></h2><pre id="opt-detail-text"></pre></div>
+    </div>
   </section>
 
   <!-- Dialog -->
@@ -775,7 +779,7 @@ function showPage(id) {
   let [seite, unter] = String(id).split("/");
   if (["hardware", "internet", "pakete"].includes(seite)) seite = "config";   // alte Lesezeichen: jetzt unter Konfiguration
   if (["ereignisse", "audit"].includes(seite)) seite = "logs";                // … bzw. unter Logs
-  if (seite === "optimierung") seite = "skripte";                             // … bzw. unter Skripte
+  if (seite === "optimierung") [seite, unter] = ["skripte", "optimierung"];  // … bzw. unter Skripte
   if (!document.querySelector(`main > section#${CSS.escape(seite)}`)) seite = "dashboard";
   currentTab = seite;
   document.querySelectorAll("main > section").forEach(x => x.classList.toggle("active", x.id === seite));
@@ -894,6 +898,8 @@ document.querySelectorAll("#dienste-kopf button").forEach(b => b.onclick = async
   diensteKopf(); ampel();
 });
 let letzteSkriptHtml = "";
+$("#nur-selbst").checked = localStorage.getItem("nurSelbst") === "1";
+$("#nur-selbst").onchange = () => { localStorage.setItem("nurSelbst", $("#nur-selbst").checked ? "1" : "0"); if (state) renderStatus(); };
 function renderStatus() {
   const s = state;
   $("#version").textContent = "Controller " + s.version;
@@ -918,7 +924,10 @@ function renderStatus() {
   $("#c-mount").innerHTML = !m.aktiv ? '<span class="badge">nicht verwendet</span>'
     : m.eingehaengt ? `<span class="badge ok">eingehängt</span>` : `<span class="badge err">fehlt</span>`;
   $("#sperre").hidden = !s.skripte_gesperrt; $("#sperre").textContent = s.skripte_gesperrt || "";
-  const skriptHtml = s.scripts.map(x => {
+  const nurSelbst = $("#nur-selbst").checked;
+  const eigene = s.scripts.filter(x => (x.herkunft || {}).art === "selbst");
+  $("#nur-selbst-zahl").textContent = `(${eigene.length})`;
+  const skriptHtml = (nurSelbst ? eigene : s.scripts).map(x => {
     const mf = x.manifest || {};
     let st = x.running ? (x.pausiert ? '<span class="badge warn">pausiert</span>' : '<span class="badge ok">läuft</span>')
       : x.neustart_geplant ? '<span class="badge warn">Neustart geplant</span>'
@@ -939,7 +948,8 @@ function renderStatus() {
           + `<button class="btn danger" onclick="stopScript('${esc(x.name)}')">Beenden</button>`
         : `<button class="btn primary" onclick="startScript('${esc(x.name)}')" ${s.skripte_gesperrt ? "disabled" : ""}>Starten</button>`}
         <button class="btn" onclick="showLog('${esc(x.name)}')">Ausgabe</button></div></td></tr>`;
-  }).join("") || '<tr><td colspan="6" class="muted">Keine Skripte in life-space/</td></tr>';
+  }).join("") || (nurSelbst ? '<tr><td colspan="6" class="muted">Noch keine selbst entwickelten Skripte – der Geist legt eigene an, wenn ein Ziel es erfordert.</td></tr>'
+                             : '<tr><td colspan="6" class="muted">Keine Skripte in life-space/</td></tr>');
   if (skriptHtml !== letzteSkriptHtml) {      // sonst gehen Klicks und Tooltips bei jedem Status (2 s) verloren
     $("#scripts").innerHTML = skriptHtml;
     letzteSkriptHtml = skriptHtml;
@@ -980,7 +990,7 @@ async function decide(id, erlaubt) {
     fgIds = ""; renderApprovals((state.freigaben || []).filter(a => a.id !== id));
   }
 }
-$("#fg-badge").onclick = () => { showPage("skripte"); setCollapsed($("#p-freigaben"), false); $("#p-freigaben").scrollIntoView({behavior: "smooth"}); };
+$("#fg-badge").onclick = () => { showPage("skripte"); $("#p-freigaben").scrollIntoView({behavior: "smooth"}); };
 async function loadApprovalHistory() {
   const rows = await act(() => rpc("freigabe.liste", {limit: 200})) || [];
   $("#fg-hist").innerHTML = rows.map(a => `<tr><td>${fmtTime(a.ts)}</td><td>${a.art === "selbstaenderung" ? "Selbständerung" : "Neue Domain"}</td>
@@ -1338,13 +1348,6 @@ function zeichneDashboard(d) {
         <div><div class="muted">Stärkstes Bedürfnis</div><div style="font-weight:700;margin-top:4px">${esc(NAMEN[an.dominant] || an.dominant || "–")}</div></div>
       </div>`
     : '<div class="muted">Noch kein Zustand – antrieb läuft minütlich.</div>';
-  const eigene = d.selbst_entwickelt || [];
-  $("#d-selbst").innerHTML = `<div class="muted" style="margin-bottom:6px">${(d.faehigkeiten || []).length} Fähigkeiten in der Bibliothek · ${eigene.length} selbst entwickelte Skripte</div>`
-    + (eigene.length ? `<table><thead><tr><th>Skript</th><th>Status</th><th>Ziel</th><th>Start</th><th>Entwickelt</th></tr></thead><tbody>${eigene.map(x =>
-      `<tr><td><b>${esc(x.name)}</b></td><td>${x.running ? (x.pausiert ? '<span class="badge warn">pausiert</span>' : '<span class="badge ok">läuft</span>') : '<span class="badge">wartet</span>'}</td>
-       <td>${esc((x.manifest || {}).ziel || x.herkunft.ziel || "")}</td><td>${startText(x)}</td>
-       <td class="muted">von ${esc(x.herkunft.von || "?")}, ${fmtTime(x.herkunft.erstellt)}</td></tr>`).join("")}</tbody></table>`
-      : '<div class="muted">Noch keine – der Geist kann eigene Skripte entwickeln, wenn ein Ziel es erfordert.</div>');
 }
 $("#d-zeitraum").onchange = loadDashboard;
 setInterval(() => { if (currentTab === "dashboard") loadDashboard(); }, 60000);

@@ -187,8 +187,7 @@ def test_spawn_from_script(make_config, controller_factory):
         assert mf["autostart"] is True                         # Vollautomatik ohne eigene Startart
         kind = next(x for x in admin.call("controller.status")["scripts"] if x["name"] == "kind")
         assert kind["herkunft"]["art"] == "selbst" and kind["herkunft"]["von"] == "eltern"
-        d = admin.call("dashboard.daten", {"stunden": 1})
-        assert [x["name"] for x in d["selbst_entwickelt"]] == ["kind"] and "jetzt" in d
+        assert "jetzt" in admin.call("dashboard.daten", {"stunden": 1})
         hist = admin.call("optimierung.list", {"skript": "kind"})       # auch in der Änderungsliste
         assert [h["status"] for h in hist] == ["neu_angelegt"] and "eltern" in hist[0]["beschreibung"]
         assert hist[0]["dateien"] == ["main.py", "skript.yaml"]

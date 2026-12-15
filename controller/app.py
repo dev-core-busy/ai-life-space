@@ -1162,15 +1162,11 @@ class Controller:
     async def _a_dashboard(self, ctx, params):
         stunden = max(1, min(int(params.get("stunden", 24)), 24 * 30))
         g = lambda k, d=None: self.store.mem_get(SHARED, k, d)  # noqa: E731
-        herkunft = self.store.herkunft()
-        skripte = self._scripts_view()
         return {"jetzt": self.messwerte(), "reihen": self.store.reihen(time.time() - stunden * 3600),
                 "indikatoren": g("selbst:indikatoren"), "indikatoren_verlauf": g("selbst:indikatoren_verlauf", []),
                 "antrieb": g("selbst:antrieb"), "pause": self.pause,
                 "aufmerksamkeit": g("selbst:aufmerksamkeit"), "metakognition": g("selbst:metakognition"),
-                "vorhersage": g("selbst:vorhersage"), "zahlen": self._gedaechtnis_zahlen(self.store.mem_keys(SHARED)),
-                "selbst_entwickelt": [s for s in skripte if (s.get("herkunft") or {}).get("art") == "selbst"],
-                "faehigkeiten": g("selbst:faehigkeiten", []), "herkunft": herkunft}
+                "vorhersage": g("selbst:vorhersage"), "zahlen": self._gedaechtnis_zahlen(self.store.mem_keys(SHARED))}
 
     async def _a_geist_cleanup(self, ctx, params):
         """Gedächtnis aufräumen: Ziele bestimmter Herkunft (außer erreichten) und überzählige
