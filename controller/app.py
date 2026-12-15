@@ -846,6 +846,7 @@ class Controller:
             "optimierung.zuruecknehmen": self._a_opt_restore,
             "events.recent": self._a_events_recent,
             "dialog.verlauf": self._a_dialog_verlauf,
+            "dialog.loeschen": self._a_dialog_loeschen,
             "leinwand.laden": self._a_lw_laden,
             "leinwand.nachrichten": self._a_lw_nachrichten,
             "leinwand.zustand": self._a_lw_zustand,
@@ -1345,6 +1346,17 @@ class Controller:
 
     async def _a_dialog_verlauf(self, ctx, params):
         return self.store.dialog_ordnen(self.store.dialog(int(params.get("limit", self.store.DIALOG_MAX))))
+
+    async def _a_dialog_loeschen(self, ctx, params):
+        """Eintrag aus dem Gesprächsverlauf der Oberfläche entfernen (das Gedächtnis des Geistes bleibt)."""
+        try:
+            ok = self.store.dialog_loeschen(params.get("id"), bool(params.get("nur_frage")),
+                                            self.cfg.data_dir / "dialog-bilder")
+        except StoreError as exc:
+            raise _err(exc) from exc
+        if not ok:
+            raise _err(StoreError("Eintrag nicht gefunden"))
+        return {"geloescht": params.get("id")}
 
     # Leinwände (controller/leinwand.py): Skripte zeichnen, die Oberfläche zeigt sie isoliert an
     def _lw(self, fn, *args):

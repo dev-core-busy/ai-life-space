@@ -39,6 +39,13 @@
   #chat-mik.hoert { color: #fff; background: var(--err); border-color: var(--err); animation: hoert 1.2s ease-in-out infinite; }
   #chat-mik.erkennt { color: var(--warn); border-color: var(--warn); cursor: progress; }
   @keyframes hoert { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--err) 45%, transparent); } }
+  .fortschritt { margin-top: 10px; max-width: 560px; }
+  .fortschritt-text { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; margin-bottom: 4px; }
+  .fortschritt-bahn { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
+  .fortschritt-bahn > div { height: 100%; width: 0; border-radius: 4px; background: var(--accent); transition: width .4s ease; }
+  .fortschritt.fehler .fortschritt-bahn > div { background: var(--err); }
+  .fortschritt.unbestimmt .fortschritt-bahn > div { width: 35% !important; animation: unbestimmt 1.4s ease-in-out infinite; }
+  @keyframes unbestimmt { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
   @keyframes genutzt { 50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 55%, transparent); } }
   nav { display: flex; gap: 2px; margin-left: 8px; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
   nav button { background: none; border: 0; padding: 6px 9px; border-radius: 6px; color: var(--muted); cursor: pointer;
@@ -199,6 +206,11 @@
   .chat-ikon { background: none; border: none; padding: 3px; cursor: pointer; color: var(--muted); border-radius: 4px; line-height: 0; }
   .chat-ikon:hover { color: var(--text); background: var(--line); }
   .chat-eintrag { display: flex; flex-direction: column; gap: 8px; }
+  .chat-blase { position: relative; padding-right: 26px !important; }
+  .chat-x { position: absolute; top: 3px; right: 4px; width: 18px; height: 18px; padding: 0; border: none; border-radius: 4px;
+    background: none; color: inherit; font-size: 15px; line-height: 18px; cursor: pointer; opacity: .35; }
+  .chat-blase:hover .chat-x { opacity: .75; }
+  .chat-x:hover, .chat-x:focus-visible { opacity: 1 !important; background: rgba(127,127,127,.25); }
   .leinwand { margin-top: 8px; width: 100%; }
   .leinwand iframe { width: 100%; height: 380px; border: 1px solid var(--line); border-radius: 8px; display: block; background: transparent; }
   .leinwand-leiste { display: flex; align-items: center; gap: 2px; font-size: 11px; color: var(--muted); margin-top: 3px; }
@@ -483,6 +495,9 @@
         <div id="up-status" class="muted"></div>
         <div class="row" style="margin-top:8px"><button class="btn" id="up-check">Jetzt prüfen</button>
           <button class="btn primary" id="up-install">Jetzt installieren</button></div>
+        <div class="fortschritt" id="up-fortschritt" hidden role="progressbar" aria-valuemin="0" aria-valuemax="100">
+          <div class="fortschritt-text"><span id="up-f-text"></span><span class="muted" id="up-f-zeit"></span></div>
+          <div class="fortschritt-bahn"><div id="up-f-balken"></div></div></div>
         <form class="grid" id="up-form" style="margin-top:12px" autocomplete="off">
           <label>Automatisch aktualisieren</label><input name="aktiv" type="checkbox">
           <label>Zweig</label><input name="zweig">
@@ -495,9 +510,9 @@
       <div class="panel" id="p-freigabe-cfg">
         <h2>Freigaben (Human-in-the-Loop)</h2>
         <form class="grid" id="fg-form" autocomplete="off">
-          <label>Freigaben aktiv</label><input name="aktiv" type="checkbox">
-          <label>Selbständerungen freigeben</label><input name="selbstaenderung" type="checkbox">
-          <label>Erste Aufrufe neuer Domains freigeben</label><input name="neue_domain" type="checkbox">
+          <label title="Hauptschalter: Nur wenn er an ist, fragt das System bei den beiden folgenden Punkten einen Menschen um Erlaubnis. Aus = alles läuft ohne Rückfrage nach den automatischen Prüfungen.">Freigaben aktiv</label><input name="aktiv" type="checkbox" title="Hauptschalter: Nur wenn er an ist, fragt das System bei den beiden folgenden Punkten einen Menschen um Erlaubnis. Aus = alles läuft ohne Rückfrage nach den automatischen Prüfungen.">
+          <label title="Will ein Skript seinen eigenen Code ändern, muss ein Mensch die Änderung (mit Diff) erst bestätigen, nachdem sie Test und Messwertvergleich bestanden hat. Ohne Freigabe wird sie nach den automatischen Prüfungen direkt übernommen.">Selbständerungen freigeben</label><input name="selbstaenderung" type="checkbox" title="Will ein Skript seinen eigenen Code ändern, muss ein Mensch die Änderung (mit Diff) erst bestätigen, nachdem sie Test und Messwertvergleich bestanden hat. Ohne Freigabe wird sie nach den automatischen Prüfungen direkt übernommen.">
+          <label title="Ruft ein Skript eine Domain auf, über die noch kein Mensch entschieden hat, wird zuerst um Erlaubnis gefragt; die Antwort gilt dauerhaft für diese Domain. Ohne Freigabe entscheiden allein Blocklisten und die KI-Bewertung.">Erste Aufrufe neuer Domains freigeben</label><input name="neue_domain" type="checkbox" title="Ruft ein Skript eine Domain auf, über die noch kein Mensch entschieden hat, wird zuerst um Erlaubnis gefragt; die Antwort gilt dauerhaft für diese Domain. Ohne Freigabe entscheiden allein Blocklisten und die KI-Bewertung.">
           <label>Wartezeit bis Ablehnung (s)</label><input name="timeout_s" type="number" min="10"
             title="Gilt nur, wenn niemand anwesend ist. Solange ein Mensch in Reichweite ist, läuft keine Frist ab.">
           <label>Mensch gilt als anwesend (s nach Chat/Sprache)</label><input name="anwesend_s" type="number" min="30"
@@ -944,6 +959,56 @@ async function loadUpdate() {
   $("#up-hist").innerHTML = (u.verlauf || []).slice().reverse().map(v => `<tr><td>${fmtTime(v.ts)}</td>
     <td class="mono">${esc(kurz(v.commit))}${v.ruecksprung_von ? " (Rücksprung von " + esc(kurz(v.ruecksprung_von)) + ")" : ""}</td>
     <td class="mono">${esc(kurz(v.vorher))}</td><td>${esc(v.tests || "")}</td></tr>`).join("") || '<tr><td colspan="4" class="muted">Noch keine Aktualisierung</td></tr>';
+  upFortschritt(u.fortschritt);
+  if (u.fortschritt?.aktiv && !UP.poll) upVerfolgen();
+}
+// Fortschritt einer Installation: Balken unter „Jetzt installieren“ (Daten aus update.status → fortschritt)
+const UP = {manuell: false, poll: null, neustart: false};
+function upFortschritt(f, unbestimmt = false) {
+  const box = $("#up-fortschritt");
+  f = f && typeof f === "object" ? f : {};
+  // Automatische Prüfungen (nur „abrufen“, nichts Neues) nicht anzeigen – nur echte Installationen und eigene Klicks
+  const zeigen = UP.manuell || (f.aktiv && f.phase && f.phase !== "abrufen");
+  box.hidden = !zeigen;
+  if (!zeigen) return;
+  const p = Math.round(Math.max(0, Math.min(1, Number(f.anteil) || 0)) * 100);
+  box.classList.toggle("fehler", !!f.fehler);
+  box.classList.toggle("unbestimmt", unbestimmt);
+  box.setAttribute("aria-valuenow", String(p));
+  $("#up-f-balken").style.width = (f.fehler ? Math.max(p, 3) : p) + "%";
+  const schritt = f.aktiv && f.schritt ? `Schritt ${f.schritt}/${f.schritte}: ` : "";
+  $("#up-f-text").textContent = unbestimmt ? String(f.text || "") : `${schritt}${f.text || "…"}${f.detail ? " – " + f.detail : ""}${f.fehler ? "" : ` · ${p} %`}`;
+  const dauer = f.start ? Math.max(0, Math.round((f.aktiv ? Date.now() / 1000 : (f.ende || f.start)) - f.start)) : null;
+  $("#up-f-zeit").textContent = dauer === null ? "" : `${Math.floor(dauer / 60)}:${String(dauer % 60).padStart(2, "0")} min`;
+}
+async function upVerfolgen() {
+  clearTimeout(UP.poll); UP.poll = null;
+  if (UP.neustart) return;
+  const u = await rpc("update.status").catch(() => null);
+  const f = u?.fortschritt;
+  if (f) upFortschritt(f);
+  if (f?.neustart && UP.manuell) return upNeustart(f.commit);
+  if (!u || f?.aktiv) UP.poll = setTimeout(upVerfolgen, 700);
+  else if (UP.manuell) setTimeout(() => { UP.manuell = false; loadUpdate(); }, f?.fehler ? 15000 : 5000);
+}
+// Nach der Installation startet der Controller neu: warten, bis der neue Stand antwortet, dann Seite neu laden
+async function upNeustart(commit) {
+  if (UP.neustart) return;
+  UP.neustart = true;
+  const seit = Date.now();
+  upFortschritt({text: "Installiert – Controller startet neu …", anteil: 1}, true);
+  while (Date.now() - seit < 180000) {
+    await new Promise(r => setTimeout(r, 2000));
+    const u = await rpc("update.status").catch(() => null);
+    if (u && commit && String(u.laufend || "").startsWith(commit)) {
+      upFortschritt({text: "Neuer Stand läuft – Seite wird neu geladen", anteil: 1});
+      setTimeout(() => location.reload(), 800);
+      return;
+    }
+  }
+  UP.neustart = false; UP.manuell = false;
+  upFortschritt({text: "Kein Neustart erkannt – bitte die Seite neu laden", anteil: 1, fehler: true});
+  UP.manuell = true;
 }
 $("#up-check").onclick = async () => {
   await act(() => rpc("update.pruefen"), r => r.neu ? `Neuer signierter Stand ${r.commit.slice(0, 10)} verfügbar` : "Aktuell");
@@ -951,8 +1016,14 @@ $("#up-check").onclick = async () => {
 };
 $("#up-install").onclick = async () => {
   if (!confirm("Neuesten signierten Stand installieren und den Controller neu starten?")) return;
-  await act(() => rpc("update.installieren"), r => r.installiert ? "Installiert – Controller startet neu" : "Bereits aktuell");
-  loadUpdate();
+  const knopf = $("#up-install");
+  UP.manuell = true; knopf.disabled = true;
+  upFortschritt({aktiv: true, text: "Starte …", anteil: 0, start: Date.now() / 1000});
+  setTimeout(upVerfolgen, 300);
+  const r = await act(() => rpc("update.installieren"), r => r.installiert ? "Installiert – Controller startet neu" : "Bereits aktuell");
+  knopf.disabled = false;
+  if (r?.installiert) return upNeustart(r.commit);
+  upVerfolgen();
 };
 $("#up-save").onclick = async () => {
   if (await act(() => rpc("config.set", {aktualisierung: readForm($("#up-form"))}), "Gespeichert")) loadConfig("aktualisierung");
@@ -1701,6 +1772,10 @@ function gespraechZeigen() {
   $("#chat-stand").textContent = spricht ? "Der Geist spricht – antworte, sobald er fertig ist."
     : !g ? "" : g.stand === "denkt" ? `Der Geist denkt nach über: „${kurz(g.text)}“` : `Gehört: „${kurz(g.text)}“` + (ohneAnrede ? ` – nicht auf mich bezogen${ww ? `. Sprich mich mit „${ww}“ an.` : "."}` : "");
 }
+function chatX(id, nurFrage) {           // Eintrag löschen; bei Gesprochenem nur die Frage über der Antwort
+  if (!Number.isInteger(id)) return "";
+  return `<button type="button" class="chat-x" data-loeschen="${id}"${nurFrage ? ' data-nur-frage="1"' : ""} title="Löschen" aria-label="Eintrag löschen">×</button>`;
+}
 async function loadChat() {
   const evs = await rpc("dialog.verlauf", {limit: 1000}).catch(() => null);   // 1000 Nachrichten = 500 Wechsel
   if (!evs) return;
@@ -1718,7 +1793,7 @@ async function loadChat() {
       ? `<div style="font-size:11px;opacity:.8;margin-bottom:2px">aus der Leinwand „${esc(d.leinwand.titel || "")}“</div>` : "";
     const lwListe = !mine ? leinwandHtml(d.leinwaende) : "";
     const gesprochen = !mine && d.kanal === "sprache" && d.auf
-      ? `<div style="align-self:flex-end;max-width:75%;padding:8px 12px;border-radius:10px;background:var(--accent);color:#fff;border:1px solid var(--line);white-space:pre-wrap;opacity:.85" title="gesprochen (Mikrofon)">${IKON_MIKROFON} ${esc(d.auf)}
+      ? `<div class="chat-blase" style="align-self:flex-end;max-width:75%;padding:8px 12px;border-radius:10px;background:var(--accent);color:#fff;border:1px solid var(--line);white-space:pre-wrap;opacity:.85" title="gesprochen (Mikrofon)">${chatX(e.id, true)}${IKON_MIKROFON} ${esc(d.auf)}
       <div style="font-size:11px;opacity:.7;margin-top:2px">${fmtTime(e.frage_ts || e.ts)} · gesprochen</div></div>` : "";
     const balken = !mine && typeof a === "number"
       ? `<span class="anteil" title="Geschätzt: ${Math.round(a * 100)} % des Inhalts stützen sich auf das Eigene des Geistes (Erinnerungen, Einsichten, Selbstbild, innerer Zustand, bisheriges Gespräch), ${100 - Math.round(a * 100)} % stammen aus dem Allgemeinwissen des LLM."><span style="width:${Math.round(a * 100)}%"></span></span>
@@ -1726,8 +1801,8 @@ async function loadChat() {
     const knoepfe = mine && d.text && !lw ? `<div class="chat-aktionen">
       <button type="button" class="chat-ikon" data-aktion="wiederholen" title="Wiederholen" aria-label="Wiederholen">${IKON_WIEDERHOLEN}</button>
       <button type="button" class="chat-ikon" data-aktion="editieren" title="Editieren" aria-label="Editieren">${IKON_EDITIEREN}</button></div>` : "";
-    const html = `${gesprochen}${knoepfe}<div style="align-self:${mine ? "flex-end" : "flex-start"};max-width:75%;${lwListe ? "width:min(100%,760px);" : ""}padding:8px 12px;border-radius:10px;${knoepfe ? "margin-top:-6px;" : ""}
-      background:${mine ? "var(--accent)" : "var(--bg)"};color:${mine ? "#fff" : "var(--text)"};border:1px solid var(--line);${mine ? "white-space:pre-wrap" : ""}">${lw}${mine ? esc(d.text || "") : `<div class="md">${md(d.text || "")}</div>`}${bilderHtml(d.bilder)}${lwListe}
+    const html = `${gesprochen}${knoepfe}<div class="chat-blase" style="align-self:${mine ? "flex-end" : "flex-start"};max-width:75%;${lwListe ? "width:min(100%,760px);" : ""}padding:8px 12px;border-radius:10px;${knoepfe ? "margin-top:-6px;" : ""}
+      background:${mine ? "var(--accent)" : "var(--bg)"};color:${mine ? "#fff" : "var(--text)"};border:1px solid var(--line);${mine ? "white-space:pre-wrap" : ""}">${chatX(e.id, false)}${lw}${mine ? esc(d.text || "") : `<div class="md">${md(d.text || "")}</div>`}${bilderHtml(d.bilder)}${lwListe}
       <div style="font-size:11px;opacity:.7;margin-top:2px;display:flex;align-items:center">${fmtTime(e.ts)}${d.kanal === "sprache" ? `<span style="margin-left:6px" title="auch gesprochen">${IKON_LAUTSPRECHER}</span>` : ""}${balken}</div></div>`;
     return {key, html, text: String(d.text || "")};
   });
@@ -1897,6 +1972,13 @@ async function diktatEnde() {
 $("#chat-mik").onclick = () => DIKTAT.phase === "hoert" ? diktatEnde() : !DIKTAT.phase && diktatStart();
 $("#chat-in").onkeydown = e => { if (e.key === "Enter") $("#chat-send").click(); };
 $("#chat").addEventListener("click", async ev => {
+  const x = ev.target.closest(".chat-x[data-loeschen]");
+  if (x) {
+    const nurFrage = !!x.dataset.nurFrage;
+    if (!confirm(nurFrage ? "Die gesprochene Frage aus dem Verlauf löschen?" : "Diesen Eintrag aus dem Verlauf löschen?")) return;
+    if (await act(() => rpc("dialog.loeschen", {id: Number(x.dataset.loeschen), nur_frage: nurFrage}))) { chatStand = ""; loadChat(); }
+    return;
+  }
   const l = ev.target.closest("[data-lw-aktion]");
   if (l) {
     const box = l.closest(".leinwand"), f = box.querySelector("iframe");

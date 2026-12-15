@@ -19,6 +19,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import tarfile
@@ -115,6 +116,13 @@ def switch_link(home: Path, target: Path | None):
     tmp.replace(link)
 
 
+# Abschnitte einer Installation mit ihrem geschätzten Anteil an der Gesamtdauer (für den Fortschrittsbalken)
+PHASEN = {"abrufen": ("Neuen Stand abrufen", 0.08), "signatur": ("Signatur prüfen", 0.04),
+          "vorbereiten": ("Entpacken und Abhängigkeiten", 0.13), "tests": ("Tests des neuen Stands", 0.70),
+          "umschalten": ("Umschalten", 0.05)}
+PYTEST_PROZENT = re.compile(r"\[\s*(\d{1,3})%\]\s*$")
+
+
 class Updater:
     def __init__(self, cfg: AktualisierungConfig, home: Path, code_root: Path, publish=None):
         self.cfg = cfg
@@ -128,6 +136,24 @@ class Updater:
         self.restart_requested = asyncio.Event()
         self.ist_pausiert = lambda: False          # vom Controller gesetzt
         self._lock = asyncio.Lock()
+        self.fortschritt: dict = {"aktiv": False}
+
+    # -- Fortschritt (Oberfläche: Balken unter „Jetzt installieren“) ------------
+    def _phasen(self) -> list[str]:
+        return [k for k in PHASEN if k != "tests" or self.cfg.tests]
+
+    def _phase(self, name: str, teil: float = 0.0, detail: str = ""):
+        """Abschnitt ``name`` ist zu ``teil`` (0–1) erledigt; Gesamtanteil nach den Gewichten in PHASEN."""
+        phasen = self._phasen()
+        summe = sum(PHASEN[k][1] for k in phasen)
+        vorher = sum(PHASEN[k][1] for k in phasen[:phasen.index(name)])
+        teil = max(0.0, min(1.0, teil))
+        self.fortschritt = {**self.fortschritt, "aktiv": True, "phase": name, "text": PHASEN[name][0],
+                            "detail": detail, "schritt": phasen.index(name) + 1, "schritte": len(phasen),
+                            "anteil": round((vorher + PHASEN[name][1] * teil) / summe, 3)}
+
+    def _ende(self, text: str, **mehr):
+        self.fortschritt = {**self.fortschritt, "aktiv": False, "text": text, "detail": "", "ende": time.time(), **mehr}
 
     def _path(self, p: str) -> Path:
         q = Path(p)
@@ -209,6 +235,7 @@ class Updater:
             # sonst startete der Supervisor den neuen Stand mit der Image-venv (ohne die neuen Pakete).
             (tmp / ".venv").symlink_to((self.code_root / ".venv").resolve(), target_is_directory=True)
         elif req_new != req_cur:
+            self._phase("vorbereiten", 0.3, "Abhängigkeiten installieren")
             proc = await asyncio.create_subprocess_exec(
                 sys.executable, "-m", "venv", str(tmp / ".venv"))
             await proc.wait()
@@ -229,14 +256,27 @@ class Updater:
     async def run_tests(self, code: Path) -> str:
         proc = await asyncio.create_subprocess_exec(
             self.python_for(code), "-m", "pytest", "-q", "-x", cwd=str(code),
-            env={**os.environ, "LIFESPACE_HOME": ""}, stdout=asyncio.subprocess.PIPE,
+            # schmale Zeilen: pytest -q meldet den Prozentstand am Zeilenende – so öfter (Fortschrittsbalken)
+            env={**os.environ, "LIFESPACE_HOME": "", "COLUMNS": "40"}, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT)
+        teile: list[bytes] = []
+
+        async def lesen():
+            rest = b""
+            while chunk := await proc.stdout.read(4096):
+                teile.append(chunk)
+                *zeilen, rest = (rest + chunk).split(b"\n")
+                for z in zeilen:                        # pytest -q: „....   [ 42%]“ am Zeilenende
+                    m = PYTEST_PROZENT.search(z.decode(errors="replace"))
+                    if m:
+                        self._phase("tests", int(m.group(1)) / 100, f"{int(m.group(1))} % der Tests")
+            await proc.wait()
         try:
-            out, _ = await asyncio.wait_for(proc.communicate(), self.cfg.test_timeout_s)
+            await asyncio.wait_for(lesen(), self.cfg.test_timeout_s)
         except asyncio.TimeoutError as exc:
             proc.kill()
             raise UpdateError("Tests des neuen Stands: Zeitüberschreitung") from exc
-        text = out.decode(errors="replace")
+        text = b"".join(teile).decode(errors="replace")
         if proc.returncode != 0:
             raise UpdateError(f"Tests des neuen Stands fehlgeschlagen:\n{text[-1500:]}")
         zeilen = [z for z in text.strip().splitlines() if " passed" in z or " failed" in z]
@@ -250,10 +290,10 @@ class Updater:
                 "code": str(self.code_root),
                 "verfuegbar": st.get("verfuegbar"), "gesperrt": st.get("gesperrt", []),
                 "letzte_pruefung": self.letzte_pruefung, "letzter_fehler": self.letzter_fehler,
-                "verlauf": st.get("verlauf", [])[-10:]}
+                "verlauf": st.get("verlauf", [])[-10:], "fortschritt": self.fortschritt}
 
-    async def check(self) -> dict:
-        """Nur nachsehen: neuer, signierter Stand verfügbar?"""
+    async def check(self, signatur: bool = True) -> dict:
+        """Nur nachsehen: neuer, signierter Stand verfügbar? (``signatur=False``: Prüfung macht der Aufrufer)"""
         commit = await self.fetch()
         st = read_state(self.home)
         st["verfuegbar"] = commit
@@ -263,22 +303,30 @@ class Updater:
         neu = (commit not in (st.get("installiert"), code_commit(self.code_root))
                and commit not in st.get("gesperrt", []))
         info = {"commit": commit, "neu": neu}
-        if neu:
+        if neu and signatur:
             info["signatur"] = await self.verify(commit)
         return info
 
     async def check_and_install(self, force: bool = False) -> dict:
         async with self._lock:
+            self.fortschritt = {"aktiv": True, "start": time.time()}
+            self._phase("abrufen")
             try:
-                info = await self.check()
+                info = await self.check(signatur=False)
                 if not info["neu"] and not force:
                     self.letzter_fehler = ""
+                    self._ende("Bereits aktuell", anteil=1.0)
                     return {**info, "installiert": False}
                 commit = info["commit"]
+                self._phase("signatur")
                 if not info.get("signatur"):
                     info["signatur"] = await self.verify(commit)
+                self._phase("vorbereiten", detail=commit[:10])
                 code = await self.prepare(commit)
+                if self.cfg.tests:
+                    self._phase("tests")
                 tests = await self.run_tests(code) if self.cfg.tests else "übersprungen"
+                self._phase("umschalten")
                 st = read_state(self.home)
                 vorher = st.get("installiert")
                 switch_link(self.home, code)
@@ -294,11 +342,16 @@ class Updater:
                 log.info("Aktualisierung auf %s installiert (Tests: %s) – Neustart", commit[:10], tests)
                 if self.publish:
                     await self.publish("aktualisierung.installiert", {"commit": commit, "vorher": vorher})
+                self._ende("Installiert – Controller startet neu", anteil=1.0, neustart=True, commit=commit)
                 self.restart_requested.set()
                 return {**info, "installiert": True, "tests": tests}
             except UpdateError as exc:
                 self.letzter_fehler = str(exc)[:1500]
                 log.warning("Aktualisierung: %s", exc)
+                self._ende(f"Fehlgeschlagen bei „{self.fortschritt.get('text') or '?'}“", fehler=True)
+                raise
+            except BaseException:
+                self._ende(f"Abgebrochen bei „{self.fortschritt.get('text') or '?'}“", fehler=True)
                 raise
 
     async def loop(self):

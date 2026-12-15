@@ -249,3 +249,27 @@ def test_kamerafoto_meldet_fehlende_kamera(monkeypatch):
     g.gesehen.clear()
     erg = g.werkzeug("kamera_foto", "")
     assert erg.startswith("KEIN Kamerafoto") and "nicht konfiguriert" in erg and not g.gesehen
+
+
+def test_dialog_eintrag_loeschen(tmp_path):
+    st = Store(tmp_path / "db.sqlite")
+    ordner = tmp_path / "bilder"
+    png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"1" * 50).decode()
+    bild = {"base64": png, "typ": "image/png", "quelle": "q"}
+    st.dialog_add({"topic": "dialog.eingabe", "ts": 1.0, "data": {"text": "Frage"}})
+    st.dialog_add({"topic": "dialog.antwort", "ts": 2.0, "data": {"text": "A", "bilder": [bild]}}, ordner)
+    st.dialog_add({"topic": "dialog.antwort", "ts": 3.0, "data": {"text": "B", "bilder": [bild], "auf": "Gesagt",
+                                                                    "kanal": "sprache", "auf_ts": 2.5}}, ordner)
+    frage, a, b = st.dialog()
+    datei = ordner / a["data"]["bilder"][0]["datei"]
+    assert st.dialog_loeschen(a["id"], bilder=ordner)
+    assert datei.exists()                                     # B verweist noch auf dasselbe Bild
+    assert st.dialog_loeschen(b["id"], nur_frage=True, bilder=ordner)
+    (_, b2) = st.dialog()
+    assert b2["data"]["text"] == "B" and "auf" not in b2["data"] and "auf_ts" not in b2["data"]
+    assert st.dialog_loeschen(b["id"], bilder=ordner)
+    assert not datei.exists()
+    assert [e["data"]["text"] for e in st.dialog()] == ["Frage"]
+    assert not st.dialog_loeschen(a["id"])
+    with pytest.raises(Exception):
+        st.dialog_loeschen("1; DROP TABLE dialog")

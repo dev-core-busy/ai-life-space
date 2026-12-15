@@ -144,6 +144,10 @@ def test_skript_zeichnet_oberflaeche_spielt_mit(ext):
             time.sleep(0.05)
         (eintrag,) = [e for e in verlauf if e["data"].get("leinwaende")]
         assert eintrag["data"]["leinwaende"] == [{"id": lw["id"], "titel": "Go-Brett"}]
+        assert admin.call("dialog.loeschen", {"id": eintrag["id"]}) == {"geloescht": eintrag["id"]}
+        assert eintrag["id"] not in [e["id"] for e in admin.call("dialog.verlauf", {})]
+        with pytest.raises(Exception, match="nicht gefunden"):
+            admin.call("dialog.loeschen", {"id": eintrag["id"]})
     finally:
         admin.close()
 

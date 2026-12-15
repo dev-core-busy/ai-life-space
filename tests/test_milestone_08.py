@@ -75,6 +75,47 @@ def test_signed_update_installed(setup):
 
 
 @needs_tools
+def test_fortschritt_der_installation(setup):
+    origin, gut, _, up, home = setup
+    sha = commit(origin, "v1", gut)
+    phasen = []
+    original = up._phase
+    up._phase = lambda name, teil=0.0, detail="": (phasen.append(name), original(name, teil, detail))[1]
+    asyncio.run(up.check_and_install())
+    assert phasen == ["abrufen", "signatur", "vorbereiten", "umschalten"]          # Tests aus: kein Testabschnitt
+    f = up.status()["fortschritt"]
+    assert f["aktiv"] is False and f["anteil"] == 1.0 and f["neustart"] and f["commit"] == sha
+    up.restart_requested.clear()
+    asyncio.run(up.check_and_install())
+    assert up.fortschritt["text"] == "Bereits aktuell" and not up.fortschritt.get("neustart")
+    commit(origin, "unsigniert", None)
+    with pytest.raises(UpdateError):
+        asyncio.run(up.check_and_install())
+    assert up.fortschritt["fehler"] and up.fortschritt["aktiv"] is False
+    assert up.fortschritt["text"] == "Fehlgeschlagen bei „Signatur prüfen“"
+
+
+def test_fortschritt_gewichte_und_testprozente(tmp_path):
+    up = Updater(AktualisierungConfig(tests=True), tmp_path, tmp_path)
+    up._phase("abrufen")
+    assert up.fortschritt["anteil"] == 0 and up.fortschritt["schritt"] == 1 and up.fortschritt["schritte"] == 5
+    up._phase("tests", 0.5)
+    assert 0.5 < up.fortschritt["anteil"] < 0.7
+    up._phase("umschalten", 1.0)
+    assert up.fortschritt["anteil"] == 1.0
+    # Prozentangaben aus der pytest-Ausgabe des neuen Stands landen im Fortschritt
+    code = tmp_path / "code"
+    code.mkdir()
+    (code / "test_viele.py").write_text("import pytest\n\n@pytest.mark.parametrize('i', range(120))\n"
+                                         "def test_ok(i):\n    pass\n")
+    gesehen = []
+    up._phase = lambda name, teil=0.0, detail="": gesehen.append((name, teil))
+    assert "120 passed" in asyncio.run(up.run_tests(code))
+    anteile = [t for n, t in gesehen if n == "tests"]
+    assert len(anteile) >= 3 and anteile == sorted(anteile) and anteile[0] < 0.5 and anteile[-1] == 1.0
+
+
+@needs_tools
 def test_image_commit_not_reinstalled(setup):
     """Ein frisch gebautes Image kennt seinen Commit – derselbe Stand wird nicht erneut installiert."""
     origin, gut, _, up, home = setup

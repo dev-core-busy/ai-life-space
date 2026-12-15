@@ -247,9 +247,35 @@ class Store:
             self._db.execute("DELETE FROM dialog WHERE id <= (SELECT MAX(id) FROM dialog) - ?", (self.DIALOG_MAX,))
 
     def dialog(self, limit: int = DIALOG_MAX) -> list[dict]:
-        rows = self._q("SELECT ts, topic, von, daten FROM dialog ORDER BY id DESC LIMIT ?",
+        rows = self._q("SELECT id, ts, topic, von, daten FROM dialog ORDER BY id DESC LIMIT ?",
                        (max(1, min(int(limit), self.DIALOG_MAX)),))
-        return [{"ts": ts, "topic": t, "von": v, "data": json.loads(d)} for ts, t, v, d in reversed(rows)]
+        return [{"id": i, "ts": ts, "topic": t, "von": v, "data": json.loads(d)} for i, ts, t, v, d in reversed(rows)]
+
+    def dialog_loeschen(self, eid, nur_frage: bool = False, bilder: Path | None = None) -> bool:
+        """Eintrag aus dem angezeigten Verlauf entfernen. ``nur_frage``: bei einer Antwort auf Gesprochenes nur die
+        mitgespeicherte Frage (``auf``) streichen. Bilder, auf die kein anderer Eintrag mehr verweist, fallen weg."""
+        if not isinstance(eid, int) or isinstance(eid, bool):
+            raise StoreError("Ungültige Eintrags-ID")
+        with self._lock:
+            row = self._db.execute("SELECT daten FROM dialog WHERE id = ?", (eid,)).fetchone()
+            if row is None:
+                return False
+            daten = json.loads(row[0])
+            if nur_frage:
+                if isinstance(daten, dict):
+                    daten = {k: v for k, v in daten.items() if k not in ("auf", "auf_ts")}
+                self._db.execute("UPDATE dialog SET daten = ? WHERE id = ?",
+                                 (json.dumps(daten, ensure_ascii=False, default=str), eid))
+                return True
+            self._db.execute("DELETE FROM dialog WHERE id = ?", (eid,))
+            dateien = [b["datei"] for b in (daten.get("bilder") if isinstance(daten, dict) else None) or []
+                       if isinstance(b, dict) and isinstance(b.get("datei"), str)]
+            for name in dateien:
+                if bilder is None or not re.fullmatch(r"[0-9a-f]{20}\.(jpg|png|gif|webp)", name):
+                    continue
+                if not self._db.execute("SELECT 1 FROM dialog WHERE instr(daten, ?) > 0 LIMIT 1", (name,)).fetchone():
+                    (bilder / name).unlink(missing_ok=True)
+        return True
 
     @staticmethod
     def dialog_ordnen(eintraege: list[dict]) -> list[dict]:
