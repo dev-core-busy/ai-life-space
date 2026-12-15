@@ -4,6 +4,7 @@
 * ``POST /api/rpc``    – ``{"method": ..., "params": {...}}`` → dieselben Methoden wie der Admin-Socket
 * ``WS /api/live``     – schickt alle 2 s den Controller-Status (Live-Monitoring)
 * ``WS /api/geraet``   – dieser Browser als Kamera, Mikrofon, Lautsprecher (``hardware.BrowserGeraete``)
+* ``GET /api/leinwand/<id>`` – vom Geist gezeichnete Leinwand, isoliert (``controller/leinwand.py``)
 
 Alles außer der Anmeldeseite und ``/api/anmeldung*`` verlangt eine Sitzung (``controller/anmeldung.py``).
 Ohne Sitzung liefert ``GET /`` die Anmeldeseite (Status 200 – die Supervisor-Prüfung bleibt gültig).
@@ -17,10 +18,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from lifespace import protocol
 
+from . import leinwand
 from .anmeldung import SITZUNG_S
 from .hardware import HardwareError
 from .ipc import RpcError
@@ -152,6 +154,16 @@ def create_app(controller) -> FastAPI:
         if not datei.is_file():
             return JSONResponse({"error": "nicht mehr vorhanden"}, 404)
         return FileResponse(datei, headers={"Cache-Control": "private, max-age=86400"})
+
+    @app.get("/api/leinwand/{lid}")
+    async def leinwand_dokument(lid: str):
+        """Leinwand des Geistes – immer isoliert (CSP sandbox, siehe controller/leinwand.py)."""
+        info = controller.store.leinwand(lid, mit_html=True) if controller.store.LEINWAND_ID.match(lid) else None
+        if info is None:
+            return JSONResponse({"error": "unbekannt"}, 404)
+        return HTMLResponse(leinwand.dokument(info["html"]), headers={
+            "Content-Security-Policy": leinwand.csp(), "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer", "Cache-Control": "no-cache"})
 
     @app.post("/api/rpc")
     async def rpc(request: Request):

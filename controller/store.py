@@ -53,6 +53,24 @@ CREATE TABLE IF NOT EXISTS optimierung (
     test_ausgabe TEXT,
     geaendert REAL
 );
+CREATE TABLE IF NOT EXISTS leinwand (
+    id TEXT PRIMARY KEY,
+    ts REAL NOT NULL,
+    von TEXT,
+    titel TEXT NOT NULL,
+    schnittstelle TEXT NOT NULL,
+    html TEXT NOT NULL,
+    zustand TEXT,
+    zustand_seq INTEGER NOT NULL DEFAULT 0,
+    fehler TEXT
+);
+CREATE TABLE IF NOT EXISTS leinwand_nachricht (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    leinwand TEXT NOT NULL,
+    ts REAL NOT NULL,
+    nachricht TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS leinwand_nachricht_lw ON leinwand_nachricht (leinwand, seq);
 """
 SHARED = "_geteilt"
 MAX_VALUE = 1024 * 1024
@@ -221,7 +239,7 @@ class Store:
         return {**daten, "bilder": out}
 
     def dialog_add(self, event: dict, bilder: Path | None = None):
-        daten = self._bilder_ablegen(event.get("data"), bilder)
+        daten = self._leinwaende_pruefen(self._bilder_ablegen(event.get("data"), bilder))
         with self._lock:
             self._db.execute("INSERT INTO dialog (ts, topic, von, daten) VALUES (?,?,?,?)",
                              (event.get("ts") or time.time(), event["topic"], event.get("von"),
@@ -254,6 +272,100 @@ class Store:
                 wartend = offen.get(text) if text else None
                 out.append(((wartend.pop(0) if wartend else e["ts"], 1, nr), e))
         return [e for _, e in sorted(out, key=lambda x: x[0])]
+
+    # -- Leinwände: vom Geist gezeichnete, interaktive Darstellungen im Chat (controller/leinwand.py) -------
+    LEINWAND_MAX = 300                    # älteste fallen mitsamt Nachrichten weg
+    LEINWAND_NACHRICHTEN_MAX = 2000       # je Leinwand
+    LEINWAND_HTML_MAX = 400_000
+    LEINWAND_ZUSTAND_MAX = 256 * 1024
+    LEINWAND_NACHRICHT_MAX = 64 * 1024
+    LEINWAND_ID = re.compile(r"^[0-9a-f]{16}$")
+
+    def _lw_id(self, lid) -> str:
+        if not isinstance(lid, str) or not self.LEINWAND_ID.match(lid):
+            raise StoreError("Ungültige Leinwand-ID")
+        return lid
+
+    def leinwand_anlegen(self, von: str | None, titel: str, schnittstelle: str, html: str) -> str:
+        import secrets
+        if not isinstance(html, str) or not html.strip():
+            raise StoreError("html fehlt")
+        if len(html) > self.LEINWAND_HTML_MAX:
+            raise StoreError(f"html zu groß (max. {self.LEINWAND_HTML_MAX} Zeichen)")
+        lid = secrets.token_hex(8)
+        with self._lock:
+            self._db.execute("INSERT INTO leinwand (id, ts, von, titel, schnittstelle, html) VALUES (?,?,?,?,?,?)",
+                             (lid, time.time(), von, str(titel or "Leinwand").strip()[:120] or "Leinwand",
+                              str(schnittstelle or "").strip()[:4000], html))
+            alte = [r[0] for r in self._db.execute("SELECT id FROM leinwand ORDER BY ts DESC, rowid DESC "
+                                                   "LIMIT -1 OFFSET ?", (self.LEINWAND_MAX,))]
+            for a in alte:
+                self._db.execute("DELETE FROM leinwand WHERE id=?", (a,))
+                self._db.execute("DELETE FROM leinwand_nachricht WHERE leinwand=?", (a,))
+        return lid
+
+    def leinwand(self, lid: str, mit_html: bool = False) -> dict | None:
+        rows = self._q("SELECT id, ts, von, titel, schnittstelle, html, zustand, zustand_seq, fehler FROM leinwand "
+                       "WHERE id=?", (self._lw_id(lid),))
+        if not rows:
+            return None
+        i, ts, von, titel, schnitt, html, zustand, seq, fehler = rows[0]
+        out = {"id": i, "ts": ts, "von": von, "titel": titel, "schnittstelle": schnitt,
+               "zustand": json.loads(zustand) if zustand else None, "zustand_seq": seq, "fehler": fehler}
+        if mit_html:
+            out["html"] = html
+        return out
+
+    def leinwand_nachricht(self, lid: str, nachricht) -> int:
+        """Nachricht an die Leinwand (z. B. Spielzug des Geistes); ``seq`` steigt über alle Leinwände."""
+        raw = json.dumps(nachricht, ensure_ascii=False)
+        if len(raw) > self.LEINWAND_NACHRICHT_MAX:
+            raise StoreError("Nachricht zu groß (max. 64 KiB)")
+        with self._lock:
+            if not self._db.execute("SELECT 1 FROM leinwand WHERE id=?", (self._lw_id(lid),)).fetchone():
+                raise StoreError(f"Unbekannte Leinwand: {lid}")
+            seq = self._db.execute("INSERT INTO leinwand_nachricht (leinwand, ts, nachricht) VALUES (?,?,?)",
+                                   (lid, time.time(), raw)).lastrowid
+            self._db.execute("DELETE FROM leinwand_nachricht WHERE leinwand=? AND seq <= ?",
+                             (lid, seq - self.LEINWAND_NACHRICHTEN_MAX))
+        return seq
+
+    def leinwand_nachrichten(self, lid: str, nach: int = 0, limit: int = 500) -> list[dict]:
+        rows = self._q("SELECT seq, ts, nachricht FROM leinwand_nachricht WHERE leinwand=? AND seq > ? "
+                       "ORDER BY seq LIMIT ?", (self._lw_id(lid), int(nach), max(1, min(int(limit), 2000))))
+        return [{"seq": s, "ts": t, "nachricht": json.loads(n)} for s, t, n in rows]
+
+    def leinwand_zustand(self, lid: str, zustand, seq: int = 0) -> bool:
+        """Zustand, den die Leinwand selbst speichert (übersteht Neuladen); ``seq`` = zuletzt verarbeitete Nachricht."""
+        raw = json.dumps(zustand, ensure_ascii=False)
+        if len(raw) > self.LEINWAND_ZUSTAND_MAX:
+            raise StoreError("Zustand zu groß (max. 256 KiB)")
+        with self._lock:
+            return self._db.execute("UPDATE leinwand SET zustand=?, zustand_seq=? WHERE id=?",
+                                    (raw, max(0, int(seq)), self._lw_id(lid))).rowcount > 0
+
+    def leinwand_fehler(self, lid: str, text: str) -> bool:
+        with self._lock:
+            return self._db.execute("UPDATE leinwand SET fehler=? WHERE id=?",
+                                    (str(text or "")[:2000] or None, self._lw_id(lid))).rowcount > 0
+
+    def _leinwaende_pruefen(self, daten):
+        """Im Verlauf nur gültige Verweise ``leinwaende: [{id, titel}]`` bzw. ``leinwand: {id, titel}``."""
+        if not isinstance(daten, dict):
+            return daten
+
+        def verweis(v):
+            lid = v.get("id") if isinstance(v, dict) else v
+            if not isinstance(lid, str) or not self.LEINWAND_ID.match(lid):
+                return None
+            rows = self._q("SELECT titel FROM leinwand WHERE id=?", (lid,))
+            return {"id": lid, "titel": rows[0][0]} if rows else None
+        if "leinwaende" in daten:
+            liste = daten["leinwaende"] if isinstance(daten["leinwaende"], list) else []
+            daten = {**daten, "leinwaende": [v for v in map(verweis, liste[:4]) if v]}
+        if "leinwand" in daten:
+            daten = {**daten, "leinwand": verweis(daten["leinwand"])}
+        return daten
 
     def reihen(self, seit: float) -> dict[str, list]:
         out: dict[str, list] = {}

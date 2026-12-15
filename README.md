@@ -113,6 +113,15 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   erfindet Whisper sonst Texte wie „Untertitelung des ZDF“. Mehrere Sätze ergeben eine Antwort, die Sprachausgabe fällt
   nicht ins Wort, und wer direkt danach antwortet, wird verstanden. Im Dialog steht jede Antwort unter ihrer Frage;
   darunter ist zu sehen, was gehört wurde und ob der Geist nachdenkt.
+- **Leinwände im Dialog (0.11.9):** Der Geist kann im Chat zeichnen und mit dir interagieren – Zeichnung, Diagramm,
+  Karte, Spielbrett (z. B. „Zeichne ein Go-Brett, ich will gegen dich spielen“), 3D-Ansicht (three.js), Animation,
+  Simulation, Rechner, Quiz. Er schreibt dafür ein vollständiges HTML-Dokument (Werkzeug `zeichnen`, Ändern/Reparieren mit
+  `basis`), das unter seiner Antwort läuft. Was du darin tust (Zug, Knopf, eigene Zeichnung samt Bild), kommt als
+  Nachricht bei ihm an; er antwortet darin mit `leinwand_senden` (z. B. seinem Zug). Spielregeln stecken im Dokument,
+  der Stand übersteht Neuladen, Fehler der Leinwand erscheinen darunter („Dem Geist melden“). Sicherheit: jede
+  Leinwand läuft in einem `sandbox`-iframe mit eigenem, undurchsichtigem Ursprung (kein Zugriff auf Sitzung, Cookies
+  oder `/api`), Netz nur zu cdn.jsdelivr.net, unpkg.com, cdnjs.cloudflare.com und esm.sh (CSP), keine Formulare;
+  Nachrichten nur über `postMessage`, an der Oberfläche begrenzt (Abstand, Anzahl). Skripte: `lifespace.leinwand`.
 - **Sinne ohne LLM und Gespräch über Stimme (0.11):** lokal im Container, ohne Netz, jeweils als eigener
   Hilfsprozess des Controllers (ein Absturz trifft nie den Controller, ohne Nutzung wird der Speicher frei).
   Sprachausgabe mit Piper (`lifespace.lautsprecher.sagen(text)`, deutsche Stimmen „thorsten“ und „kerstin“)
@@ -253,7 +262,13 @@ jpg = lifespace.kamera.foto()                           # JPEG
 print(lifespace.llm.see(jpg, "Was ist zu sehen?"))      # Vision über das LLM
 text = lifespace.mikrofon.transkribieren(5)             # aufnehmen + STT
 lifespace.lautsprecher.abspielen(wav_bytes, prioritaet=1)
+lw = lifespace.leinwand.erstellen("Go-Brett", html, schnittstelle="sendet {zug}, versteht {zug}")
+lifespace.events.publish("dialog.antwort", {"text": "Dein Zug!", "leinwaende": [lw["id"]]})   # im Chat zeigen
+lifespace.leinwand.senden(lw["id"], {"zug": "Q16"})    # → lifespace.empfangen(fn) im Dokument
 ```
+
+Im HTML einer Leinwand steht `lifespace` bereit: `bereit(zustand => …)`, `speichern(zustand)`,
+`empfangen(nachricht => …)`, `senden(text, daten, {bild: canvas})` und `thema` („hell“/„dunkel“).
 
 Arbeitsverzeichnis in der Sandbox ist `/life-space/<name>`; das ganze `life-space/` ist schreibbar.
 Nachrichten- und Tool-Format: siehe `sdk/lifespace/llm.py`.

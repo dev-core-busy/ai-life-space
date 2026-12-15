@@ -14,12 +14,12 @@ Alle Zugriffe nach außen laufen über den Controller::
     lifespace.process.spawn("helfer", {"main.py": "print('hallo')"})
 """
 
-from . import events, kamera, lautsprecher, llm, memory, mikrofon, packages, process, stt, vision, web
+from . import events, kamera, lautsprecher, leinwand, llm, memory, mikrofon, packages, process, stt, vision, web
 from . import self as self  # noqa: PLW0127 – Modul heißt bewusst "self" (lifespace.self.propose_change)
 from .client import Client, LifespaceError, default_client
 
 __all__ = ["Client", "LifespaceError", "default_client", "events", "llm", "memory", "packages",
-           "process", "self", "web", "kamera", "mikrofon", "lautsprecher", "stt", "vision", "ping", "whoami"]
+           "process", "self", "web", "leinwand", "kamera", "mikrofon", "lautsprecher", "stt", "vision", "ping", "whoami"]
 
 
 def ping() -> dict:

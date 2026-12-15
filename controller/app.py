@@ -456,6 +456,9 @@ class Controller:
             "lautsprecher.abspielen": self._hw_play,
             "lautsprecher.sagen": self._hw_sagen,
             "vision.analysieren": self._hw_vision,
+            "leinwand.erstellen": self._lw_erstellen,
+            "leinwand.senden": self._lw_senden,
+            "leinwand.lesen": self._lw_lesen,
         }
 
     # Schnittstellen-Nutzung (Live-Anzeige je Skript)
@@ -843,6 +846,10 @@ class Controller:
             "optimierung.zuruecknehmen": self._a_opt_restore,
             "events.recent": self._a_events_recent,
             "dialog.verlauf": self._a_dialog_verlauf,
+            "leinwand.laden": self._a_lw_laden,
+            "leinwand.nachrichten": self._a_lw_nachrichten,
+            "leinwand.zustand": self._a_lw_zustand,
+            "leinwand.fehler": self._a_lw_fehler,
             "events.publish": self._a_events_publish,
             "memory.overview": self._a_mem_overview,
             "zeitplan.ausfuehren": self._a_run_schedule,
@@ -973,7 +980,8 @@ class Controller:
         return {"geloescht": key.split(":", 1)[1]}
 
     WEB_ABFRAGEN = frozenset({"controller.status", "events.recent", "script.logs", "geist.zustand", "dashboard.daten",
-                              "dialog.verlauf", "freigabe.offen", "update.status", "audit.tail", "llm.verbrauch"})
+                              "dialog.verlauf", "freigabe.offen", "update.status", "audit.tail", "llm.verbrauch",
+                              "leinwand.laden", "leinwand.nachrichten", "leinwand.zustand"})
 
     async def call_admin(self, method: str, params: dict | None = None):
         """Direkter Aufruf (Weboberfläche) mit Audit."""
@@ -1337,6 +1345,71 @@ class Controller:
 
     async def _a_dialog_verlauf(self, ctx, params):
         return self.store.dialog_ordnen(self.store.dialog(int(params.get("limit", self.store.DIALOG_MAX))))
+
+    # Leinwände (controller/leinwand.py): Skripte zeichnen, die Oberfläche zeigt sie isoliert an
+    def _lw(self, fn, *args):
+        try:
+            return fn(*args)
+        except (StoreError, TypeError, ValueError) as exc:
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
+
+    def _lw_vorhanden(self, lid) -> dict:
+        info = self._lw(self.store.leinwand, lid)
+        if info is None:
+            raise RpcError(protocol.INVALID_PARAMS, f"Unbekannte Leinwand: {lid}")
+        return info
+
+    async def _lw_erstellen(self, ctx, params):
+        """Neue Leinwand (HTML-Dokument); erscheint im Chat, wenn ihre ID in ``dialog.antwort`` unter
+        ``leinwaende`` steht."""
+        lid = self._lw(self.store.leinwand_anlegen, (ctx.script or "").split("@")[0] or None,
+                       str(params.get("titel") or ""), str(params.get("schnittstelle") or ""), params.get("html"))
+        return {"id": lid, "url": f"/api/leinwand/{lid}"}
+
+    async def _lw_senden(self, ctx, params):
+        """Nachricht an eine Leinwand (z. B. eigener Spielzug); die Oberfläche stellt sie zu."""
+        lid = params.get("id")
+        self._lw_vorhanden(lid)
+        return {"seq": self._lw(self.store.leinwand_nachricht, lid, params.get("nachricht"))}
+
+    async def _lw_lesen(self, ctx, params):
+        info = self._lw_vorhanden(params.get("id"))
+        if params.get("mit_html"):
+            info = self._lw(self.store.leinwand, info["id"], True)
+        nach = self._lw(int, params.get("nach") or 0)
+        info["nachrichten"] = self.store.leinwand_nachrichten(info["id"], max(0, nach))[-20:]
+        return info
+
+    async def _a_lw_laden(self, ctx, params):
+        info = self._lw_vorhanden(params.get("id"))
+        return {"id": info["id"], "titel": info["titel"], "zustand": info["zustand"], "seq": info["zustand_seq"],
+                "fehler": info["fehler"],
+                "nachrichten": self.store.leinwand_nachrichten(info["id"], info["zustand_seq"])}
+
+    async def _a_lw_nachrichten(self, ctx, params):
+        """``nach: {id: seq}`` → neue Nachrichten je Leinwand (Abgleich der angezeigten Leinwände)."""
+        nach = params.get("nach")
+        if not isinstance(nach, dict):
+            raise RpcError(protocol.INVALID_PARAMS, "nach: {id: seq} erwartet")
+        out = {}
+        for lid, seq in list(nach.items())[:50]:
+            try:
+                neu = self.store.leinwand_nachrichten(lid, int(seq or 0), 100)
+            except (StoreError, TypeError, ValueError):
+                continue
+            if neu:
+                out[lid] = neu
+        return out
+
+    async def _a_lw_zustand(self, ctx, params):
+        try:
+            seq = int(params.get("seq") or 0)
+        except (TypeError, ValueError) as exc:
+            raise RpcError(protocol.INVALID_PARAMS, "seq muss eine Zahl sein") from exc
+        return {"gespeichert": self._lw(self.store.leinwand_zustand, params.get("id"), params.get("zustand"), seq)}
+
+    async def _a_lw_fehler(self, ctx, params):
+        return {"gespeichert": self._lw(self.store.leinwand_fehler, params.get("id"), str(params.get("text") or ""))}
 
     async def _a_events_recent(self, ctx, params):
         return list(self.events.recent)[-int(params.get("limit", 100)):][::-1]

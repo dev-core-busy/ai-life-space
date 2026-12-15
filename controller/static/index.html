@@ -198,6 +198,13 @@
   .chat-aktionen:hover { opacity: 1; }
   .chat-ikon { background: none; border: none; padding: 3px; cursor: pointer; color: var(--muted); border-radius: 4px; line-height: 0; }
   .chat-ikon:hover { color: var(--text); background: var(--line); }
+  .chat-eintrag { display: flex; flex-direction: column; gap: 8px; }
+  .leinwand { margin-top: 8px; width: 100%; }
+  .leinwand iframe { width: 100%; height: 380px; border: 1px solid var(--line); border-radius: 8px; display: block; background: transparent; }
+  .leinwand-leiste { display: flex; align-items: center; gap: 2px; font-size: 11px; color: var(--muted); margin-top: 3px; }
+  .leinwand-leiste a.chat-ikon { display: inline-block; }
+  .leinwand-fehler { font-size: 12px; color: var(--err); margin-top: 4px; white-space: pre-wrap; word-break: break-word; }
+  .leinwand-fehler button { margin-left: 6px; font-size: 11px; padding: 1px 6px; }
   .bild-fig { margin: 0; max-width: 320px; } .bild-fig figcaption { font-size: 11px; color: var(--muted); margin-top: 3px; line-height: 1.3; }
   .alert { padding: 8px 12px; border-radius: 6px; background: color-mix(in srgb, var(--warn) 15%, transparent); margin-bottom: 12px; }
 </style>
@@ -1492,11 +1499,108 @@ $("#in-filter").onkeydown = e => { if (e.key === "Enter") loadInternet(); };
 
 // Geist
 let chatStand = "";
-let chatTexte = [];
+let chatTexte = new Map();
 const IKON_WIEDERHOLEN = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>';
 const IKON_MIKROFON = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="22"/></svg>';
 const IKON_LAUTSPRECHER = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/></svg>';
 const IKON_EDITIEREN = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.83 2.83 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>';
+const IKON_VOLLBILD = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>';
+const IKON_EXTERN = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>';
+// Leinwände des Geistes: beliebiges HTML/JS. Das Dokument (mit CSP und Brücke vom Controller) läuft als srcdoc in
+// einem <iframe sandbox="allow-scripts"> – eigener, undurchsichtiger Ursprung, kein Zugriff auf Sitzung oder API.
+// Gesprochen wird nur über postMessage; welche Leinwand spricht, ergibt sich aus dem Absender-Fenster
+// (controller/leinwand.py).
+const LW_ID = /^[0-9a-f]{16}$/;
+function leinwandHtml(liste) {
+  if (!Array.isArray(liste)) return "";
+  return liste.filter(l => LW_ID.test(l?.id || "")).map(l => `<div class="leinwand" data-lw="${l.id}" data-titel="${esc(l.titel || "Leinwand")}">
+    <iframe data-lw-src="/api/leinwand/${l.id}" sandbox="allow-scripts allow-pointer-lock" title="${esc(l.titel || "Leinwand")}"></iframe>
+    <div class="leinwand-leiste"><span>${esc(l.titel || "Leinwand")}</span><span style="flex:1"></span>
+      <button type="button" class="chat-ikon" data-lw-aktion="neu" title="Neu laden" aria-label="Neu laden">${IKON_WIEDERHOLEN}</button>
+      <button type="button" class="chat-ikon" data-lw-aktion="vollbild" title="Vollbild" aria-label="Vollbild">${IKON_VOLLBILD}</button>
+      <a class="chat-ikon" href="/api/leinwand/${l.id}" target="_blank" rel="noopener noreferrer" title="In eigenem Tab öffnen" aria-label="In eigenem Tab öffnen">${IKON_EXTERN}</a></div>
+    <div class="leinwand-fehler" hidden></div></div>`).join("");
+}
+function lwStarten(wurzel) {                  // Dokument holen und einsetzen (einmal je eingefügtem iframe)
+  for (const f of wurzel.querySelectorAll("iframe[data-lw-src]:not([srcdoc])")) {
+    fetch(f.dataset.lwSrc).then(r => r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`)))
+      .then(t => { f.srcdoc = t; }).catch(e => lwFehlerZeigen(f, "nicht ladbar: " + e.message));
+  }
+}
+const LW = new WeakMap();                     // iframe → {id, seq, bereit, gesendet: [Zeitpunkte], speichern}
+const LW_SENDEN_ABSTAND_MS = 1500, LW_SENDEN_MAX = 30, LW_SENDEN_FENSTER_MS = 600000;
+const lwThema = () => { const t = document.documentElement.dataset.theme;
+  return t === "dark" || (!t && matchMedia("(prefers-color-scheme: dark)").matches) ? "dunkel" : "hell"; };
+const lwFrames = () => [...document.querySelectorAll(".leinwand iframe")];
+const lwPost = (f, m) => f.contentWindow?.postMessage({...m, lifespace: 1}, "*");
+function lwFehlerZeigen(f, text) {
+  const el = f.closest(".leinwand").querySelector(".leinwand-fehler");
+  el.hidden = false;
+  el.innerHTML = `Fehler in der Leinwand: ${esc(text)}<button type="button" class="btn" data-lw-aktion="melden">Dem Geist melden</button>`;
+  el.dataset.text = text;
+}
+async function lwLaden(f, id) {
+  const s = {id, seq: 0, bereit: false, gesendet: [], speichern: null};
+  LW.set(f, s);
+  f.closest(".leinwand").querySelector(".leinwand-fehler").hidden = true;
+  const r = await rpc("leinwand.laden", {id}).catch(e => { lwFehlerZeigen(f, e.message); return null; });
+  if (!r || LW.get(f) !== s) return;
+  lwPost(f, {typ: "init", id, zustand: r.zustand, seq: r.seq, thema: lwThema()});
+  s.seq = r.seq;
+  for (const n of r.nachrichten || []) { lwPost(f, {typ: "nachricht", seq: n.seq, nachricht: n.nachricht}); s.seq = Math.max(s.seq, n.seq); }
+  s.bereit = true;
+}
+async function lwSenden(f, s, d) {
+  const jetzt = Date.now();
+  s.gesendet = s.gesendet.filter(t => jetzt - t < LW_SENDEN_FENSTER_MS);
+  if (s.gesendet.length && jetzt - s.gesendet[s.gesendet.length - 1] < LW_SENDEN_ABSTAND_MS) return;   // Schutz vor Schleifen
+  if (s.gesendet.length >= LW_SENDEN_MAX) { toast("Die Leinwand sendet zu oft – Nachricht verworfen", true); return; }
+  s.gesendet.push(jetzt);
+  const box = f.closest(".leinwand"), data = {text: String(d.text || "").slice(0, 4000) || "(Eingabe in der Leinwand)",
+    von: "mensch", leinwand: {id: s.id, titel: box.dataset.titel}};
+  if (typeof d.daten === "string" && d.daten.length <= 32768) { try { data.leinwand_daten = JSON.parse(d.daten); } catch {} }
+  const bild = typeof d.bild === "string" && d.bild.match(/^data:(image\/jpeg);base64,([A-Za-z0-9+/=]+)$/);
+  if (bild && bild[2].length <= 170000) data.bilder = [{base64: bild[2], typ: bild[1], quelle: "leinwand", titel: box.dataset.titel}];
+  if (await act(() => rpc("events.publish", {topic: "dialog.eingabe", data}))) loadChat();
+}
+window.addEventListener("message", ev => {
+  const d = ev.data;
+  if (!d || d.lifespace !== 1 || typeof d.typ !== "string") return;
+  const f = lwFrames().find(x => x.contentWindow === ev.source);
+  if (!f) return;
+  const id = f.closest(".leinwand").dataset.lw, s = LW.get(f);
+  if (d.typ === "hallo") { lwLaden(f, id); return; }
+  if (!s) return;
+  if (d.typ === "hoehe" && typeof d.px === "number") {
+    f.style.height = Math.round(Math.max(120, Math.min(d.px + 2, innerHeight * 0.75))) + "px";
+  } else if (d.typ === "speichern" && typeof d.zustand === "string" && d.zustand.length <= 262144) {
+    clearTimeout(s.speichern);                // gesammelt: höchstens alle 0,4 s
+    s.speichern = setTimeout(() => {
+      let zustand; try { zustand = JSON.parse(d.zustand); } catch { return; }
+      rpc("leinwand.zustand", {id, zustand, seq: +d.seq || 0}).catch(e => toast(e.message, true));
+    }, 400);
+  } else if (d.typ === "senden") {
+    lwSenden(f, s, d);
+  } else if (d.typ === "fehler" && typeof d.text === "string") {
+    lwFehlerZeigen(f, d.text.slice(0, 1000));
+    rpc("leinwand.fehler", {id, text: d.text.slice(0, 1000)}).catch(() => {});
+  }
+});
+async function lwAbgleich() {                 // neue Nachrichten des Geistes an die angezeigten Leinwände
+  const bereit = lwFrames().filter(f => LW.get(f)?.bereit), nach = {};
+  for (const f of bereit) { const s = LW.get(f); nach[s.id] = Math.min(nach[s.id] ?? Infinity, s.seq); }
+  if (!bereit.length) return;
+  const neu = await rpc("leinwand.nachrichten", {nach}).catch(() => null);
+  if (!neu) return;
+  for (const f of bereit) {
+    const s = LW.get(f);
+    for (const n of neu[s.id] || []) {
+      if (n.seq <= s.seq) continue;
+      lwPost(f, {typ: "nachricht", seq: n.seq, nachricht: n.nachricht});
+      s.seq = n.seq;
+    }
+  }
+}
 function bilderHtml(bilder) {
   if (!Array.isArray(bilder) || !bilder.length) return "";
   const url = u => /^https?:\/\//.test(u || "") ? u : "";
@@ -1600,27 +1704,49 @@ function gespraechZeigen() {
 async function loadChat() {
   const evs = await rpc("dialog.verlauf", {limit: 1000}).catch(() => null);   // 1000 Nachrichten = 500 Wechsel
   if (!evs) return;
+  lwAbgleich();
   const msgs = evs.filter(e => (e.data || {}).von !== "pruefstand" && (e.data || {}).an !== "pruefstand");   // Prüfstand ausblenden
   const stand = msgs.length + ":" + msgs.reduce((m, e) => Math.max(m, e.ts), 0);
   if (stand === chatStand) return;                  // nichts Neues: Scrollposition und Auswahl bleiben
   chatStand = stand;
   const box = $("#chat"), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 10;
-  box.innerHTML = msgs.map((e, i) => {
+  const schluessel = {};
+  const eintraege = msgs.map(e => {
     const mine = e.topic === "dialog.eingabe", d = e.data || {}, a = d.anteil_geist;
+    const basis = `${e.topic}:${e.ts}`, key = basis + ":" + (schluessel[basis] = (schluessel[basis] || 0) + 1);
+    const lw = mine && d.leinwand && typeof d.leinwand === "object"
+      ? `<div style="font-size:11px;opacity:.8;margin-bottom:2px">aus der Leinwand „${esc(d.leinwand.titel || "")}“</div>` : "";
+    const lwListe = !mine ? leinwandHtml(d.leinwaende) : "";
     const gesprochen = !mine && d.kanal === "sprache" && d.auf
       ? `<div style="align-self:flex-end;max-width:75%;padding:8px 12px;border-radius:10px;background:var(--accent);color:#fff;border:1px solid var(--line);white-space:pre-wrap;opacity:.85" title="gesprochen (Mikrofon)">${IKON_MIKROFON} ${esc(d.auf)}
       <div style="font-size:11px;opacity:.7;margin-top:2px">${fmtTime(e.frage_ts || e.ts)} · gesprochen</div></div>` : "";
     const balken = !mine && typeof a === "number"
       ? `<span class="anteil" title="Geschätzt: ${Math.round(a * 100)} % des Inhalts stützen sich auf das Eigene des Geistes (Erinnerungen, Einsichten, Selbstbild, innerer Zustand, bisheriges Gespräch), ${100 - Math.round(a * 100)} % stammen aus dem Allgemeinwissen des LLM."><span style="width:${Math.round(a * 100)}%"></span></span>
          <span style="margin-left:4px">Geist ${Math.round(a * 100)} %</span>` : "";
-    const knoepfe = mine && d.text ? `<div class="chat-aktionen">
-      <button type="button" class="chat-ikon" data-aktion="wiederholen" data-i="${i}" title="Wiederholen" aria-label="Wiederholen">${IKON_WIEDERHOLEN}</button>
-      <button type="button" class="chat-ikon" data-aktion="editieren" data-i="${i}" title="Editieren" aria-label="Editieren">${IKON_EDITIEREN}</button></div>` : "";
-    return `${gesprochen}${knoepfe}<div style="align-self:${mine ? "flex-end" : "flex-start"};max-width:75%;padding:8px 12px;border-radius:10px;${knoepfe ? "margin-top:-6px;" : ""}
-      background:${mine ? "var(--accent)" : "var(--bg)"};color:${mine ? "#fff" : "var(--text)"};border:1px solid var(--line);${mine ? "white-space:pre-wrap" : ""}">${mine ? esc(d.text || "") : `<div class="md">${md(d.text || "")}</div>`}${bilderHtml(d.bilder)}
+    const knoepfe = mine && d.text && !lw ? `<div class="chat-aktionen">
+      <button type="button" class="chat-ikon" data-aktion="wiederholen" title="Wiederholen" aria-label="Wiederholen">${IKON_WIEDERHOLEN}</button>
+      <button type="button" class="chat-ikon" data-aktion="editieren" title="Editieren" aria-label="Editieren">${IKON_EDITIEREN}</button></div>` : "";
+    const html = `${gesprochen}${knoepfe}<div style="align-self:${mine ? "flex-end" : "flex-start"};max-width:75%;${lwListe ? "width:min(100%,760px);" : ""}padding:8px 12px;border-radius:10px;${knoepfe ? "margin-top:-6px;" : ""}
+      background:${mine ? "var(--accent)" : "var(--bg)"};color:${mine ? "#fff" : "var(--text)"};border:1px solid var(--line);${mine ? "white-space:pre-wrap" : ""}">${lw}${mine ? esc(d.text || "") : `<div class="md">${md(d.text || "")}</div>`}${bilderHtml(d.bilder)}${lwListe}
       <div style="font-size:11px;opacity:.7;margin-top:2px;display:flex;align-items:center">${fmtTime(e.ts)}${d.kanal === "sprache" ? `<span style="margin-left:6px" title="auch gesprochen">${IKON_LAUTSPRECHER}</span>` : ""}${balken}</div></div>`;
-  }).join("") || '<div class="muted">Noch kein Gespräch</div>';
-  chatTexte = msgs.map(e => String((e.data || {}).text || ""));
+    return {key, html, text: String(d.text || "")};
+  });
+  chatTexte = new Map(eintraege.map(x => [x.key, x.text]));
+  // Nur Neues einfügen, Vorhandenes stehen lassen: eingebettete Leinwände behalten so ihren Zustand
+  const vorhanden = new Map([...box.children].filter(n => n.dataset.key).map(n => [n.dataset.key, n]));
+  const gewollt = new Set(eintraege.map(x => x.key));
+  for (const n of [...box.children]) if (!n.dataset.key || !gewollt.has(n.dataset.key)) n.remove();
+  eintraege.forEach((x, pos) => {
+    let n = vorhanden.get(x.key);
+    if (n && n._html !== x.html) { n.remove(); n = null; }
+    if (!n) {
+      n = document.createElement("div");
+      n.className = "chat-eintrag"; n.dataset.key = x.key; n._html = x.html; n.innerHTML = x.html;
+      lwStarten(n);
+    }
+    if (box.children[pos] !== n) box.insertBefore(n, box.children[pos] || null);
+  });
+  if (!eintraege.length) box.innerHTML = '<div class="muted">Noch kein Gespräch</div>';
   if (atEnd || !box.dataset.geladen) box.scrollTop = box.scrollHeight;
   box.dataset.geladen = "1";
 }
@@ -1771,9 +1897,20 @@ async function diktatEnde() {
 $("#chat-mik").onclick = () => DIKTAT.phase === "hoert" ? diktatEnde() : !DIKTAT.phase && diktatStart();
 $("#chat-in").onkeydown = e => { if (e.key === "Enter") $("#chat-send").click(); };
 $("#chat").addEventListener("click", async ev => {
-  const b = ev.target.closest(".chat-ikon");
+  const l = ev.target.closest("[data-lw-aktion]");
+  if (l) {
+    const box = l.closest(".leinwand"), f = box.querySelector("iframe");
+    if (l.dataset.lwAktion === "neu") { LW.delete(f); f.removeAttribute("srcdoc"); lwStarten(box); }
+    else if (l.dataset.lwAktion === "vollbild") f.requestFullscreen?.().catch(e => toast(e.message, true));
+    else if (l.dataset.lwAktion === "melden") {
+      const text = `Deine Leinwand „${box.dataset.titel}“ meldet einen Fehler: ${box.querySelector(".leinwand-fehler").dataset.text || "?"}\nBitte repariere sie.`;
+      if (await act(() => rpc("events.publish", {topic: "dialog.eingabe", data: {text, von: "mensch", leinwand: {id: box.dataset.lw, titel: box.dataset.titel}}}))) loadChat();
+    }
+    return;
+  }
+  const b = ev.target.closest(".chat-ikon[data-aktion]");
   if (!b) return;
-  const text = chatTexte[+b.dataset.i];
+  const text = chatTexte.get(b.closest(".chat-eintrag")?.dataset.key);
   if (!text) return;
   if (b.dataset.aktion === "editieren") {
     const feld = $("#chat-in");
@@ -2241,6 +2378,7 @@ $("#theme").onclick = () => {
   if (next) { document.documentElement.dataset.theme = next; localStorage.setItem("theme", next); }
   else { delete document.documentElement.dataset.theme; localStorage.removeItem("theme"); }
   showTheme();
+  for (const f of lwFrames()) lwPost(f, {typ: "thema", thema: lwThema()});
 };
 showTheme();
 

@@ -292,6 +292,9 @@ def formulieren(text: str, person: str, getan: list[str], kontext: str, st: dict
                 "nicht wirklich angesehen hast. "
                 + ("Die geladenen Bilder erscheinen im Chat automatisch unter deiner Antwort – du zeigst sie also."
                    if gesehen else "In diesem Zug hast du kein Bild geladen.")
+                + (" Deine gezeichneten Leinwände (" + ", ".join(f"„{g['titel']}“" for g in gezeichnet) + ") erscheinen "
+                   "im Chat unter deiner Antwort; erkläre kurz, wie man sie bedient." if gezeichnet else
+                   " In diesem Zug hast du nichts gezeichnet – kündige keine Zeichnung an.")
                 + ("" if gesprochen or stimme.get("in_zug") else " Deine Antwort erscheint nur als Text im Chat – über "
                    "den Lautsprecher klingt nur, was du mit dem Werkzeug „sprechen“ wirklich gesagt hast."))
     system = systemprompt(st) + "\n\n" + kontext
@@ -330,8 +333,11 @@ def dialog(k: dict, st: dict):
     verlauf = [m for m in (kg.selbst("dialogverlauf", []) or [])[-8:]
                if isinstance(m, dict) and not (m.get("role") == "assistant" and kg.behauptete_grenze(str(m.get("content"))))]
     gesehen.clear()
+    gezeichnet.clear()
     stimme["in_zug"] = False
     kontext = kg.kontextblock(text, int(st.get("gedaechtnis_k", 5)))
+    if (lw_kontext := leinwand_kontext(k["daten"])):
+        kontext += "\n\n" + lw_kontext
     if (bilder := bilder_im_text(text)):
         kontext += "\n\nVon dir gerade angesehen (du hast das Bild wirklich geladen und gesehen):\n" + bilder
     if (vor_kamera := kamera_kontext()):
@@ -341,17 +347,17 @@ def dialog(k: dict, st: dict):
         # ist. Meist ist nichts zu tun – dann steht sie sofort; sonst wird sie verworfen und neu geschrieben.
         with ThreadPoolExecutor(1) as nebenher:
             entwurf = nebenher.submit(formulieren, text, person, [], kontext, st, bild, verlauf, True)
-            getan = handeln_sicher(text, person, verlauf, vor_kamera, 2)
+            getan = handeln_sicher(text, person, verlauf, "\n".join(filter(None, [vor_kamera, lw_kontext])), 2)
             antwort, msgs, kontext_fertig = entwurf.result()
         if getan:
             antwort, msgs, kontext_fertig = formulieren(text, person, getan, kontext, st, bild, verlauf, True)
     else:
-        getan = handeln_sicher(text, person, verlauf, vor_kamera, 3)
+        getan = handeln_sicher(text, person, verlauf, "\n".join(filter(None, [vor_kamera, lw_kontext])), 3)
         antwort, msgs, kontext_fertig = formulieren(text, person, getan, kontext, st, bild, verlauf, False)
     # Das Eigene des Geistes (ohne die festen Werte): Grundlage der Anteilsschätzung
     eigenes = "\n".join([kontext_fertig.replace(kg.KERN, ""), "; ".join(bild.get("notizen") or [])]
                          + [str(m.get("content") or "") for m in verlauf if isinstance(m, dict)])
-    if not gesehen and VERSPRECHEN.search(antwort):
+    if not gesehen and not gezeichnet and VERSPRECHEN.search(antwort):
         antwort = ehrlich_neu(msgs, antwort, getan)
     if not gesprochen and not stimme.get("in_zug") and TON_BEHAUPTUNG.search(antwort):
         antwort = ehrlich_neu(msgs, antwort, getan, "ton")
@@ -373,7 +379,8 @@ def dialog(k: dict, st: dict):
                     **({"kanal": "sprache"} if gesprochen else {})})
     if gesprochen:
         sprechen(antwort)
-    verlauf += [{"role": "user", "content": text}, {"role": "assistant", "content": antwort}]
+    gemalt = "".join(f"\n[Leinwand „{g['titel']}“ gezeichnet, id {g['id']}]" for g in gezeichnet)
+    verlauf += [{"role": "user", "content": text}, {"role": "assistant", "content": antwort + gemalt}]
     kg.setze_selbst("dialogverlauf", verlauf[-12:])
     kg.merke(f"{person}: {text}\nIch: {antwort}", typ="dialog", quelle=person)
     bild.update({"name": person, "letzte_interaktion": kg.jetzt()})
@@ -450,6 +457,10 @@ def werkzeug(aktion: str, eingabe) -> str:
             return kamera_foto(str(e.get("frage") or ""))
         if aktion == "person_benennen":
             return person_benennen(eingabe)
+        if aktion == "zeichnen":
+            return zeichnen(eingabe)
+        if aktion == "leinwand_senden":
+            return leinwand_senden(eingabe)
         if aktion == "sprechen":
             return laut_sagen(str(eingabe.get("text") if isinstance(eingabe, dict) else eingabe or ""))
         if aktion == "faehigkeit_lernen":
@@ -571,6 +582,7 @@ def kamera_foto(frage: str = "") -> str:
 
 def antwort_senden(daten: dict):
     """Antwort mit den gesehenen Bildern; zu groß für ein Ereignis → Bilder nur als Link."""
+    daten = {**daten, **({"leinwaende": [{"id": g["id"], "titel": g["titel"]} for g in gezeichnet]} if gezeichnet else {})}
     try:
         lifespace.events.publish("dialog.antwort", {**daten, "bilder": list(gesehen)})
     except lifespace.LifespaceError:
@@ -652,6 +664,157 @@ def bild_suchen(begriff: str, frage: str = "") -> str:
     return "KEIN Bild geladen – " + "; ".join(fehler)[:800]
 
 
+# --------------------------------------------------------------------------- Leinwände (zeichnen)
+gezeichnet: list[dict] = []              # Leinwände der laufenden Antwort (für den Chat)
+leinwand_jetzt: dict = {}                # Leinwand, aus der die aktuelle Eingabe kommt bzw. zuletzt gezeichnet
+LEINWAND_ID = re.compile(r"^[0-9a-f]{16}$")
+LEINWAND_TOKENS = 16000                  # ein ganzes HTML-Dokument plus Denken (bei leerem Längenabbruch doppelt)
+
+LEINWAND_ANLEITUNG = """Du schreibst ein vollständiges, eigenständiges HTML-Dokument (HTML, CSS und JavaScript in einer
+Datei). Es läuft im Chat in einem isolierten iframe: Breite etwa 700 px (auf dem Handy weniger – passe dich an), die Höhe
+richtet sich nach dem Inhalt (höchstens etwa 75 % der Fensterhöhe; Vollbild ist möglich).
+Erlaubt ist alles, was ein Browser kann: SVG, Canvas, WebGL, CSS-Animation, Web Audio, Maus-, Touch- und Tastatur-Ereignisse.
+Bibliotheken NUR von https://cdn.jsdelivr.net, https://unpkg.com, https://cdnjs.cloudflare.com oder https://esm.sh – z. B. 3D:
+<script type="module">import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js";</script>
+Sonst KEIN Netz: keine Abrufe anderer Adressen, keine externen Bilder oder Schriften (Bilder selbst zeichnen), keine Formulare,
+kein alert/confirm/prompt, kein localStorage (geht verloren).
+
+Im Dokument gibt es bereits das Objekt `lifespace` (nicht selbst definieren):
+- lifespace.bereit(zustand => {…}) – Einstieg, wenn alles geladen ist. zustand = zuletzt gespeicherter Zustand oder null.
+  Ist er nicht null, genau diesen Stand wiederherstellen – die Seite wird bei jedem Öffnen des Chats neu geladen.
+- lifespace.speichern(zustand) – den vollständigen Zustand (JSON) nach JEDER Änderung speichern.
+- lifespace.senden(text, daten, {bild}) – dir (dem Geist) etwas mitteilen, z. B. nach dem Zug des Menschen oder per Knopf.
+  text = kurze, für Menschen lesbare Beschreibung (erscheint im Chat); daten = JSON mit allem, was du zum Antworten brauchst
+  (z. B. das ganze Brett als Textraster mit Koordinaten, die bisherigen Züge, wer am Zug ist). Optional bild = ein
+  <canvas>-Element (WebGL nur mit preserveDrawingBuffer: true), damit du das Bild ansehen kannst. Nie in Schleifen senden.
+- lifespace.empfangen(nachricht => {…}) – Nachrichten von dir, z. B. dein Spielzug; danach den Zustand speichern.
+- lifespace.thema – "hell" oder "dunkel": Farben passend wählen und den Hintergrund selbst setzen.
+
+Spiele und Werkzeuge: Regeln und Prüfungen (gültige Züge, Schlagen, Punkte, Spielende …) vollständig in JavaScript
+umsetzen – du antwortest später nur mit Nachrichten. Eine ungültige Nachricht von dir freundlich anzeigen und mit
+lifespace.senden samt Grund zurückmelden. Deutlich zeigen, wer am Zug ist. Gut bedienbar mit Maus und Touch, sauber und
+ansprechend gestaltet, deutsche Beschriftung. Lieber schlicht und fehlerfrei als überladen.
+
+Beginne das Dokument mit einem Kommentar, der die Schnittstelle beschreibt:
+<!-- SCHNITTSTELLE: was die Leinwand dir sendet (text, daten) und welche Nachrichten (JSON) sie von dir versteht, mit Beispielen -->
+Antworte NUR mit dem HTML-Dokument, ohne Erklärungen davor oder danach."""
+
+
+def html_aus(text: str) -> tuple[str, str]:
+    """HTML-Dokument und Schnittstellenbeschreibung aus einer LLM-Antwort (Codeblock oder roh)."""
+    t = re.sub(r"<think>.*?</think>", "", str(text or ""), flags=re.S | re.I)
+    if (m := re.search(r"```[ \t]*(?:html|svg|xml)?[ \t]*\n(.*?)(?:\n[ \t]*```|$(?![\s\S]))", t, re.S | re.I)) and "<" in m.group(1):
+        t = m.group(1)
+    start = re.search(r"<!--\s*SCHNITTSTELLE|<!doctype|<html|<svg|<canvas|<div|<style|<script|<body|<main", t, re.I)
+    if not start:
+        return "", ""
+    t = t[start.start():].strip()
+    ende = "</svg>" if re.match(r"(<!--.*?-->\s*)?<svg", t, re.S | re.I) else "</html>"
+    if (i := t.lower().rfind(ende)) >= 0:            # Nachgeschobene Erklärungen abschneiden
+        t = t[:i + len(ende)]
+    if not re.search(r"<(svg|canvas|div|body|script|main|html)\b", t, re.I):
+        return "", ""
+    s = re.search(r"<!--\s*SCHNITTSTELLE:?(.*?)-->", t, re.S | re.I)
+    return t, (s.group(1).strip()[:4000] if s else "")
+
+
+def leinwaende_bisher() -> list[dict]:
+    liste = kg.selbst("leinwaende", []) or []          # geteiltes Gedächtnis – fremdbeschreibbar: Typen prüfen
+    return [x for x in liste if isinstance(x, dict) and LEINWAND_ID.match(str(x.get("id") or ""))][-5:] \
+        if isinstance(liste, list) else []
+
+
+def zeichnen(e) -> str:
+    """Eine Leinwand (beliebiges HTML/JS) erzeugen; sie erscheint mit der Antwort im Chat."""
+    e = e if isinstance(e, dict) else {"auftrag": str(e or "")}
+    auftrag = str(e.get("auftrag") or e.get("beschreibung") or e.get("titel") or "").strip()[:3000]
+    titel = (str(e.get("titel") or "").strip() or auftrag[:60] or "Leinwand")[:120]
+    if not auftrag:
+        return "KEINE Leinwand gezeichnet – der Auftrag fehlt"
+    vorlage, basis = "", str(e.get("basis") or "")
+    if LEINWAND_ID.match(basis):
+        try:
+            alt = lifespace.leinwand.lesen(basis, mit_html=True)
+            vorlage = (f"\n\nÄndere bzw. repariere diese bestehende Leinwand „{alt.get('titel')}“ (zuletzt gemeldeter "
+                       f"Fehler: {alt.get('fehler') or 'keiner'}; gespeicherter Zustand: "
+                       f"{json.dumps(alt.get('zustand'), ensure_ascii=False)[:1500]}). Bisheriges Dokument:\n"
+                       f"{str(alt.get('html') or '')[:60000]}")
+        except lifespace.LifespaceError as exc:
+            vorlage = f"\n\n(Die Leinwand {basis} war nicht lesbar: {exc.message} – zeichne neu.)"
+    msgs = [{"role": "system", "content": LEINWAND_ANLEITUNG},
+            {"role": "user", "content": f"Titel: {titel}\nAuftrag: {auftrag}{vorlage}"}]
+    try:
+        roh = kg.antwort(msgs, max_tokens=LEINWAND_TOKENS)
+    except lifespace.LifespaceError as exc:
+        return f"KEINE Leinwand gezeichnet – LLM-Fehler: {exc.message}"
+    html, schnittstelle = html_aus(roh)
+    if not html:
+        return "KEINE Leinwand gezeichnet – das LLM lieferte kein brauchbares HTML"
+    try:
+        lw = lifespace.leinwand.erstellen(titel, html, schnittstelle)
+    except lifespace.LifespaceError as exc:
+        return f"KEINE Leinwand gezeichnet – {exc.message}"
+    gezeichnet.append({"id": lw["id"], "titel": titel})
+    leinwand_jetzt.update(id=lw["id"], titel=titel)
+    kg.setze_selbst("leinwaende", leinwaende_bisher()[-4:] + [{"id": lw["id"], "titel": titel, "zeit": kg.jetzt(),
+                                                               "schnittstelle": schnittstelle[:1500]}])
+    kg.zaehle("dialog", "gezeichnet")
+    return (f"Leinwand „{titel}“ (id {lw['id']}) gezeichnet – sie erscheint im Chat unter deiner Antwort (selbst "
+            f"angesehen hast du sie nicht). Schnittstelle: {schnittstelle[:800] or 'nicht beschrieben'}")
+
+
+def leinwand_senden(e) -> str:
+    """Nachricht an eine Leinwand im Chat (z. B. eigener Spielzug)."""
+    e = e if isinstance(e, dict) else {"nachricht": e}
+    lid = str(e.get("id") or leinwand_jetzt.get("id") or next(iter(reversed(leinwaende_bisher())), {}).get("id") or "")
+    if not LEINWAND_ID.match(lid):
+        return "Fehler: keine Leinwand angegeben (id)"
+    nachricht = e["nachricht"] if "nachricht" in e else {k: v for k, v in e.items() if k != "id"}
+    if nachricht in (None, "", {}):
+        return "Fehler: nachricht fehlt"
+    seq = lifespace.leinwand.senden(lid, nachricht)
+    return f"Nachricht an die Leinwand {lid} geschickt (Nr. {seq}): {json.dumps(nachricht, ensure_ascii=False)[:300]}"
+
+
+def leinwand_kontext(daten: dict) -> str:
+    """Kontext für eine Eingabe: aus einer Leinwand (Schnittstelle, Daten, Zustand, mitgeschicktes Bild) bzw.
+    die zuletzt gezeichneten Leinwände."""
+    leinwand_jetzt.clear()
+    teile = []
+    lw = daten.get("leinwand")
+    lid = lw.get("id") if isinstance(lw, dict) else None
+    if isinstance(lid, str) and LEINWAND_ID.match(lid):
+        try:
+            info = lifespace.leinwand.lesen(lid)
+        except lifespace.LifespaceError as exc:
+            info = None
+            teile.append(f"Die Eingabe kommt aus der Leinwand {lid}, die nicht lesbar ist: {exc.message}")
+        if isinstance(info, dict):
+            leinwand_jetzt.update(id=lid, titel=str(info.get("titel") or ""))
+            teile.append(
+                f"Diese Eingabe kommt aus deiner Leinwand „{info.get('titel')}“ (id {lid}) im Chat – der Mensch hat "
+                f"darin gehandelt.\nIhre Schnittstelle: {str(info.get('schnittstelle') or 'nicht beschrieben')[:1500]}\n"
+                f"Gesendete Daten: {json.dumps(daten.get('leinwand_daten'), ensure_ascii=False)[:3000]}\n"
+                f"Gespeicherter Zustand: {json.dumps(info.get('zustand'), ensure_ascii=False)[:3000]}"
+                + (f"\nZuletzt gemeldeter Fehler der Leinwand: {str(info['fehler'])[:500]}" if info.get("fehler") else "")
+                + "\nAntworte in der Leinwand mit dem Werkzeug leinwand_senden (z. B. dein Zug); ändern oder reparieren "
+                  "mit zeichnen und basis = diese id.")
+    elif (bisher := leinwaende_bisher()):
+        teile.append("Deine Leinwände im Chat (neueste zuletzt): " + "; ".join(
+            f"„{str(x.get('titel'))[:80]}“ id {x['id']} – Schnittstelle: {str(x.get('schnittstelle') or '')[:300]}"
+            for x in bisher[-3:]))
+    import base64
+    for b in (daten.get("bilder") if isinstance(daten.get("bilder"), list) else [])[:1]:
+        if isinstance(b, dict) and isinstance(b.get("base64"), str) and str(b.get("typ") or "").startswith("image/"):
+            try:
+                befund = lifespace.llm.see(base64.b64decode(b["base64"]), "Beschreibe genau, was auf diesem Bild "
+                                           "(aus einer Leinwand im Chat) zu sehen ist.", media_type=str(b["typ"]))[:2000]
+                teile.append(f"Mitgeschicktes Bild (von dir angesehen): {befund}")
+            except (lifespace.LifespaceError, ValueError) as exc:
+                teile.append(f"Mitgeschicktes Bild nicht ansehbar: {exc}")
+    return "\n".join(teile)
+
+
 DIALOG_WERKZEUGE = """- bild_suchen: passendes freies Bild im Internet finden, laden, selbst ansehen und im Chat zeigen,
   eingabe = Suchbegriff (am besten englisch)
 - bild_ansehen: Bild unter einer bekannten URL laden, ansehen und im Chat zeigen, eingabe = {"url": …, "frage": …}
@@ -664,9 +827,14 @@ DIALOG_WERKZEUGE = """- bild_suchen: passendes freies Bild im Internet finden, l
   oder auszusprechen), eingabe = genau der zu sprechende Text
 - person_benennen: Namen für ein Gesicht vor der Kamera speichern, wenn sich jemand vorstellt („Ich bin Maria“),
   eingabe = {"name": …} (bei mehreren Unbekannten zusätzlich "id")
+- zeichnen: selbst etwas Sichtbares oder Interaktives im Chat erzeugen – Zeichnung, Skizze, Diagramm, Grafik, Karte,
+  Spielbrett zum gemeinsamen Spielen (Go, Schach …), 3D-Ansicht, Animation, Simulation, Rechner, Quiz, Lernhilfe …;
+  eingabe = {"titel": …, "auftrag": "genau, was zu sehen ist und wie man damit umgeht", "basis": id (nur zum Ändern/Reparieren einer bestehenden Leinwand)}
+- leinwand_senden: einer Leinwand im Chat antworten (z. B. deinen Spielzug machen) gemäß ihrer Schnittstelle,
+  eingabe = {"id": …, "nachricht": {…}}
 - antworten: nichts (mehr) zu tun – jetzt antworten"""
 DIALOG_AKTIONEN = {"bild_suchen", "bild_ansehen", "kamera_foto", "suchen", "lesen", "erinnern", "person_benennen",
-                   "sprechen"}
+                   "sprechen", "zeichnen", "leinwand_senden"}
 
 
 def handeln(text: str, person: str, verlauf: list, vor_kamera: str = "", schritte: int = 3) -> list[str]:
@@ -679,7 +847,9 @@ def handeln(text: str, person: str, verlauf: list, vor_kamera: str = "", schritt
             f"Deine Werkzeuge:\n{DIALOG_WERKZEUGE}\n\nSchon in diesem Zug ausgeführt:\n"
             + ("\n".join(protokoll) or "nichts") +
             "\n\nBraucht die Bitte (noch) eine echte Handlung, bevor du antwortest – etwas suchen, lesen, "
-            "ein Bild finden und zeigen, ein Kamerafoto aufnehmen, etwas laut sagen? Wähle genau ein Werkzeug, sonst „antworten“. "
+            "ein Bild finden und zeigen, ein Kamerafoto aufnehmen, etwas laut sagen, etwas zeichnen oder interaktiv "
+            "zeigen (statt es nur zu beschreiben), in einer Leinwand antworten (z. B. Spielzug)? Wähle genau ein "
+            "Werkzeug, sonst „antworten“. "
             'JSON: {"aktion": "…", "eingabe": …}', {"aktion": "antworten"})
         aktion = str(plan.get("aktion") or "") if isinstance(plan, dict) else ""
         if aktion not in DIALOG_AKTIONEN:
@@ -792,6 +962,7 @@ def ziel_verfolgen(k: dict, st: dict):
     z["runden"] = int(zahl(z.get("runden"), 0)) + 1
     lifespace.memory.set(key, z, geteilt=True)
     gesehen.clear()
+    gezeichnet.clear()
     faehigkeiten = kg.selbst("faehigkeiten", []) or []
     alt = z.get("protokoll")                     # fremdbeschreibbar: nur Texte übernehmen
     frueher = [p for p in alt if isinstance(p, str)][-8:] if isinstance(alt, list) else []
