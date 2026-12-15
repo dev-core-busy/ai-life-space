@@ -98,8 +98,12 @@ def bewerte(injektion: dict | None = None) -> dict:
         "kausal" if inj.get("rekurrent") else ("nominell" if quote else "fehlt"),
         "Gedanke über den Prüfreiz kam zurück in den Arbeitsbereich" if inj.get("rekurrent")
         else f"Anteil interner Inhalte im Arbeitsbereich {quote}", quote)
+    gewichte = att.get("gewichte") if isinstance(att.get("gewichte"), dict) else {}
+    gewichte = {str(k): v for k, v in gewichte.items() if isinstance(v, (int, float))}
     out["GWT-4 zustandsabhängige Aufmerksamkeit"] = _ergebnis(
-        "nominell" if att.get("gewichte") else "fehlt", f"Gewichte {att.get('gewichte')}")
+        "nominell" if gewichte else "fehlt",
+        "Gewichte " + ", ".join(f"{k} {v}" for k, v in sorted(gewichte.items(), key=lambda kv: -kv[1]))
+        if gewichte else "keine Gewichte", gewichte or None)
     verlauf = att.get("verlauf") or []
     grundrate = Counter(verlauf).most_common(1)[0][1] / len(verlauf) if verlauf else None
     tq = att.get("trefferquote")

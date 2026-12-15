@@ -103,6 +103,11 @@
   .viz-kachel.kausal { border-left-color: var(--st-gut); } .viz-kachel.nominell { border-left-color: var(--st-warn); }
   .viz-kachel.fehlt { border-left-color: var(--st-krit); }
   .viz-kachel b { font-size: 13px; } .viz-kachel .muted { font-size: 12px; margin-top: 2px; }
+  .kachel-balken { display: grid; grid-template-columns: max-content 1fr 34px; gap: 3px 8px; align-items: center; font-size: 12px; margin-top: 6px; }
+  .kachel-balken .spur { position: relative; background: var(--bg); border-radius: 3px; height: 8px; }
+  .kachel-balken .spur div { background: var(--series-1); height: 8px; border-radius: 3px; }
+  .kachel-balken .spur i { position: absolute; top: -2px; bottom: -2px; width: 1px; background: var(--muted); opacity: .6; }
+  .kachel-balken .zahl { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
   .viz-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; margin-top: 10px; }
   .viz-karte h3 { font-size: 13px; margin: 0 0 2px; } .viz-karte .muted { font-size: 12px; }
   .viz-chart svg { display: block; width: 100%; overflow: visible; }
@@ -1119,8 +1124,20 @@ function zeichneDashboard(d) {
   const verlauf = (d.indikatoren_verlauf || []).map(v => [v.zeit, v.kausal]);
   linien($("#d-verlauf"), [{name: "kausal", punkte: verlauf, farbe: "var(--series-1)"}],
          {min: 0, max: gesamt, fmt: v => Math.round(v).toString(), hoch: 120});
-  $("#d-kacheln").innerHTML = Object.entries(ind.indikatoren || {}).map(([n, e]) =>
-    `<div class="viz-kachel ${e.stufe}"><b>${STUFE[e.stufe]?.[0] || ""} ${esc(n)}</b><div class="muted">${esc(STUFE[e.stufe]?.[1] || e.stufe)} – ${esc(e.beleg)}</div></div>`).join("")
+  // GWT-4: Gewichte je Inhaltstyp als Balken (älteres Prüfergebnis ohne „wert“ → aktuelle Gewichte)
+  const TYPNAME = {dialog: "Gespräch", sprache: "Sprache", ziel: "Ziel", bild: "Bild", lernen: "Lernen", gedanke: "Gedanke",
+                   frage: "Frage", erinnerung: "Erinnerung", metakognition: "Metakognition", vorhersage: "Vorhersage"};
+  const gewichtBalken = g => {
+    const w = Object.entries(g && typeof g === "object" ? g : {}).filter(([, v]) => typeof v === "number" && isFinite(v))
+      .sort((a, b) => b[1] - a[1]);
+    if (!w.length) return "";
+    const max = Math.max(1.5, ...w.map(([, v]) => v)), pos = v => Math.max(0, Math.min(100, v / max * 100));
+    return `<div class="kachel-balken" title="Gewicht je Inhaltstyp = Bedürfnislage × Gewöhnung. Über 1 (Strich) wird der Typ bevorzugt, darunter gedämpft.">${w.map(([k, v]) =>
+      `<span title="${esc(k)}">${esc(TYPNAME[k] || k)}</span><div class="spur"><div style="width:${pos(v)}%"></div><i style="left:${pos(1)}%"></i></div><span class="zahl" title="${v}">${v.toFixed(2)}</span>`).join("")}</div>`;
+  };
+  $("#d-kacheln").innerHTML = Object.entries(ind.indikatoren || {}).map(([n, e]) => {
+    const balken = n.startsWith("GWT-4") && e.stufe !== "fehlt" ? gewichtBalken(e.wert && typeof e.wert === "object" ? e.wert : d.aufmerksamkeit?.gewichte) : "";
+    return `<div class="viz-kachel ${e.stufe}"><b>${STUFE[e.stufe]?.[0] || ""} ${esc(n)}</b><div class="muted">${esc(STUFE[e.stufe]?.[1] || e.stufe)}${balken ? " – Gewichte je Inhaltstyp" : " – " + esc(e.beleg)}</div>${balken}</div>`; }).join("")
     || '<div class="muted">Noch keine Prüfung – der Prüfstand läuft täglich und auf Knopfdruck (Seite Geist).</div>';
   if (ind.zeit) $("#d-kacheln").insertAdjacentHTML("beforeend", `<div class="muted" style="grid-column:1/-1">zuletzt geprüft ${fmtTime(ind.zeit)}</div>`);
   // Reihen enden beim aktuellen Messwert (sonst zeigt die Karte den bis zu 5 min alten letzten Punkt)
