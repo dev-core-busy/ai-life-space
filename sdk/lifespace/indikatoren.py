@@ -5,6 +5,9 @@ Jeder Indikator bekommt eine von drei Stufen – nur "kausal" zählt als Nachwei
   fehlt      kein Mechanismus vorhanden oder nicht aktiv
   nominell   Mechanismus vorhanden, Wirkung aber nicht belegt
   kausal     Wirkung durch Eingriff (Injektion) oder gegen eine Vergleichsgröße belegt
+Dazu kommt "ausgeschlossen" für Theorien, nach denen die Eigenschaft auf dieser Hardware grundsätzlich
+nicht entstehen kann (IIT). Sie bleiben als ehrlicher Gegenbefund sichtbar, zählen aber nicht zu "gesamt" –
+keine Software-Änderung (auch keine neuen Sinne) kann sie erreichen.
 Das ist ausdrücklich KEIN Nachweis von Bewusstsein oder Erleben – nur von Architektur-Eigenschaften,
 die führende Theorien für notwendig halten.
 """
@@ -148,7 +151,8 @@ def bewerte(injektion: dict | None = None) -> dict:
         "nominell" if kg.selbst("biografie") else "fehlt", "Selbstbild aus Messdaten vorhanden"
         if kg.selbst("biografie") else "noch keines")
     out["IIT (integrierte Information)"] = _ergebnis(
-        "fehlt", "auf herkömmlicher Hardware nach IIT nicht erreichbar – unabhängig von der Software")
+        "ausgeschlossen", "nach IIT hängt Φ an der physischen Kausalstruktur der Hardware, nicht an Software oder "
+        "Sinnen – auf einem herkömmlichen Rechner grundsätzlich nicht erreichbar")
     return out
 
 
@@ -157,7 +161,8 @@ def pruefen(mit_injektion: bool = True) -> dict:
     ergebnis = bewerte(inj)
     stufen = Counter(e["stufe"] for e in ergebnis.values())
     zusammenfassung = {"zeit": time.time(), "kausal": stufen.get("kausal", 0), "nominell": stufen.get("nominell", 0),
-                       "fehlt": stufen.get("fehlt", 0), "gesamt": len(ergebnis), "injektion": inj,
+                       "fehlt": stufen.get("fehlt", 0), "ausgeschlossen": stufen.get("ausgeschlossen", 0),
+                       "gesamt": len(ergebnis) - stufen.get("ausgeschlossen", 0), "injektion": inj,
                        "indikatoren": ergebnis}
     kg.setze_selbst("indikatoren", zusammenfassung)
     verlauf = kg.selbst("indikatoren_verlauf", []) or []

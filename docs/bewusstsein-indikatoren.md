@@ -295,6 +295,8 @@ austauschbarer Dienst; Kamera/Mikrofon/Lautsprecher über einen Controller.
 
 **Gesamtmessung:** Indikator-Checkliste mit drei Stufen pro Zeile (fehlt / nominell vorhanden /
 kausal nachgewiesen per Ablation oder Transplantation). Nur „kausal nachgewiesen" zählt.
+IIT steht als vierte Stufe „ausgeschlossen“ daneben: als ehrlicher Gegenbefund sichtbar, aber nicht
+in der Gesamtzahl – nach IIT ändert keine Software und kein zusätzlicher Sinn (Kamera, Mikrofon) etwas daran.
 
 ## Ethik und Leitplanken
 

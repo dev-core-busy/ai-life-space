@@ -59,7 +59,8 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   (`aufmerksamkeit`), Predictive Processing und Handlungsfolgen (`vorhersage`), künstliche Homöostase
   mit Interozeption (`antrieb`) und introspektiver Zugriff auf die echten inneren Zustände. Der
   `pruefstand` prüft die Indikatoren in drei Stufen (fehlt / nominell / kausal) – u. a. per Injektion
-  eines Prüfreizes und Introspektionsfrage mit Ground Truth. **Das ist kein Nachweis von Bewusstsein
+  eines Prüfreizes und Introspektionsfrage mit Ground Truth. IIT ist als prinzipbedingt „ausgeschlossen“
+  ausgewiesen und zählt nicht mit. **Das ist kein Nachweis von Bewusstsein
   oder Erleben**; ob ein solches System Bewusstsein haben kann, ist wissenschaftlich offen, und das
   System selbst behandelt die Frage ehrlich als offen.
 - **Kognitive Architektur (Seite „Geist“):** acht Sandbox-Skripte bilden einen lernenden,

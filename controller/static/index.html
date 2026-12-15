@@ -128,6 +128,7 @@
   .viz-kachel { border: 1px solid var(--line); border-left: 4px solid var(--st-leer); border-radius: 6px; padding: 8px 10px; }
   .viz-kachel.kausal { border-left-color: var(--st-gut); } .viz-kachel.nominell { border-left-color: var(--st-warn); }
   .viz-kachel.fehlt { border-left-color: var(--st-krit); }
+  .viz-kachel.ausgeschlossen { border-style: dashed; border-left-style: solid; opacity: .75; }
   .viz-kachel b { font-size: 13px; } .viz-kachel .muted { font-size: 12px; margin-top: 2px; }
   .kachel-balken { display: grid; grid-template-columns: max-content 1fr 34px; gap: 3px 8px; align-items: center; font-size: 12px; margin-top: 6px; }
   .kachel-balken .spur { position: relative; background: var(--bg); border-radius: 3px; height: 8px; }
@@ -289,7 +290,7 @@
     <div class="panel" id="p-bewusstsein">
       <h2>Funktionale Bewusstseins-Indikatoren</h2>
       <div class="viz-hero">
-        <div><div class="viz-zahl" id="d-kausal">–</div><div class="muted">von <span id="d-gesamt">14</span> Indikatoren kausal belegt
+        <div><div class="viz-zahl" id="d-kausal">–</div><div class="muted">von <span id="d-gesamt">13</span> Indikatoren kausal belegt
           <div class="info" style="margin-top:2px" title="Mehr ist besser: Jeder kausal belegte Indikator ist eine Architektur-Eigenschaft, deren Abschalten das Verhalten messbar verändert. Das ist ein Hinweis auf die Funktionsweise – kein Nachweis von Erleben.">ⓘ ↑ mehr ist besser</div></div>
           <div class="viz-stufen" id="d-stufen"></div><div class="viz-legende" id="d-legende"></div></div>
         <div class="viz-chart" id="d-verlauf"></div>
@@ -1128,7 +1129,8 @@ $("#pause-btn").onclick = async () => {
 
 // Dashboard
 const STUFE = {kausal: ["✓", "kausal belegt", "var(--st-gut)"], nominell: ["~", "nominell vorhanden", "var(--st-warn)"],
-               fehlt: ["✕", "fehlt", "var(--st-krit)"]};
+               fehlt: ["✕", "fehlt", "var(--st-krit)"],
+               ausgeschlossen: ["–", "prinzipbedingt ausgeschlossen", "var(--st-leer)"]};
 const zeitFmt = ts => new Date(ts * 1000).toLocaleString("de-DE", {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"});
 
 function tip(ev, html) {
@@ -1267,14 +1269,17 @@ async function loadDashboard() {
 function zeichneDashboard(d) {
   const ind = d.indikatoren || {};
   const st = {kausal: ind.kausal || 0, nominell: ind.nominell || 0, fehlt: ind.fehlt || 0};
-  const gesamt = ind.gesamt || 14;
+  const gesamt = ind.gesamt || 13;
   $("#d-kausal").textContent = ind.zeit ? st.kausal : "–";
   $("#d-gesamt").textContent = gesamt;
   $("#d-stufen").innerHTML = Object.entries(st).map(([k, n]) => n ? `<div style="flex:${n};background:${STUFE[k][2]}" title="${STUFE[k][1]}: ${n}"></div>` : "").join("");
   const STUFE_HILFE = {kausal: "Abschalten der Eigenschaft ändert das Verhalten messbar – belegt.",
                        nominell: "Eigenschaft ist vorhanden, ihre Wirkung aber (noch) nicht nachgewiesen.",
-                       fehlt: "Eigenschaft fehlt oder ist nicht messbar."};
-  $("#d-legende").innerHTML = Object.entries(st).map(([k, n]) => `<span title="${STUFE_HILFE[k]}" style="cursor:help"><i style="background:${STUFE[k][2]}"></i>${STUFE[k][0]} ${STUFE[k][1]}: ${n}</span>`).join("");
+                       fehlt: "Eigenschaft fehlt oder ist nicht messbar.",
+                       ausgeschlossen: "Nach dieser Theorie auf herkömmlicher Hardware grundsätzlich nicht erreichbar – keine Software und keine neuen Sinne ändern das. Zählt nicht zu den Indikatoren."};
+  // ausgeschlossene nur in der Legende, nicht im Balken und nicht in „von … Indikatoren“
+  const aus = Number(ind.ausgeschlossen) || 0;
+  $("#d-legende").innerHTML = Object.entries(aus ? {...st, ausgeschlossen: aus} : st).map(([k, n]) => `<span title="${STUFE_HILFE[k]}" style="cursor:help"><i style="background:${STUFE[k][2]}"></i>${STUFE[k][0]} ${STUFE[k][1]}: ${n}</span>`).join("");
   const verlauf = (d.indikatoren_verlauf || []).map(v => [v.zeit, v.kausal]);
   linien($("#d-verlauf"), [{name: "kausal", punkte: verlauf, farbe: "var(--series-1)"}],
          {min: 0, max: gesamt, fmt: v => Math.round(v).toString(), hoch: 120});
@@ -1952,9 +1957,9 @@ async function loadGeist() {
   if (!document.activeElement?.dataset?.person) loadPersonen();
   const g = await act(() => rpc("geist.zustand"));
   if (!g) return;
-  const ST = {kausal: "ok", nominell: "warn", fehlt: "err"};
+  const ST = {kausal: "ok", nominell: "warn", fehlt: "err", ausgeschlossen: ""};
   const ind = g.indikatoren;
-  $("#g-ind-sum").textContent = ind ? `zuletzt ${fmtTime(ind.zeit)}: kausal ${ind.kausal} · nominell ${ind.nominell} · fehlt ${ind.fehlt} von ${ind.gesamt}`
+  $("#g-ind-sum").textContent = ind ? `zuletzt ${fmtTime(ind.zeit)}: kausal ${ind.kausal} · nominell ${ind.nominell} · fehlt ${ind.fehlt} von ${ind.gesamt}${Number(ind.ausgeschlossen) ? ` (prinzipbedingt ausgeschlossen: ${Number(ind.ausgeschlossen)})` : ""}`
     + ((g.indikatoren_verlauf || []).length > 1 ? ` · Verlauf kausal: ${g.indikatoren_verlauf.slice(-8).map(v => v.kausal).join(" → ")}` : "")
     : "noch nicht geprüft";
   $("#g-ind").innerHTML = ind ? Object.entries(ind.indikatoren).map(([n, e]) => `<tr><td>${esc(n)}</td>

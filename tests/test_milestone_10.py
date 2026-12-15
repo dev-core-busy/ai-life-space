@@ -56,7 +56,10 @@ def test_indikatoren_stufen(ext):
     assert stufe["AE-2 Handlungsfolgen (Embodiment)"] == "kausal"
     assert stufe["GWT-3 globale Verbreitung"] == "kausal" and stufe["Introspektion mit Ground Truth"] == "kausal"
     assert stufe["RPT-1 Rekurrenz"] == "nominell"                    # nicht durch Injektion belegt
-    assert stufe["IIT (integrierte Information)"] == "fehlt"
+    assert stufe["IIT (integrierte Information)"] == "ausgeschlossen"   # prinzipbedingt, zählt nicht zu „gesamt“
+    z = indikatoren.pruefen(mit_injektion=False)
+    assert z["ausgeschlossen"] == 1 and z["gesamt"] == len(z["indikatoren"]) - 1
+    assert z["kausal"] + z["nominell"] + z["fehlt"] == z["gesamt"]
     kg.setze_selbst("aufmerksamkeit", {"trefferquote": 0.4, "verlauf": ["dialog"] * 12, "gewichte": {}})
     assert indikatoren.bewerte()["AST-1 Aufmerksamkeitsschema"]["stufe"] == "nominell"   # nicht besser als Grundrate
     # Metakognition ohne Unterscheidungsvermögen: 85 % richtig, Brier 0,13 < 0,25 – aber nicht besser als 0,85·0,15
