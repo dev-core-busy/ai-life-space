@@ -257,10 +257,9 @@
     <button data-tab="dialog">Dialog</button>
     <button data-tab="geist">Geist</button>
     <button data-tab="optimierung">Selbstoptimierung</button>
-    <button data-tab="ereignisse">Ereignisse</button>
     <button data-tab="git">Versionierung</button>
+    <button data-tab="logs">Logs</button>
     <button data-tab="config">Konfiguration</button>
-    <button data-tab="audit">Audit-Log</button>
     <button id="fold-all" title="Alle Container dieser Seite auf- bzw. zuklappen">⇕</button>
   </nav>
   <button id="pause-btn" title="Pause: hält alle Skripte, Zeitpläne, Auslöser, Hardware und Aktualisierungen an">⏸</button>
@@ -393,26 +392,6 @@
         <th>Messwert</th><th>Grund</th><th></th></tr></thead><tbody id="opt-body"></tbody></table>
     </div>
     <div class="panel" id="opt-detail" hidden><h2 id="opt-detail-title"></h2><pre id="opt-detail-text"></pre></div>
-  </section>
-
-  <!-- Ereignisse -->
-  <section id="ereignisse">
-    <div class="panel">
-      <h2>Ereignis auslösen</h2>
-      <div class="row"><input id="ev-topic" placeholder="Thema, z. B. tuer.offen" style="flex:1">
-        <input id="ev-data" placeholder='Daten als JSON, z. B. {"raum": "Flur"}' style="flex:2">
-        <button class="btn primary" id="ev-send">Senden</button></div>
-    </div>
-    <div class="panel">
-      <div class="row"><h2 style="margin:0">Letzte Ereignisse</h2>
-        <button class="btn" id="ev-reload" style="margin-left:auto">Aktualisieren</button></div>
-      <table style="margin-top:10px"><thead><tr><th>Zeit</th><th>Thema</th><th>Von</th><th>Daten</th></tr></thead>
-        <tbody id="ev-body"></tbody></table>
-    </div>
-    <div class="panel">
-      <h2>Gedächtnis der Skripte</h2>
-      <table><thead><tr><th>Bereich</th><th>Einträge</th><th>Zuletzt geändert</th></tr></thead><tbody id="mem-body"></tbody></table>
-    </div>
   </section>
 
   <!-- Versionierung -->
@@ -693,8 +672,24 @@
     </div>
   </section>
 
-  <!-- Audit -->
-  <section id="audit">
+  <!-- Logs: Ereignisse, Gedächtnis-Überblick, Audit-Log, Freigaben-Verlauf -->
+  <section id="logs">
+    <div class="panel">
+      <h2>Ereignis auslösen</h2>
+      <div class="row"><input id="ev-topic" placeholder="Thema, z. B. tuer.offen" style="flex:1">
+        <input id="ev-data" placeholder='Daten als JSON, z. B. {"raum": "Flur"}' style="flex:2">
+        <button class="btn primary" id="ev-send">Senden</button></div>
+    </div>
+    <div class="panel">
+      <div class="row"><h2 style="margin:0">Letzte Ereignisse</h2>
+        <button class="btn" id="ev-reload" style="margin-left:auto">Aktualisieren</button></div>
+      <table style="margin-top:10px"><thead><tr><th>Zeit</th><th>Thema</th><th>Von</th><th>Daten</th></tr></thead>
+        <tbody id="ev-body"></tbody></table>
+    </div>
+    <div class="panel">
+      <h2>Gedächtnis der Skripte</h2>
+      <table><thead><tr><th>Bereich</th><th>Einträge</th><th>Zuletzt geändert</th></tr></thead><tbody id="mem-body"></tbody></table>
+    </div>
     <div class="panel">
       <div class="row"><h2 style="margin:0">Audit-Log</h2>
         <select id="audit-table" style="width:auto;margin-left:auto">
@@ -742,7 +737,7 @@ async function act(fn, ok) {
 
 // Seiten (Menü) – Daten lädt eine Seite beim Öffnen
 const LOADERS = {git: () => loadGit(), config: () => { loadConfig(); loadInternet(); loadPkgs(); loadHardware(); },
-                 audit: () => { loadAudit(); loadApprovalHistory(); }, optimierung: () => loadOpt(), ereignisse: () => loadEvents(),
+                 logs: () => { loadEvents(); loadAudit(); loadApprovalHistory(); }, optimierung: () => loadOpt(),
                  geist: () => loadGeist(), dialog: () => loadChat(), dashboard: () => loadDashboard()};
 let currentTab = "dashboard";
 // Seiten mit Untermenü (data-untermenue): ein Container zur Zeit, Auswahl als #seite/container und im Browser gespeichert
@@ -781,6 +776,7 @@ document.querySelectorAll("main > section[data-untermenue]").forEach(sec => {
 function showPage(id) {
   let [seite, unter] = String(id).split("/");
   if (["hardware", "internet", "pakete"].includes(seite)) seite = "config";   // alte Lesezeichen: jetzt unter Konfiguration
+  if (["ereignisse", "audit"].includes(seite)) seite = "logs";                // … bzw. unter Logs
   if (!document.querySelector(`main > section#${CSS.escape(seite)}`)) seite = "dashboard";
   currentTab = seite;
   document.querySelectorAll("main > section").forEach(x => x.classList.toggle("active", x.id === seite));
@@ -988,9 +984,9 @@ $("#fg-badge").onclick = () => { showPage("skripte"); setCollapsed($("#p-freigab
 async function loadApprovalHistory() {
   const rows = await act(() => rpc("freigabe.liste", {limit: 200})) || [];
   $("#fg-hist").innerHTML = rows.map(a => `<tr><td>${fmtTime(a.ts)}</td><td>${a.art === "selbstaenderung" ? "Selbständerung" : "Neue Domain"}</td>
-    <td>${esc(a.skript || "")}</td><td>${esc(a.titel)}</td>
+    <td>${esc(a.skript || "")}</td><td class="umbruch">${langText(a.titel, 240)}</td>
     <td><span class="badge ${{erlaubt: "ok", abgelehnt: "err", abgelaufen: "warn"}[a.status] || ""}">${esc(a.status)}</span></td>
-    <td>${esc(a.notiz || "")}</td></tr>`).join("") || '<tr><td colspan="6" class="muted">Noch keine Freigaben seit dem Start</td></tr>';
+    <td class="umbruch">${langText(a.notiz || "", 240)}</td></tr>`).join("") || '<tr><td colspan="6" class="muted">Noch keine Freigaben seit dem Start</td></tr>';
 }
 $("#fg-reload").onclick = loadApprovalHistory;
 $("#fg-save").onclick = async () => {
@@ -1532,11 +1528,12 @@ const OPT_STATUS = {angenommen: ["ok", "angenommen"], angenommen_ungeprueft: ["w
   abgelehnt: ["err", "abgelehnt"], zurueckgenommen: ["", "zurückgenommen"], in_arbeit: ["", "in Arbeit"],
   abgeschaltet: ["warn", "abgeschaltet"], neu_angelegt: ["ok", "neues Skript"]};
 let optCache = [];
-function langText(text, max = 240) {          // lange Texte (z. B. Code in Beschreibungen) gekürzt, aufklappbar
+function langText(text, max = 240, voll = null) {   // lange Texte (Code, JSON) gekürzt, aufklappbar
   const s = String(text ?? "");
   if (s.length <= max) return esc(s);
-  return `<details class="lang"><summary>${esc(s.slice(0, max).replace(/\s+/g, " "))}… <span class="mehr">mehr</span></summary><div>${esc(s)}</div></details>`;
+  return `<details class="lang"><summary>${esc(s.slice(0, max).replace(/\s+/g, " "))}… <span class="mehr">mehr</span></summary><div>${esc(voll ?? s)}</div></details>`;
 }
+const jsonText = (wert, max = 8000) => { try { return String(JSON.stringify(wert, null, 2) ?? "null").slice(0, max); } catch { return String(wert); } };
 async function loadOpt() {
   const sel = $("#opt-skript"), cur = sel.value;
   if (state) sel.innerHTML = '<option value="">alle Skripte</option>' + state.scripts.map(x => `<option>${esc(x.name)}</option>`).join("");
@@ -1567,8 +1564,8 @@ $("#opt-skript").onchange = loadOpt; $("#opt-reload").onclick = loadOpt;
 // Ereignisse
 async function loadEvents() {
   const evs = await act(() => rpc("events.recent", {limit: 200})) || [];
-  $("#ev-body").innerHTML = evs.map(e => `<tr><td>${fmtTime(e.ts)}</td><td class="mono">${esc(e.topic)}</td>
-    <td>${esc(e.von || "")}</td><td class="mono">${esc(JSON.stringify(e.data ?? null).slice(0, 300))}</td></tr>`).join("")
+  $("#ev-body").innerHTML = evs.map(e => `<tr><td style="white-space:nowrap">${fmtTime(e.ts)}</td><td class="mono" style="white-space:nowrap">${esc(e.topic)}</td>
+    <td style="white-space:nowrap">${esc(e.von || "")}</td><td class="mono umbruch">${langText(JSON.stringify(e.data ?? null), 200, jsonText(e.data ?? null))}</td></tr>`).join("")
     || '<tr><td colspan="4" class="muted">Noch keine Ereignisse seit dem Start des Controllers</td></tr>';
   const mem = await act(() => rpc("memory.overview")) || [];
   $("#mem-body").innerHTML = mem.map(m => `<tr><td>${esc(m.skript === "_geteilt" ? "geteilt" : m.skript)}</td>
@@ -2528,7 +2525,8 @@ async function loadAudit() {
   const cols = rows.length ? Object.keys(rows[0]).filter(c => c !== "id") : [];
   $("#audit-head").innerHTML = "<tr>" + cols.map(c => `<th>${esc(c)}</th>`).join("") + "</tr>";
   $("#audit-body").innerHTML = rows.map(r => "<tr>" + cols.map(c =>
-    `<td class="${c === "ts" ? "" : "mono"}">${c === "ts" ? fmtTime(r[c]) : esc(String(r[c] ?? "").slice(0, 300))}</td>`).join("") + "</tr>").join("")
+    c === "ts" ? `<td style="white-space:nowrap">${fmtTime(r[c])}</td>`
+      : `<td class="mono umbruch">${langText(String(r[c] ?? "").slice(0, 8000), 200)}</td>`).join("") + "</tr>").join("")
     || '<tr><td class="muted">Keine Einträge</td></tr>';
 }
 $("#audit-table").onchange = loadAudit; $("#audit-reload").onclick = loadAudit;

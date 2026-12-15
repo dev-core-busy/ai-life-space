@@ -41,9 +41,9 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
 ## Stand 0.11
 
 - **Weboberfläche** (http://127.0.0.1:8080/, Bereiche als Klapp-Container, Hell/Dunkel): Skripte starten/beenden mit Live-Status und
-  Ausgabe, Selbstoptimierung (Historie, Messwerte, Rücknahme), Ereignisse und Gedächtnis,
-  Versionierung (Commit, Historie, Diff, Rollback), Konfiguration von LLM und Netzlaufwerk,
-  Pakete, Audit-Log.
+  Ausgabe, Dialog mit dem Geist, Geist (Untermenü je Bereich), Selbstoptimierung (Historie, Messwerte, Rücknahme),
+  Versionierung (Commit, Historie, Diff, Rollback), Logs (Ereignisse, Gedächtnis, Audit-Log, Freigaben-Verlauf),
+  Konfiguration von LLM, Netzlaufwerk, Paketen und Hardware.
 - **Selbstoptimierung:** `lifespace.self.propose_change(...)` – der Controller sichert den alten
   Stand, prüft alt gegen neu in einer Test-Sandbox (Manifest `test`, Messwert) und übernimmt nur
   bessere Versionen; nach mehreren Abstürzen nimmt er die Änderung automatisch zurück.
