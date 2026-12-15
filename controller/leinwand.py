@@ -18,11 +18,17 @@ Die Brücke (``BRUECKE``) wird vor den Inhalt gesetzt und stellt im Dokument ``l
     lifespace.speichern(zustand)            // dauerhaft speichern (übersteht Neuladen)
     lifespace.senden(text, daten, {bild})   // an den Geist: erscheint im Chat als Eingabe des Menschen
     lifespace.thema                         // "hell" | "dunkel"
+
+``senden`` gilt nur als Folge einer echten Handlung des Menschen in der Leinwand (Klick, Berührung, Taste in den
+letzten ``SENDEN_NACH_HANDLUNG_MS``) und nie aus ``empfangen`` heraus. Sonst schickt jede Leinwand beim Öffnen des
+Chats „Spiel bereit“ an den Geist, und Zug des Geistes → Meldung der Leinwand → Zug des Geistes … wird zur Schleife.
 """
 
 from __future__ import annotations
 
 import re
+
+SENDEN_NACH_HANDLUNG_MS = 10000
 
 BIBLIOTHEKEN = ("https://cdn.jsdelivr.net", "https://unpkg.com", "https://cdnjs.cloudflare.com", "https://esm.sh")
 
@@ -49,9 +55,14 @@ def csp(meta: bool = False) -> str:
 BRUECKE = r"""<script>/* lifespace-Brücke (vom Controller eingefügt) */
 (function () {
   "use strict";
+  var SENDEN_MS = @SENDEN_MS@;
   var oben = window.parent !== window ? window.parent : null;
   var post = function (m) { if (oben) { m.lifespace = 1; oben.postMessage(m, "*"); } };
   var bereitFns = [], empfFns = [], schlange = [], geladen = false, seq = 0, fehlerN = 0, init = null;
+  var handlung = 0, imEmpfang = false;          // senden nur nach echter Handlung des Menschen, nie aus empfangen
+  ["pointerdown", "mousedown", "touchstart", "keydown"].forEach(function (t) {
+    window.addEventListener(t, function (e) { if (e.isTrusted) handlung = Date.now(); }, true);
+  });
   var melde = function (text) {
     if (fehlerN++ < 5) post({typ: "fehler", text: String(text).slice(0, 1000)});
     try { console.error("[Leinwand]", text); } catch (e) {}
@@ -63,7 +74,8 @@ BRUECKE = r"""<script>/* lifespace-Brücke (vom Controller eingefügt) */
       var m = schlange.shift();
       if (m.seq <= seq) continue;
       seq = m.seq;
-      for (var i = 0; i < empfFns.length; i++) rufe(empfFns[i], m.nachricht);
+      imEmpfang = true;
+      try { for (var i = 0; i < empfFns.length; i++) rufe(empfFns[i], m.nachricht); } finally { imEmpfang = false; }
     }
   };
   var bild = function (quelle) {
@@ -99,10 +111,15 @@ BRUECKE = r"""<script>/* lifespace-Brücke (vom Controller eingefügt) */
       return true;
     },
     senden: function (text, daten, optionen) {
+      if (imEmpfang || !handlung || Date.now() - handlung > SENDEN_MS) {
+        try { console.warn("[Leinwand] senden verworfen: nur direkt nach einer Handlung des Menschen erlaubt"); } catch (e) {}
+        return Promise.resolve(false);
+      }
       var json = null;
       try { json = daten === undefined ? null : JSON.stringify(daten); } catch (e) { melde("senden: " + e); }
       return bild(optionen && optionen.bild).then(function (b) {
-        post({typ: "senden", text: String(text || "").slice(0, 4000), daten: json, bild: b});
+        post({typ: "senden", text: String(text || "").slice(0, 4000), daten: json, bild: b, nutzer: true});
+        return true;
       });
     }
   };
@@ -157,7 +174,7 @@ BRUECKE = r"""<script>/* lifespace-Brücke (vom Controller eingefügt) */
   post({typ: "hallo"});
 })();
 </script>
-"""
+""".replace("@SENDEN_MS@", str(SENDEN_NACH_HANDLUNG_MS))
 
 _DOCTYPE = re.compile(r"^﻿?\s*<!doctype[^>]*>", re.IGNORECASE)
 _DOKUMENT = re.compile(r"<html[\s>]|<head[\s>]|<body[\s>]", re.IGNORECASE)

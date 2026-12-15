@@ -136,6 +136,12 @@ def test_skript_zeichnet_oberflaeche_spielt_mit(ext):
             lifespace.leinwand.senden("0" * 16, {"zug": "A1"})
         with pytest.raises(LifespaceError):
             lifespace.leinwand.erstellen("leer", "")
+        # Reparatur: die neue Fassung ersetzt die alte, die Oberfläche zeigt nur noch die neue
+        neu_lw = lifespace.leinwand.erstellen("Go-Brett (repariert)", GO, "", ersetzt=lw["id"])
+        assert admin.call("leinwand.laden", {"id": lw["id"]})["ersetzt_durch"] == neu_lw["id"]
+        assert admin.call("leinwand.laden", {"id": neu_lw["id"]})["ersetzt"] == lw["id"]
+        with pytest.raises(LifespaceError, match="Unbekannte"):
+            lifespace.leinwand.erstellen("x", GO, "", ersetzt="0" * 16)
         lifespace.events.publish("dialog.antwort", {"text": "Dein Zug", "an": "mensch", "leinwaende": [lw["id"]]})
         for _ in range(50):
             verlauf = admin.call("dialog.verlauf", {})
@@ -183,7 +189,8 @@ def test_geist_zeichnet_und_antwortet_in_der_leinwand(monkeypatch):
     monkeypatch.setattr(g.kg, "zaehle", lambda *a, **k: None)
     monkeypatch.setattr(g.kg, "antwort", lambda msgs, max_tokens=0: prompts.append(msgs) or "```html\n" + GO + "\n```")
     monkeypatch.setattr(g.lifespace.leinwand, "erstellen",
-                        lambda titel, html, schnitt="": erstellt.append((titel, html, schnitt)) or {"id": "a" * 16})
+                        lambda titel, html, schnitt="", ersetzt="": erstellt.append((titel, html, schnitt))
+                        or {"id": "a" * 16})
     monkeypatch.setattr(g.lifespace.leinwand, "senden", lambda lid, n: gesendet.append((lid, n)) or 7)
     monkeypatch.setattr(g.lifespace.leinwand, "lesen", lambda lid, mit_html=False: {
         "titel": "Go-Brett", "schnittstelle": "sendet {zug}", "zustand": {"zuege": ["D4"]}, "fehler": None})
@@ -206,3 +213,109 @@ def test_geist_zeichnet_und_antwortet_in_der_leinwand(monkeypatch):
     assert g.zeichnen({}).startswith("KEINE Leinwand")
     # Ohne Eingabe aus einer Leinwand: die zuletzt gezeichneten stehen im Kontext
     assert "a" * 16 in g.leinwand_kontext({"text": "und jetzt?"})
+
+
+def test_ersetzen_und_altbestand(tmp_path):
+    import sqlite3
+    pfad = tmp_path / "alt.sqlite"
+    db = sqlite3.connect(pfad)                    # Datenbank von vor 0.11.12: ohne Spalte „ersetzt“
+    db.execute("CREATE TABLE leinwand (id TEXT PRIMARY KEY, ts REAL NOT NULL, von TEXT, titel TEXT NOT NULL, "
+               "schnittstelle TEXT NOT NULL, html TEXT NOT NULL, zustand TEXT, zustand_seq INTEGER NOT NULL DEFAULT 0, "
+               "fehler TEXT)")
+    db.execute("INSERT INTO leinwand (id, ts, von, titel, schnittstelle, html) VALUES (?,1,'geist','Alt','','<div>')",
+               ("c" * 16,))
+    db.commit()
+    db.close()
+    st = Store(pfad)
+    assert st.leinwand("c" * 16)["ersetzt"] is None and st.leinwand("c" * 16)["ersetzt_durch"] is None
+    neu = st.leinwand_anlegen("geist", "Neu", "", "<div>", ersetzt="c" * 16)
+    neuer = st.leinwand_anlegen("geist", "Neuer", "", "<div>", ersetzt=neu)
+    assert st.leinwand("c" * 16)["ersetzt_durch"] == neu and st.leinwand(neu)["ersetzt_durch"] == neuer
+    assert st.leinwand(neuer)["ersetzt"] == neu and st.leinwand(neuer)["ersetzt_durch"] is None
+    with pytest.raises(StoreError, match="eigene"):
+        st.leinwand_anlegen("anderes_skript", "X", "", "<div>", ersetzt=neuer)
+    with pytest.raises(StoreError):
+        st.leinwand_anlegen("geist", "X", "", "<div>", ersetzt="../x")
+    st.close()
+
+
+BRUECKE_TEST = r"""
+const posts = [], handler = {};
+const oben = {postMessage: (m) => posts.push(m)};
+global.window = {parent: oben, addEventListener: (t, f) => (handler[t] = handler[t] || []).push(f)};
+global.document = {readyState: "complete", documentElement: {setAttribute() {}, scrollHeight: 100},
+                   addEventListener() {}};
+global.console = {warn() {}, error() {}};
+const feuer = (t, e) => (handler[t] || []).forEach(f => f(e));
+const lw = () => window.lifespace;
+setTimeout(async () => {                       // erst nachdem die Brücke (unten angehängt) geladen ist
+  feuer("message", {source: oben, data: {lifespace: 1, typ: "init", id: "a", zustand: null, seq: 0}});
+  await new Promise(r => setTimeout(r, 10));
+  const gesendet = () => posts.filter(p => p.typ === "senden");
+  const beimLaden = await lw().senden("Spiel bereit", {});               // ohne Handlung: verworfen
+  feuer("pointerdown", {isTrusted: false});                                // erzeugte Ereignisse zählen nicht
+  const unecht = await lw().senden("x", {});
+  feuer("pointerdown", {isTrusted: true});
+  const nachKlick = await lw().senden("Zug D4", {zug: "D4"});
+  let ausEmpfang = null;
+  lw().empfangen(n => { ausEmpfang = lw().senden("Antwort auf " + n.zug, {}); });
+  feuer("message", {source: oben, data: {lifespace: 1, typ: "nachricht", seq: 1, nachricht: {zug: "Q16"}}});
+  const ergebnis = {beimLaden, unecht, nachKlick, ausEmpfang: await ausEmpfang,
+                    texte: gesendet().map(p => [p.text, p.nutzer])};
+  process.stdout.write(JSON.stringify(ergebnis));
+  process.exit(0);                             // offener 4-s-Zeitgeber der Brücke
+}, 0);
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node fehlt")
+def test_bruecke_sendet_nur_nach_handlung_des_menschen(tmp_path):
+    """Leinwände dürfen nicht beim Laden („Spiel bereit“) oder als Reaktion auf den Zug des Geistes senden –
+    sonst löst jedes Öffnen des Chats Antworten aus, und Geist und Leinwand schaukeln sich auf."""
+    import json
+    js = re.search(r"<script>(.*)</script>", leinwand.BRUECKE, re.S).group(1)
+    (tmp_path / "t.js").write_text(BRUECKE_TEST + js)
+    aus = subprocess.run(["node", str(tmp_path / "t.js")], check=True, capture_output=True, text=True, timeout=30)
+    e = json.loads(aus.stdout)
+    assert e == {"beimLaden": False, "unecht": False, "nachKlick": True, "ausEmpfang": False,
+                 "texte": [["Zug D4", True]]}
+
+
+def test_geist_zeichnet_und_zieht_hoechstens_einmal_je_antwort(monkeypatch):
+    g = lade_geist()
+    selbst, erstellt, gesendet = {}, [], []
+    monkeypatch.setattr(g.kg, "selbst", lambda f, d=None: selbst.get(f, d))
+    monkeypatch.setattr(g.kg, "setze_selbst", lambda f, w: selbst.__setitem__(f, w))
+    monkeypatch.setattr(g.kg, "zaehle", lambda *a, **k: None)
+    monkeypatch.setattr(g.kg, "antwort", lambda msgs, max_tokens=0: GO)
+    monkeypatch.setattr(g.lifespace.leinwand, "erstellen", lambda titel, html, schnitt="", ersetzt="":
+                        erstellt.append(ersetzt) or {"id": f"{len(erstellt):016x}"})
+    monkeypatch.setattr(g.lifespace.leinwand, "senden", lambda lid, n: gesendet.append((lid, n)) or 1)
+    monkeypatch.setattr(g.lifespace.leinwand, "lesen", lambda lid, mit_html=False: {
+        "titel": "Go", "schnittstelle": "versteht {zug}", "zustand": None, "fehler": None, "html": GO})
+    # Das Modell will dreimal zeichnen (live: drei Go-Bretter in einer Antwort) – nur das erste geschieht
+    monkeypatch.setattr(g.kg, "frage_json", lambda *a, **k: {"aktion": "zeichnen", "eingabe": {"auftrag": "Go-Brett"}})
+    g.gezeichnet.clear()
+    g.leinwand_kontext({"text": "Go?"})
+    assert len(g.handeln("Lass uns Go spielen", "mensch", [])) == 1 and erstellt == [""] and len(g.gezeichnet) == 1
+    # Aus der Leinwand heraus: höchstens ein Zug; eine „neue“ Zeichnung ersetzt die Leinwand, statt daneben zu stehen
+    lid = "e" * 16
+    g.leinwand_kontext({"text": "Zug D4", "leinwand": {"id": lid}, "leinwand_daten": {"zug": "D4"}})
+    monkeypatch.setattr(g.kg, "frage_json", lambda *a, **k: {"aktion": "leinwand_senden",
+                                                             "eingabe": {"id": lid, "nachricht": {"zug": "Q16"}}})
+    assert len(g.handeln("Zug D4", "mensch", [])) == 1 and gesendet == [(lid, {"zug": "Q16"})]
+    g.gezeichnet.clear()
+    assert "ersetzt die Leinwand " + lid in g.zeichnen({"auftrag": "Brett neu"}) and erstellt[-1] == lid
+    assert [x["id"] for x in selbst["leinwaende"]].count(lid) == 0
+
+
+def test_erzaehlte_werkzeugaufrufe_verschwinden_aus_der_antwort():
+    g = lade_geist()
+    assert g.werkzeugtext_entfernen(
+        "Ich setze auf E5.  `leinwand_senden({'id': 'c52eb3ec5c1d4f96', 'nachricht': {'row': 4}})`  Du bist dran."
+    ) == "Ich setze auf E5. Du bist dran."
+    assert g.werkzeugtext_entfernen('Zug e5.\n\n```json\n{"id": "6445", "nachricht": {"zug": "e5"}}\n```\nDu.') \
+        == "Zug e5.\n\nDu."
+    assert g.werkzeugtext_entfernen("Neu.\n```python\nleinwand_senden({'id': 'x'})\n```") == "Neu."
+    code = "So geht es:\n```python\nprint(1)\n```"
+    assert g.werkzeugtext_entfernen(code) == code

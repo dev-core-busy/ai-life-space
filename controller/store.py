@@ -62,7 +62,8 @@ CREATE TABLE IF NOT EXISTS leinwand (
     html TEXT NOT NULL,
     zustand TEXT,
     zustand_seq INTEGER NOT NULL DEFAULT 0,
-    fehler TEXT
+    fehler TEXT,
+    ersetzt TEXT
 );
 CREATE TABLE IF NOT EXISTS leinwand_nachricht (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -87,6 +88,9 @@ class Store:
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
+        spalten = {r[1] for r in self._db.execute("PRAGMA table_info(leinwand)")}
+        if "ersetzt" not in spalten:                                    # Datenbanken vor 0.11.12
+            self._db.execute("ALTER TABLE leinwand ADD COLUMN ersetzt TEXT")
         self._lock = threading.RLock()     # reentrant: mem_incr liest und schreibt unter einer Sperre
 
     def _q(self, sql: str, args: tuple = ()) -> list[tuple]:
@@ -312,7 +316,10 @@ class Store:
             raise StoreError("Ungültige Leinwand-ID")
         return lid
 
-    def leinwand_anlegen(self, von: str | None, titel: str, schnittstelle: str, html: str) -> str:
+    def leinwand_anlegen(self, von: str | None, titel: str, schnittstelle: str, html: str,
+                         ersetzt: str | None = None) -> str:
+        """``ersetzt``: ID der Leinwand, deren neue Fassung (Reparatur, Änderung) dies ist – die Oberfläche zeigt
+        die alte dann nicht mehr an. Nur eine Leinwand desselben Absenders lässt sich ersetzen."""
         import secrets
         if not isinstance(html, str) or not html.strip():
             raise StoreError("html fehlt")
@@ -320,9 +327,16 @@ class Store:
             raise StoreError(f"html zu groß (max. {self.LEINWAND_HTML_MAX} Zeichen)")
         lid = secrets.token_hex(8)
         with self._lock:
-            self._db.execute("INSERT INTO leinwand (id, ts, von, titel, schnittstelle, html) VALUES (?,?,?,?,?,?)",
+            if ersetzt:
+                alt = self._db.execute("SELECT von FROM leinwand WHERE id=?", (self._lw_id(ersetzt),)).fetchone()
+                if not alt:
+                    raise StoreError(f"Unbekannte Leinwand: {ersetzt}")
+                if alt[0] != von:
+                    raise StoreError("Nur eigene Leinwände lassen sich ersetzen")
+            self._db.execute("INSERT INTO leinwand (id, ts, von, titel, schnittstelle, html, ersetzt) "
+                             "VALUES (?,?,?,?,?,?,?)",
                              (lid, time.time(), von, str(titel or "Leinwand").strip()[:120] or "Leinwand",
-                              str(schnittstelle or "").strip()[:4000], html))
+                              str(schnittstelle or "").strip()[:4000], html, ersetzt or None))
             alte = [r[0] for r in self._db.execute("SELECT id FROM leinwand ORDER BY ts DESC, rowid DESC "
                                                    "LIMIT -1 OFFSET ?", (self.LEINWAND_MAX,))]
             for a in alte:
@@ -331,13 +345,15 @@ class Store:
         return lid
 
     def leinwand(self, lid: str, mit_html: bool = False) -> dict | None:
-        rows = self._q("SELECT id, ts, von, titel, schnittstelle, html, zustand, zustand_seq, fehler FROM leinwand "
-                       "WHERE id=?", (self._lw_id(lid),))
+        rows = self._q("SELECT id, ts, von, titel, schnittstelle, html, zustand, zustand_seq, fehler, ersetzt, "
+                       "(SELECT n.id FROM leinwand n WHERE n.ersetzt = leinwand.id ORDER BY n.ts DESC, n.rowid DESC "
+                       "LIMIT 1) FROM leinwand WHERE id=?", (self._lw_id(lid),))
         if not rows:
             return None
-        i, ts, von, titel, schnitt, html, zustand, seq, fehler = rows[0]
+        i, ts, von, titel, schnitt, html, zustand, seq, fehler, ersetzt, nachfolger = rows[0]
         out = {"id": i, "ts": ts, "von": von, "titel": titel, "schnittstelle": schnitt,
-               "zustand": json.loads(zustand) if zustand else None, "zustand_seq": seq, "fehler": fehler}
+               "zustand": json.loads(zustand) if zustand else None, "zustand_seq": seq, "fehler": fehler,
+               "ersetzt": ersetzt, "ersetzt_durch": nachfolger}
         if mit_html:
             out["html"] = html
         return out

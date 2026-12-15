@@ -7,7 +7,8 @@ Diagramm, Spielbrett, 3D-Ansicht …). Läuft im Browser isoliert; Netz nur zu f
     info = lifespace.leinwand.lesen(lw["id"])                 # Titel, Schnittstelle, Zustand, Fehler, Nachrichten
 
 Im Dokument steht ``lifespace`` bereit: ``bereit(fn)``, ``empfangen(fn)``, ``speichern(zustand)``,
-``senden(text, daten, {bild})`` (erscheint im Chat als Eingabe des Menschen, Feld ``leinwand``), ``thema``.
+``senden(text, daten, {bild})`` (erscheint im Chat als Eingabe des Menschen, Feld ``leinwand``; nur direkt nach
+einer Handlung des Menschen, nie beim Laden oder aus ``empfangen``), ``thema``.
 """
 
 from __future__ import annotations
@@ -15,9 +16,14 @@ from __future__ import annotations
 from .client import default_client
 
 
-def erstellen(titel: str, html: str, schnittstelle: str = "") -> dict:
-    """Legt eine Leinwand an → ``{"id", "url"}``. ``schnittstelle``: welche Nachrichten sie sendet/versteht."""
-    return default_client().call("leinwand.erstellen", {"titel": titel, "html": html, "schnittstelle": schnittstelle})
+def erstellen(titel: str, html: str, schnittstelle: str = "", ersetzt: str = "") -> dict:
+    """Legt eine Leinwand an → ``{"id", "url"}``. ``schnittstelle``: welche Nachrichten sie sendet/versteht.
+    ``ersetzt``: ID einer eigenen Leinwand, deren neue Fassung (Reparatur, Änderung) dies ist – die alte zeigt
+    der Chat dann nicht mehr an."""
+    params = {"titel": titel, "html": html, "schnittstelle": schnittstelle}
+    if ersetzt:
+        params["ersetzt"] = ersetzt
+    return default_client().call("leinwand.erstellen", params)
 
 
 def senden(leinwand_id: str, nachricht) -> int:

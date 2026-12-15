@@ -215,6 +215,9 @@
   .leinwand iframe { width: 100%; height: 380px; border: 1px solid var(--line); border-radius: 8px; display: block; background: transparent; }
   .leinwand-leiste { display: flex; align-items: center; gap: 2px; font-size: 11px; color: var(--muted); margin-top: 3px; }
   .leinwand-leiste a.chat-ikon { display: inline-block; }
+  .leinwand.ersetzt iframe, .leinwand.ersetzt [data-lw-aktion="neu"], .leinwand.ersetzt [data-lw-aktion="vollbild"],
+  .leinwand.ersetzt .leinwand-fehler, .leinwand:not(.ersetzt) .lw-ersetzt { display: none; }
+  .lw-ersetzt button { font-size: 11px; padding: 1px 6px; margin-left: 6px; }
   .leinwand-fehler { font-size: 12px; color: var(--err); margin-top: 4px; white-space: pre-wrap; word-break: break-word; }
   .leinwand-fehler button { margin-left: 6px; font-size: 11px; padding: 1px 6px; }
   .bild-fig { margin: 0; max-width: 320px; } .bild-fig figcaption { font-size: 11px; color: var(--muted); margin-top: 3px; line-height: 1.3; }
@@ -1584,7 +1587,9 @@ function leinwandHtml(liste) {
   if (!Array.isArray(liste)) return "";
   return liste.filter(l => LW_ID.test(l?.id || "")).map(l => `<div class="leinwand" data-lw="${l.id}" data-titel="${esc(l.titel || "Leinwand")}">
     <iframe data-lw-src="/api/leinwand/${l.id}" sandbox="allow-scripts allow-pointer-lock" title="${esc(l.titel || "Leinwand")}"></iframe>
-    <div class="leinwand-leiste"><span>${esc(l.titel || "Leinwand")}</span><span style="flex:1"></span>
+    <div class="leinwand-leiste"><span>${esc(l.titel || "Leinwand")}</span>
+      <span class="lw-ersetzt">– ältere Fassung, ersetzt durch eine neuere<button type="button" class="btn" data-lw-aktion="anzeigen">Trotzdem anzeigen</button></span>
+      <span style="flex:1"></span>
       <button type="button" class="chat-ikon" data-lw-aktion="neu" title="Neu laden" aria-label="Neu laden">${IKON_WIEDERHOLEN}</button>
       <button type="button" class="chat-ikon" data-lw-aktion="vollbild" title="Vollbild" aria-label="Vollbild">${IKON_VOLLBILD}</button>
       <a class="chat-ikon" href="/api/leinwand/${l.id}" target="_blank" rel="noopener noreferrer" title="In eigenem Tab öffnen" aria-label="In eigenem Tab öffnen">${IKON_EXTERN}</a></div>
@@ -1608,18 +1613,28 @@ function lwFehlerZeigen(f, text) {
   el.innerHTML = `Fehler in der Leinwand: ${esc(text)}<button type="button" class="btn" data-lw-aktion="melden">Dem Geist melden</button>`;
   el.dataset.text = text;
 }
+function lwEinklappen(box) {               // ältere Fassung einer reparierten/geänderten Leinwand: anhalten
+  if (box.dataset.zeigen) return;
+  box.classList.add("ersetzt");
+  const f = box.querySelector("iframe");
+  LW.delete(f); f.removeAttribute("srcdoc");
+}
 async function lwLaden(f, id) {
   const s = {id, seq: 0, bereit: false, gesendet: [], speichern: null};
   LW.set(f, s);
-  f.closest(".leinwand").querySelector(".leinwand-fehler").hidden = true;
+  const box = f.closest(".leinwand");
+  box.querySelector(".leinwand-fehler").hidden = true;
   const r = await rpc("leinwand.laden", {id}).catch(e => { lwFehlerZeigen(f, e.message); return null; });
   if (!r || LW.get(f) !== s) return;
+  if (r.ersetzt_durch && !box.dataset.zeigen) { lwEinklappen(box); return; }
+  if (LW_ID.test(r.ersetzt || "")) document.querySelectorAll(`.leinwand[data-lw="${r.ersetzt}"]`).forEach(lwEinklappen);
   lwPost(f, {typ: "init", id, zustand: r.zustand, seq: r.seq, thema: lwThema()});
   s.seq = r.seq;
   for (const n of r.nachrichten || []) { lwPost(f, {typ: "nachricht", seq: n.seq, nachricht: n.nachricht}); s.seq = Math.max(s.seq, n.seq); }
   s.bereit = true;
 }
 async function lwSenden(f, s, d) {
+  if (d.nutzer !== true) return;              // nur nach einer Handlung des Menschen (prüft die Brücke)
   const jetzt = Date.now();
   s.gesendet = s.gesendet.filter(t => jetzt - t < LW_SENDEN_FENSTER_MS);
   if (s.gesendet.length && jetzt - s.gesendet[s.gesendet.length - 1] < LW_SENDEN_ABSTAND_MS) return;   // Schutz vor Schleifen
@@ -1988,6 +2003,7 @@ $("#chat").addEventListener("click", async ev => {
   if (l) {
     const box = l.closest(".leinwand"), f = box.querySelector("iframe");
     if (l.dataset.lwAktion === "neu") { LW.delete(f); f.removeAttribute("srcdoc"); lwStarten(box); }
+    else if (l.dataset.lwAktion === "anzeigen") { box.dataset.zeigen = "1"; box.classList.remove("ersetzt"); lwStarten(box); }
     else if (l.dataset.lwAktion === "vollbild") f.requestFullscreen?.().catch(e => toast(e.message, true));
     else if (l.dataset.lwAktion === "melden") {
       const text = `Deine Leinwand „${box.dataset.titel}“ meldet einen Fehler: ${box.querySelector(".leinwand-fehler").dataset.text || "?"}\nBitte repariere sie.`;
