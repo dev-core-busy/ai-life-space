@@ -164,17 +164,19 @@ def test_feedback_loop_brakes(ext):
     import time as _t
     grenze = kg.eigene_ziele_pro_tag()
     assert grenze == kg.EIGENE_ZIELE_PRO_TAG                          # Standard der Einstellung
-    # Das Gedächtnis teilen sich alle Tests eines Workers – der Tageszähler kann schon angebrochen sein
-    lifespace.memory.set(f"metrik:eigene_ziele:{_t.strftime('%Y-%m-%d')}", 0, geteilt=True)
-    keys = [kg.ziel_anlegen(f"Ziel {i}", quelle="neugier") for i in range(grenze + 3)]
-    assert all(keys[:grenze]) and keys[-1] is None
-    assert kg.ziel_anlegen("vom Menschen", quelle="mensch")             # Menschen sind nicht begrenzt
-    for i in range(kg.EINSICHTEN_MAX + 5):
-        kg.einsicht_operation({"op": "ADD", "text": f"Einsicht {i}"})
-    assert kg.einsichten_begrenzen() == 5 and len(lifespace.memory.keys("einsicht:", geteilt=True)) == kg.EINSICHTEN_MAX
-    assert len(lifespace.memory.keys("archiv:einsicht:", geteilt=True)) == 5
     admin = Client(str(ext.cfg.admin_socket))
     try:
+        # Das Gedächtnis teilen sich alle Tests eines Workers – der Tageszähler kann schon angebrochen sein,
+        # und andere Tests können schon Ziele aus „neugier“ angelegt haben
+        admin.call("geist.aufraeumen", {"ziele_quellen": ["neugier"], "einsichten_max": 1000})
+        lifespace.memory.set(f"metrik:eigene_ziele:{_t.strftime('%Y-%m-%d')}", 0, geteilt=True)
+        keys = [kg.ziel_anlegen(f"Ziel {i}", quelle="neugier") for i in range(grenze + 3)]
+        assert all(keys[:grenze]) and keys[-1] is None
+        assert kg.ziel_anlegen("vom Menschen", quelle="mensch")             # Menschen sind nicht begrenzt
+        for i in range(kg.EINSICHTEN_MAX + 5):
+            kg.einsicht_operation({"op": "ADD", "text": f"Einsicht {i}"})
+        assert kg.einsichten_begrenzen() == 5 and len(lifespace.memory.keys("einsicht:", geteilt=True)) == kg.EINSICHTEN_MAX
+        assert len(lifespace.memory.keys("archiv:einsicht:", geteilt=True)) == 5
         r = admin.call("geist.aufraeumen", {"ziele_quellen": ["neugier"], "einsichten_max": 50})
         assert r == {"ziele_archiviert": grenze, "einsichten_archiviert": 10}
         assert all(z.get("quelle") == "mensch" for z in kg.ziele(None, 100))

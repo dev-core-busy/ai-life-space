@@ -118,7 +118,8 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Standard 100 % = nur gleich klingend) lässt auch ähnlich klingende Wörter zu; „Jetzt testen“ hört über das Mikrofon zu,
   bis das Weckwort fällt, und zeigt jede gehörte Äußerung mit ihrer Ähnlichkeit (der Geist antwortet währenddessen
   nicht). „Gespräch ohne Weckwort fortsetzen“ (1–60 s, Standard 10 s): so lange nach jeder gesprochenen Antwort
-  geht es ohne Weckwort weiter. Eine gestörte Spracherkennung wird in Kopfzeile und Dialog angezeigt.
+  geht es ohne Weckwort weiter. Sprachschwelle, Stille, Mindestlänge und maximale Äußerungsdauer sind ebenfalls
+  Schieberegler (0.11.21). Eine gestörte Spracherkennung wird in Kopfzeile und Dialog angezeigt.
   Spricht der Geist über diesen Browser, erscheint unter den Pegeln ein Gesicht aus Lichtlinien, das sich mit der Stimme bewegt.
 - **Gespräch im Takt (0.11.7):** An die Spracherkennung geht nur, was eine Stimme enthält (Silero, lokal) – aus Geräuschen
   erfindet Whisper sonst Texte wie „Untertitelung des ZDF“. Mehrere Sätze ergeben eine Antwort, die Sprachausgabe fällt

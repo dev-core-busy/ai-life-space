@@ -608,14 +608,26 @@
           <label>Browser hat Vorrang</label><input name="browser_vorrang" type="checkbox" title="Solange ein Browser als Mikrofon verbunden ist, liefert er den Ton">
           <label>Gerät</label><input name="geraet" placeholder="default oder hw:0">
           <label>Dauerhaft zuhören</label><input name="zuhoeren" type="checkbox">
-          <label>Sprachschwelle (Pegel)</label><input name="sprach_schwelle" type="number">
-          <label>Stille beendet Äußerung (ms)</label><input name="stille_ms" type="number">
-          <label>Mindestlänge Sprache (ms)</label><input name="min_sprache_ms" type="number">
-          <label>Max. Äußerung (s)</label><input name="max_aeusserung_s" type="number">
+          <label>Sprachschwelle (Pegel)</label>
+          <div><div class="row"><input name="sprach_schwelle" type="range" min="50" max="5000" step="50" value="500" data-einheit="" style="flex:1"
+              title="RMS-Pegel, ab dem Ton als Sprache gilt"><b class="regler-wert" style="min-width:64px;text-align:right"></b></div>
+            <div class="muted">Höher = Geräusche lösen seltener aus, leise Sprache geht eher verloren. Den aktuellen Pegel zeigt die Zeile oben.</div></div>
+          <label>Stille beendet Äußerung (ms)</label>
+          <div><div class="row"><input name="stille_ms" type="range" min="200" max="3000" step="50" value="800" data-einheit="ms" style="flex:1"
+              title="So lange Stille beendet eine Äußerung"><b class="regler-wert" style="min-width:64px;text-align:right"></b></div>
+            <div class="muted">Kürzer = schnellere Antwort, aber Denkpausen zerschneiden den Satz.</div></div>
+          <label>Mindestlänge Sprache (ms)</label>
+          <div><div class="row"><input name="min_sprache_ms" type="range" min="50" max="2000" step="50" value="300" data-einheit="ms" style="flex:1"
+              title="Kürzere Geräusche werden verworfen"><b class="regler-wert" style="min-width:64px;text-align:right"></b></div>
+            <div class="muted">Länger = Klopfen und Husten werden ignoriert, kurze Antworten wie „ja“ eher auch.</div></div>
+          <label>Max. Äußerung (s)</label>
+          <div><div class="row"><input name="max_aeusserung_s" type="range" min="5" max="120" step="1" value="30" data-einheit="s" style="flex:1"
+              title="Danach wird die Äußerung auch ohne Pause beendet"><b class="regler-wert" style="min-width:64px;text-align:right"></b></div>
+            <div class="muted">Obergrenze, falls Dauergeräusch (Radio, Lüfter) nie als Stille erkannt wird.</div></div>
           <label>Weckwort</label><input name="weckwort" placeholder="z. B. jarvis" title="Gleich klingende Schreibweisen zählen mit (Kyma = Kima). Mehrere Weckwörter mit Komma trennen.">
           <label>Weckwort-Ähnlichkeit</label>
           <div><div class="row"><input name="weckwort_aehnlichkeit" type="range" min="0.5" max="1" step="0.05" value="1" style="flex:1"
-              title="Wie ähnlich ein gehörtes Wort dem Weckwort klingen muss"><b id="ww-wert" style="min-width:48px;text-align:right">100 %</b></div>
+              title="Wie ähnlich ein gehörtes Wort dem Weckwort klingen muss"><b id="ww-wert" style="min-width:64px;text-align:right">100 %</b></div>
             <div class="muted" id="ww-hinweis"></div></div>
           <label>Weckwort testen</label>
           <div><div class="row"><button type="button" class="btn primary" id="ww-test">Jetzt testen</button>
@@ -623,7 +635,7 @@
             <div id="ww-ergebnis" style="margin-top:6px"></div></div>
           <label>Gespräch ohne Weckwort fortsetzen</label>
           <div><div class="row"><input name="gespraech_nachlauf_s" type="range" min="1" max="60" step="1" value="10" style="flex:1"
-              title="So lange nach einer gesprochenen Antwort des Geists geht es ohne Weckwort weiter"><b id="nl-wert" style="min-width:48px;text-align:right">10 s</b></div>
+              title="So lange nach einer gesprochenen Antwort des Geists geht es ohne Weckwort weiter"><b id="nl-wert" style="min-width:64px;text-align:right">10 s</b></div>
             <div class="muted">So lange nach jeder gesprochenen Antwort darfst du ohne Weckwort weitersprechen. Läuft im
               Hintergrund Radio, kann es in dieser Zeit als Folgefrage durchrutschen – dann kürzer stellen.</div></div>
         </form>
@@ -1452,9 +1464,29 @@ function fillForm(form, data) {
   for (const el of form.elements) {
     if (!(el.name in data)) continue;
     if (el.type === "checkbox") el.checked = !!data[el.name];
+    else if (el.type === "range") {
+      // Gespeicherte Werte außerhalb des Reglerbereichs nicht stillschweigend abschneiden
+      const w = Number(data[el.name]);
+      if (Number.isFinite(w)) {
+        if (w > Number(el.max)) el.max = w;
+        if (w < Number(el.min)) el.min = w;
+        el.value = w;
+      }
+    }
     else if (el.type !== "password") el.value = data[el.name] ?? "";
   }
+  reglerWerte(form);
 }
+// Schieberegler mit data-einheit zeigen ihren Wert im folgenden <b class="regler-wert">
+function reglerWerte(root) {
+  root.querySelectorAll('input[type="range"][data-einheit]').forEach(r => {
+    const b = r.parentElement.querySelector(".regler-wert");
+    if (b) b.textContent = `${Number(r.value).toLocaleString("de-DE")}${r.dataset.einheit ? " " + r.dataset.einheit : ""}`;
+  });
+}
+document.addEventListener("input", e => {
+  if (e.target.matches?.('input[type="range"][data-einheit]')) reglerWerte(e.target.parentElement);
+});
 function readForm(form) {
   const o = {};
   for (const el of form.elements) {
@@ -2220,6 +2252,7 @@ $("#ww-test").onclick = async () => {
   }
 };
 wwRegler();
+reglerWerte(document);
 document.querySelectorAll("[data-save]").forEach(b => b.onclick = async () => {
   const sec = b.dataset.save, v = readForm($(`form[data-hw="${sec}"]`));
   if (await act(() => rpc("config.set", {[sec]: v}), "Gespeichert")) loadHardware();
