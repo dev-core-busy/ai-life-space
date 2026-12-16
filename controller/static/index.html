@@ -650,8 +650,14 @@
           <label>Quelle</label><select name="quelle"><option value="sim">Simulation</option><option value="alsa">ALSA</option><option value="pulse">PulseAudio/PipeWire</option><option value="browser">Browser (Weboberfläche)</option></select>
           <label>Browser hat Vorrang</label><input name="browser_vorrang" type="checkbox" title="Solange ein Browser als Lautsprecher verbunden ist, spielt er ab">
           <label>Gerät</label><input name="geraet" placeholder="default">
-          <label>Lautstärke (1.0 = 100 %)</label><input name="lautstaerke" type="number" step="0.05" min="0" max="2">
-          <label>Höchste Lautstärke</label><input name="max_lautstaerke" type="number" step="0.05" min="0" max="2">
+          <label>Lautstärke</label>
+          <div><div class="row"><input name="lautstaerke" type="range" min="0" max="2" step="0.05" value="1" data-einheit="%" data-faktor="100" style="flex:1"
+              title="Grundlautstärke aller Wiedergaben (100 % = unverändert)"><b class="regler-wert" style="min-width:64px;text-align:right"></b></div>
+            <div class="muted">Grundlautstärke für alles, was abgespielt wird. Über 100 % wird verstärkt und kann übersteuern.</div></div>
+          <label>Höchste Lautstärke</label>
+          <div><div class="row"><input name="max_lautstaerke" type="range" min="0" max="2" step="0.05" value="1.5" data-einheit="%" data-faktor="100" style="flex:1"
+              title="Obergrenze, auch wenn ein Skript lauter abspielen will"><b class="regler-wert" style="min-width:64px;text-align:right"></b></div>
+            <div class="muted">Obergrenze: Auch wenn ein Skript lauter abspielen will, wird es nie lauter als dieser Wert.</div></div>
         </form>
         <div class="row" style="margin-top:12px"><button class="btn primary" data-save="lautsprecher">Speichern</button></div>
       </div>
@@ -1477,11 +1483,12 @@ function fillForm(form, data) {
   }
   reglerWerte(form);
 }
-// Schieberegler mit data-einheit zeigen ihren Wert im folgenden <b class="regler-wert">
+// Schieberegler mit data-einheit (und optional data-faktor) zeigen ihren Wert im folgenden <b class="regler-wert">
 function reglerWerte(root) {
   root.querySelectorAll('input[type="range"][data-einheit]').forEach(r => {
     const b = r.parentElement.querySelector(".regler-wert");
-    if (b) b.textContent = `${Number(r.value).toLocaleString("de-DE")}${r.dataset.einheit ? " " + r.dataset.einheit : ""}`;
+    const w = Math.round(Number(r.value) * Number(r.dataset.faktor || 1) * 1000) / 1000;  // data-faktor: z. B. 100 für Prozent
+    if (b) b.textContent = `${w.toLocaleString("de-DE")}${r.dataset.einheit ? " " + r.dataset.einheit : ""}`;
   });
 }
 document.addEventListener("input", e => {
