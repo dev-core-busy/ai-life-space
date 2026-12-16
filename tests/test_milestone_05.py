@@ -195,6 +195,60 @@ def test_weckwort_aehnlichkeit_einstellen(make_config, tmp_path):
         settings.save(cfg, {"mikrofon": {"weckwort_aehnlichkeit": 0.2}})
 
 
+def test_gespraech_nachlauf_einstellen(make_config, tmp_path):
+    from controller import settings
+    assert MikrofonConfig().gespraech_nachlauf_s == 10
+    for falsch in (0, 61, "zehn", True):
+        with pytest.raises(ValueError, match="gespraech_nachlauf_s"):
+            MikrofonConfig(gespraech_nachlauf_s=falsch)
+    cfg = make_config()
+    cfg.config_path, cfg.secrets_path = tmp_path / "controller.toml", tmp_path / "secrets.toml"
+    hw = settings.save(cfg, {"mikrofon": {"gespraech_nachlauf_s": 25}})[4]
+    assert hw.mikrofon.gespraech_nachlauf_s == 25 and "gespraech_nachlauf_s = 25" in cfg.config_path.read_text()
+
+
+def test_folgefrage_ohne_weckwort_nur_kurz_nach_gesprochener_antwort(tmp_path):
+    """Nach einer gesprochenen Antwort geht das Gespräch ``gespraech_nachlauf_s`` ohne Weckwort weiter – danach,
+    oder ohne vorherige Antwort, zählt nur Gesagtes mit Weckwort."""
+    from controller.hardware import HardwareHub
+
+    async def go():
+        gesendet = []
+
+        async def publish(topic, data):
+            gesendet.append((topic, data))
+        hub = HardwareHub(HardwareConfig(mikrofon=MikrofonConfig(aktiv=True, quelle="sim", weckwort="Kyma",
+                                                                 gespraech_nachlauf_s=10),
+                                         stt=STTConfig(anbieter="lokal")), tmp_path, publish=publish)
+        text = {"t": ""}
+
+        async def erkennen(pcm, sprache):
+            return text["t"]
+        hub.stt._lokal_erkennen = erkennen
+
+        async def sag(t, vor_s=None):
+            text["t"] = t
+            if vor_s is not None:
+                hub.lautsprecher.sprache_ende = time.monotonic() - vor_s - 0.5   # Äußerung dauert 0,5 s
+            gesendet.clear()
+            await hub._utterance(tone(0.5))
+            return next(d for top, d in gesendet if top == "mikrofon.transkript"), [top for top, _ in gesendet]
+
+        d, _ = await sag("Wie spät ist es?")                       # nie gesprochen: Weckwort nötig
+        assert d["angesprochen"] is False and d["folgefrage"] is False and d["weckwort_noetig"] is True
+        d, topics = await sag("Und morgen?", vor_s=3)               # 3 s nach der Antwort: Folgefrage
+        assert d["angesprochen"] is True and d["folgefrage"] is True and "mikrofon.weckwort" not in topics
+        d, _ = await sag("Und übermorgen?", vor_s=15)               # zu spät
+        assert d["angesprochen"] is False and d["folgefrage"] is False
+        d, topics = await sag("Kyma, hallo")                        # Weckwort: keine Folgefrage, eigenes Ereignis
+        assert d["angesprochen"] is True and d["folgefrage"] is False and "mikrofon.weckwort" in topics
+        hub.cfg.mikrofon.weckwort = ""
+        d, _ = await sag("Ohne Weckwort eingestellt", vor_s=3)      # ohne Weckwort gibt es keine Folgefragen
+        assert d["folgefrage"] is False and d["weckwort_noetig"] is False
+        await hub.stop()
+    run(go())
+
+
 def test_weckwort_noetig_und_entfernen():
     assert weckwort_noetig("Kyma") and weckwort_noetig("Kyma, jarvis")
     assert not weckwort_noetig("") and not weckwort_noetig(" , ") and not weckwort_noetig(None)
@@ -272,6 +326,36 @@ def test_listening_events_and_wakeword(hw):
         transkript = next(e for e in admin.call("events.recent", {"limit": 50}) if e["topic"] == "mikrofon.transkript")
         assert transkript["von"] == "controller"
         assert transkript["data"]["angesprochen"] is True and transkript["data"]["weckwort_noetig"] is True
+    finally:
+        admin.close()
+
+
+def test_weckwort_test_ueber_das_mikrofon(hw):
+    """„Jetzt testen“: hört auch ohne „dauerhaft zuhören“ zu, bis das Weckwort fällt – Skripte bekommen nichts davon."""
+    rc = hw(mikrofon=MikrofonConfig(aktiv=True, quelle="sim", stille_ms=300, weckwort="Kyma"),
+            stt=STTConfig(anbieter="fake"))
+    admin = Client(str(rc.cfg.admin_socket))
+    try:
+        # die Simulation „spricht“ Töne, die fake-STT schreibt „Erkannt: … Sekunden“
+        r = admin.call("mikrofon.weckwort_test", {"sekunden": 15, "weckwort": "erkannt"}, 30)
+        assert r["erkannt"] and r["gehoert"][-1]["text"].startswith("Erkannt") and r["gehoert"][-1]["aehnlichkeit"] == 1.0
+        r = admin.call("mikrofon.weckwort_test", {"sekunden": 5, "aehnlichkeit": 1.0}, 30)    # „Kyma“ fällt nie
+        assert not r["erkannt"] and r["sekunden"] == 5
+        topics = {e["topic"] for e in admin.call("events.recent", {"limit": 200})}
+        assert not topics & {"mikrofon.sprache", "mikrofon.transkript", "mikrofon.weckwort"}
+        assert rc.controller.hardware.mikrofon.test_lauscher == 0
+    finally:
+        admin.close()
+
+
+def test_weckwort_test_meldet_fehlende_voraussetzungen(hw):
+    rc = hw(mikrofon=MikrofonConfig(aktiv=True, quelle="browser", weckwort="Kyma"), stt=STTConfig(anbieter="fake"))
+    admin = Client(str(rc.cfg.admin_socket))
+    try:
+        with pytest.raises(LifespaceError, match="Kein Browser als Mikrofon verbunden.*Kopfzeile"):
+            admin.call("mikrofon.weckwort_test", {"sekunden": 5})
+        with pytest.raises(LifespaceError, match="Zahl"):
+            admin.call("mikrofon.weckwort_test", {"aehnlichkeit": "viel"})
     finally:
         admin.close()
 

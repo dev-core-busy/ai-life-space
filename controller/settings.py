@@ -26,7 +26,8 @@ MOUNT_FIELDS = ("aktiv", "typ", "quelle", "optionen")
 MOUNT_SECRETS = ("benutzer", "passwort", "domain")
 HW_SECTIONS = {
     "mikrofon": ("aktiv", "quelle", "geraet", "zuhoeren", "sprach_schwelle", "stille_ms", "min_sprache_ms",
-                 "max_aeusserung_s", "weckwort", "weckwort_aehnlichkeit", "browser_vorrang"),
+                 "max_aeusserung_s", "weckwort", "weckwort_aehnlichkeit", "gespraech_nachlauf_s",
+                 "browser_vorrang"),
     "kamera": ("aktiv", "quelle", "geraet", "breite", "hoehe", "fps", "qualitaet", "bewegung",
                "bewegung_schwelle", "bewegung_pause_s", "browser_vorrang"),
     "lautsprecher": ("aktiv", "quelle", "geraet", "lautstaerke", "max_lautstaerke", "browser_vorrang"),

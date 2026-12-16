@@ -618,9 +618,14 @@
               title="Wie ähnlich ein gehörtes Wort dem Weckwort klingen muss"><b id="ww-wert" style="min-width:48px;text-align:right">100 %</b></div>
             <div class="muted" id="ww-hinweis"></div></div>
           <label>Weckwort testen</label>
-          <div><div class="row"><input id="ww-text" placeholder="Satz eingeben, z. B. „Kima, wie spät ist es?“" style="flex:1">
-              <button type="button" class="btn" id="ww-pruefen">Prüfen</button></div>
+          <div><div class="row"><button type="button" class="btn primary" id="ww-test">Jetzt testen</button>
+              <span class="muted" id="ww-status">Klicken, dann das Weckwort ins Mikrofon sprechen – der Geist antwortet während des Tests nicht.</span></div>
             <div id="ww-ergebnis" style="margin-top:6px"></div></div>
+          <label>Gespräch ohne Weckwort fortsetzen</label>
+          <div><div class="row"><input name="gespraech_nachlauf_s" type="range" min="1" max="60" step="1" value="10" style="flex:1"
+              title="So lange nach einer gesprochenen Antwort des Geists geht es ohne Weckwort weiter"><b id="nl-wert" style="min-width:48px;text-align:right">10 s</b></div>
+            <div class="muted">So lange nach jeder gesprochenen Antwort darfst du ohne Weckwort weitersprechen. Läuft im
+              Hintergrund Radio, kann es in dieser Zeit als Folgefrage durchrutschen – dann kürzer stellen.</div></div>
         </form>
         <div class="row" style="margin-top:12px"><button class="btn primary" data-save="mikrofon">Speichern</button></div>
       </div>
@@ -2160,39 +2165,60 @@ async function loadHardware() {
   if (c) document.querySelectorAll("form[data-hw]").forEach(f => fillForm(f, c[f.dataset.hw] || {}));
   if (c) wwRegler();
 }
-// Weckwort: Ähnlichkeit per Schieberegler, Wirkung sofort am Testsatz sichtbar (Formularwerte, noch ungespeichert)
+// Weckwort: Ähnlichkeit per Schieberegler, Test über das Mikrofon (Formularwerte, noch ungespeichert)
 const wwForm = () => $('form[data-hw="mikrofon"]');
-function wwErgebnisHtml(r) {
+let wwGehoert = [];                      // Gehörtes des letzten Tests – der Regler bewertet es sofort neu
+function wwZeile(r) {
   if (!r.eingestellt) return '<span class="muted">Kein Weckwort eingestellt – dann gilt jede Äußerung als an den Geist gerichtet.</span>';
   const proz = Math.round(Number(r.aehnlichkeit) * 100), schwelle = Math.round(Number(r.schwelle) * 100);
-  const bester = r.gehoert ? `ähnlichstes Wort „${esc(r.gehoert)}“ (${proz} %${r.weckwort ? `, zu „${esc(r.weckwort)}“` : ""})` : "kein Wort";
-  return r.erkannt
-    ? `<span class="badge ok">erkannt</span> ${bester} – mindestens ${schwelle} % nötig`
-    : `<span class="badge err">nicht erkannt</span> ${bester} – mindestens ${schwelle} % nötig`;
+  const bester = r.gehoert ? `ähnlichstes Wort „${esc(r.gehoert)}“ ${proz} %` : "kein Wort";
+  return `<span class="badge ${r.erkannt ? "ok" : "err"}">${r.erkannt ? "erkannt" : "nicht erkannt"}</span>
+    „${esc(r.text)}“ <span class="muted">– ${bester}, nötig ${schwelle} %</span>`;
+}
+function wwZeigen() {
+  $("#ww-ergebnis").innerHTML = wwGehoert.map(r => `<div style="margin-top:4px">${wwZeile(r)}</div>`).join("");
 }
 let wwTimer = null, wwNr = 0;
-async function wwPruefen() {
-  const text = $("#ww-text").value.trim(), f = wwForm();
-  if (!text) { $("#ww-ergebnis").innerHTML = ""; return; }
-  const nr = ++wwNr;
+async function wwNeuBewerten() {        // Regler/Weckwort geändert: Gehörtes mit den neuen Werten bewerten
+  if (!wwGehoert.length) return;
+  const f = wwForm(), nr = ++wwNr;
   try {
-    const r = await rpc("mikrofon.weckwort_pruefen", {text, weckwort: f.weckwort.value, aehnlichkeit: Number(f.weckwort_aehnlichkeit.value)});
-    if (nr === wwNr) $("#ww-ergebnis").innerHTML = wwErgebnisHtml(r);
-  } catch (e) { if (nr === wwNr) $("#ww-ergebnis").textContent = String(e.message || e); }
+    const neu = await Promise.all(wwGehoert.map(g => rpc("mikrofon.weckwort_pruefen",
+      {text: g.text, weckwort: f.weckwort.value, aehnlichkeit: Number(f.weckwort_aehnlichkeit.value)})));
+    if (nr === wwNr) { wwGehoert = wwGehoert.map((g, i) => ({...neu[i], text: g.text})); wwZeigen(); }
+  } catch (e) { /* nächster Versuch beim nächsten Verschieben */ }
 }
 function wwRegler() {
-  const v = Math.round(Number(wwForm().weckwort_aehnlichkeit.value) * 100);
+  const f = wwForm(), v = Math.round(Number(f.weckwort_aehnlichkeit.value) * 100);
   $("#ww-wert").textContent = `${v} %`;
   $("#ww-hinweis").textContent = v >= 100 ? "Nur gleich klingend (Kyma = Kima, Küma) – am sichersten gegen Fehlalarme."
     : v >= 80 ? "Erkennt auch leicht verhörte Wörter – vereinzelt Fehlalarme (z. B. „Klima“ bei 80 %)."
     : "Sehr großzügig – auch deutlich andere Wörter wecken den Geist, Radio und Fernseher eingeschlossen.";
-  clearTimeout(wwTimer); wwTimer = setTimeout(wwPruefen, 200);
+  $("#nl-wert").textContent = `${f.gespraech_nachlauf_s.value} s`;
+  clearTimeout(wwTimer); wwTimer = setTimeout(wwNeuBewerten, 200);
 }
 wwForm().weckwort_aehnlichkeit.addEventListener("input", wwRegler);
-wwForm().weckwort.addEventListener("input", () => { clearTimeout(wwTimer); wwTimer = setTimeout(wwPruefen, 300); });
-$("#ww-text").addEventListener("input", () => { clearTimeout(wwTimer); wwTimer = setTimeout(wwPruefen, 300); });
-$("#ww-text").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); wwPruefen(); } });
-$("#ww-pruefen").onclick = wwPruefen;
+wwForm().gespraech_nachlauf_s.addEventListener("input", wwRegler);
+wwForm().weckwort.addEventListener("input", () => { clearTimeout(wwTimer); wwTimer = setTimeout(wwNeuBewerten, 300); });
+$("#ww-test").onclick = async () => {
+  const f = wwForm(), b = $("#ww-test"), sekunden = 20;
+  b.disabled = true; wwGehoert = []; wwZeigen();
+  const ende = Date.now() + sekunden * 1000;
+  const uhr = setInterval(() => {
+    $("#ww-status").textContent = `Höre zu – sprich jetzt das Weckwort („${f.weckwort.value || "–"}“) … noch ${Math.max(0, Math.ceil((ende - Date.now()) / 1000))} s`;
+  }, 250);
+  try {
+    const r = await rpc("mikrofon.weckwort_test", {sekunden, weckwort: f.weckwort.value, aehnlichkeit: Number(f.weckwort_aehnlichkeit.value)});
+    wwGehoert = r.gehoert; wwZeigen();
+    $("#ww-status").textContent = r.erkannt ? "Weckwort erkannt." : r.gehoert.length
+      ? `Weckwort nicht erkannt – ${r.gehoert.length} Äußerung${r.gehoert.length > 1 ? "en" : ""} gehört (Regler verschieben bewertet sie neu).`
+      : `In ${r.sekunden} s nichts verstanden${r.fehler ? " – " + r.fehler : " – Pegel und Sprachschwelle prüfen"}.`;
+  } catch (e) {
+    $("#ww-status").textContent = String(e.message || e);
+  } finally {
+    clearInterval(uhr); b.disabled = false;
+  }
+};
 wwRegler();
 document.querySelectorAll("[data-save]").forEach(b => b.onclick = async () => {
   const sec = b.dataset.save, v = readForm($(`form[data-hw="${sec}"]`));
@@ -2210,8 +2236,7 @@ $("#hw-mic-test").onclick = async () => {
   if (!r) return $("#hw-mic-res").textContent = "";
   const a = $("#hw-audio"); a.src = "data:audio/wav;base64," + r.wav_base64; a.style.display = "block";
   $("#hw-mic-res").innerHTML = `Pegel ${r.pegel}` + (r.text !== undefined ? ` · erkannt: <b>${esc(r.text || "(nichts)")}</b>` : " · kein STT eingerichtet")
-    + (r.text && r.weckwort ? `<div style="margin-top:4px">Weckwort: ${wwErgebnisHtml(r.weckwort)}</div>` : "");
-  if (r.text) $("#ww-text").value = r.text;            // gleich mit dem Regler nachjustieren
+    + (r.text && r.weckwort ? `<div style="margin-top:4px">Weckwort: ${wwZeile({...r.weckwort, text: r.text})}</div>` : "");
 };
 $("#hw-stt-cert").onclick = async () => {
   const url = ($("#hw-stt-cert").closest("form")?.url?.value || "").trim();

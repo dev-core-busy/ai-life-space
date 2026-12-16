@@ -627,6 +627,18 @@ def test_mit_weckwort_zaehlt_nur_gesagtes_mit_weckwort(geist):
         g.eingang.get_nowait()
 
 
+def test_folgefrage_kurz_nach_der_antwort_braucht_kein_weckwort(geist):
+    g = geist
+    ev = {"topic": "mikrofon.transkript", "data": {"text": "Und morgen?", "angesprochen": True, "folgefrage": True,
+                                                   "weckwort_noetig": True}}
+    g.einlassen(ev)
+    assert g.eingang.qsize() == 1 and g.gespraech_wartet()
+    k = g.kandidat(g.eingang.get_nowait())
+    assert k["typ"] == "dialog" and k["basis"] == 1.0 and g.gesprochen_an_mich(k)
+    g.einlassen({**ev, "data": {**ev["data"], "folgefrage": "ja"}})        # nur echtes True zählt
+    assert g.eingang.empty()
+
+
 def test_transkript_wird_im_gespraech_zum_dialog(geist):
     g = geist
     k = g.kandidat({"topic": "mikrofon.transkript", "data": {"text": "Wie spät ist es?"}})

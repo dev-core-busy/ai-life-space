@@ -69,7 +69,7 @@ def kandidat(ev: dict) -> dict:
     typ, basis = WAHRNEHMUNG.get(ev["topic"], ("wahrnehmung", 0.3))
     if ev["topic"].startswith("mikrofon."):
         d = {**d, "kanal": "sprache"}
-        if ev["topic"] == "mikrofon.transkript" and gespraech_aktiv():
+        if folgefrage(ev) or (ev["topic"] == "mikrofon.transkript" and gespraech_aktiv()):
             typ, basis = "dialog", 1.0                 # im Gespräch: jede Äußerung ist an den Geist gerichtet
     if ev["topic"] == "ziel.neu" and not d.get("text") and d.get("key"):
         d = {**d, "text": ((lifespace.memory.get(str(d["key"]), {}, geteilt=True) or {}).get("text") or "")}
@@ -113,13 +113,19 @@ def anwesenheit() -> dict:
 
 
 def einlassen(ev: dict):
-    """Ist ein Weckwort eingestellt, ist nur Gesagtes MIT Weckwort an mich gerichtet (kommt als
-    ``mikrofon.weckwort``). Alles andere – Radio, Fernseher, Gespräche im Raum – wird weder beantwortet noch
-    weitergedacht: Kamera und letzte Antwort sagen nichts darüber, wer gerade spricht."""
+    """Ist ein Weckwort eingestellt, ist nur an mich gerichtet: Gesagtes MIT Weckwort (kommt als
+    ``mikrofon.weckwort``) und Folgefragen, die der Controller kurz nach meiner gesprochenen Antwort gehört hat
+    (``folgefrage``, Einstellung „Gespräch ohne Weckwort fortsetzen“). Alles andere – Radio, Fernseher, Gespräche
+    im Raum – wird weder beantwortet noch weitergedacht."""
     d = ev.get("data") if isinstance(ev.get("data"), dict) else {}
-    if ev.get("topic") == "mikrofon.transkript" and d.get("weckwort_noetig"):
+    if ev.get("topic") == "mikrofon.transkript" and d.get("weckwort_noetig") and d.get("folgefrage") is not True:
         return
     eingang.put(ev)
+
+
+def folgefrage(ev: dict) -> bool:
+    d = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+    return ev.get("topic") == "mikrofon.transkript" and d.get("folgefrage") is True
 
 
 def gespraech_aktiv() -> bool:
@@ -163,7 +169,7 @@ def gespraech_wartet() -> bool:
         wartend = list(eingang.queue)
     return any(ev["_k"]["typ"] == "dialog" if "_k" in ev else
                ev.get("topic") in ("dialog.eingabe", "mikrofon.weckwort")
-               or (ev.get("topic") == "mikrofon.transkript" and gespraech_aktiv()) for ev in wartend)
+               or folgefrage(ev) or (ev.get("topic") == "mikrofon.transkript" and gespraech_aktiv()) for ev in wartend)
 
 
 def denken_melden(text: str, person: str, gesprochen: bool):

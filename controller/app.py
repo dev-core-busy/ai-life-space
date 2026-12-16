@@ -877,6 +877,7 @@ class Controller:
             "kamera.foto": self._hw_foto,
             "mikrofon.test": self._a_mic_test,
             "mikrofon.weckwort_pruefen": self._a_weckwort_pruefen,
+            "mikrofon.weckwort_test": self._a_weckwort_test,
             "lautsprecher.testton": self._a_testtone,
             "lautsprecher.stopp": self._a_speaker_stop,
             "lautsprecher.sagen": self._hw_sagen,
@@ -927,6 +928,37 @@ class Controller:
         schwelle = min(1.0, max(0.5, schwelle))
         return {**weckwort_treffer(text, weckwort), "schwelle": schwelle, "eingestellt": bool(weckwort.strip()),
                 "erkannt": weckwort_gefunden(text, weckwort, schwelle)}
+
+    WECKWORT_TEST_S = (5, 60, 20)                # kürzester, längster, Standard
+
+    async def _a_weckwort_test(self, ctx, params):
+        """Weckwort-Test über das Mikrofon: hört zu, bis das Weckwort gesprochen wird oder die Zeit um ist. Das Gehörte
+        geht nur an den Test (der Geist antwortet nicht). Bewertet wird mit den Formularwerten."""
+        kurz, lang, std = self.WECKWORT_TEST_S
+        try:
+            sekunden = min(lang, max(kurz, float(params.get("sekunden") or std)))
+        except (TypeError, ValueError):
+            sekunden = std
+        self._weckwort_bewerten("", params)            # ungültige Formularwerte vor dem Lauschen melden
+        gehoert: list[dict] = []
+        loop = asyncio.get_running_loop()
+        try:
+            async with self.hardware.test_lauschen() as q:
+                ende = loop.time() + sekunden
+                while (rest := ende - loop.time()) > 0:
+                    try:
+                        text = await asyncio.wait_for(q.get(), rest)
+                    except asyncio.TimeoutError:
+                        break
+                    if not text:
+                        continue
+                    gehoert.append({"text": text, **self._weckwort_bewerten(text, params)})
+                    if gehoert[-1]["erkannt"]:
+                        break
+        except HardwareError as exc:
+            raise self._hw(exc) from exc
+        return {"sekunden": sekunden, "gehoert": gehoert, "erkannt": any(g["erkannt"] for g in gehoert),
+                "fehler": self.hardware.mikrofon.fehler}
 
     async def _a_weckwort_pruefen(self, ctx, params):
         """Weckwort-Erkennung an einem Satz ausprobieren (Oberfläche: Konfiguration → Hardware → Mikrofon)."""
