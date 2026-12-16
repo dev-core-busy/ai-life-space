@@ -62,7 +62,7 @@ Der Controller läuft auf dem Host-System (außerhalb der Sandbox) als eigener B
    * Konfigurierbar: API-Endpunkt (z. B. OpenAI-kompatibel, Anthropic, lokales Ollama/vLLM), API-Key, Modellname, System-Prompt, Temperatur sowie Token-/Rate-Limits pro Zeitraum.
    * Unterstützt Streaming und Tool-Calling.
    * **Vision:** `sdk.llm.see(frame, prompt)` schickt ein Kamerabild an dasselbe LLM (es muss multimodal sein).
-   * **Embeddings** über dasselbe LLM, sofern der Endpunkt sie anbietet.
+   * **Embeddings** über dasselbe LLM, sofern der Endpunkt sie anbietet – sonst (umgesetzt in 0.11.33) über ein lokales Modell im Controller (multilingual-e5-small, fester Katalog mit Prüfsumme) für die semantische Gedächtnissuche.
    * Die Auswertung von Audio- und Videodaten erfolgt vorerst ausschließlich über dieses LLM (bzw. für Sprache über das STT).
 2. **Mikrofon:**
    * Controller öffnet das konfigurierte Audio-Eingabegerät (ALSA/PulseAudio/PipeWire-Device, Abtastrate, Aufnahmedauer/-stream) genau einmal und verteilt die Daten an alle abonnierenden Skripte.

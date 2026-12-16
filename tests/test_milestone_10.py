@@ -211,7 +211,7 @@ def test_tagesgrenze_ist_einstellung_und_wird_im_controller_durchgesetzt(ext, tm
     ext.cfg.secrets_path = tmp_path / "secrets.toml"
     admin = Client(str(ext.cfg.admin_socket))
     try:
-        assert admin.call("config.get")["geist"] == {"eigene_ziele_pro_tag": 10}
+        assert admin.call("config.get")["geist"] == {"eigene_ziele_pro_tag": 10, "semantische_suche": False}
         assert admin.call("config.set", {"geist": {"eigene_ziele_pro_tag": 3}})["geist"]["eigene_ziele_pro_tag"] == 3
         assert kg.eigene_ziele_pro_tag() == 3
         tag = f"metrik:eigene_ziele:test-{uuid.uuid4().hex}"

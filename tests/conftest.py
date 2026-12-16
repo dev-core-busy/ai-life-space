@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "sdk"))
 
-from controller.config import Config, LLMConfig, LLMLimits  # noqa: E402
+from controller.config import Config, GeistConfig, LLMConfig, LLMLimits  # noqa: E402
 from controller.internet import InternetConfig  # noqa: E402
 
 
@@ -42,6 +42,16 @@ def toene_gelten_als_stimme(monkeypatch):
     monkeypatch.setattr("controller.hardware.nur_stimme", lambda pcm: pcm)
 
 
+@pytest.fixture(autouse=True)
+def keine_einbettungsschleife(monkeypatch):
+    """Tests laden nie Modelle: die Hintergrundschleife der semantischen Suche läuft nicht (auch nicht, wenn ein
+    Test die Geist-Einstellungen speichert und ``semantische_suche`` dabei auf den Standard „an“ fällt)."""
+    async def ruhe(self):
+        import asyncio
+        await asyncio.Event().wait()
+    monkeypatch.setattr("controller.einbettung.Einbettung.schleife", ruhe)
+
+
 @pytest.fixture
 def make_config(shared_data_dir):
     made = []
@@ -60,6 +70,7 @@ def make_config(shared_data_dir):
             llm=LLMConfig(provider="fake", limits=limits, **llm_overrides),
             # Tests laden keine Blocklisten aus dem Netz und fragen kein LLM nach Domains
             internet=InternetConfig(blocklisten=[], ki_bewertung=False),
+            geist=GeistConfig(semantische_suche=False),          # Tests laden kein Einbettungsmodell
         )
         cfg.life_space_dir.mkdir(parents=True)
         return cfg

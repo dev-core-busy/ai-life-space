@@ -4,6 +4,7 @@ Selbständerungen."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -12,7 +13,17 @@ import threading
 import time
 from pathlib import Path
 
+import numpy as np
+
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS einbettung (
+    script TEXT NOT NULL,
+    key TEXT NOT NULL,
+    modell TEXT NOT NULL,
+    pruefsumme TEXT NOT NULL,          -- des eingebetteten Textes: Zugriffe ändern „updated“, nicht den Inhalt
+    vektor BLOB NOT NULL,              -- float32, L2-normiert
+    PRIMARY KEY (script, key)
+);
 CREATE TABLE IF NOT EXISTS memory (
     script TEXT NOT NULL,
     key TEXT NOT NULL,
@@ -109,6 +120,13 @@ def suchwoerter(text: str) -> list[str]:
     return [_stamm(w) for w in re.findall(r"\w+", str(text or "").lower()) if len(w) > 1]
 
 
+def einbett_text(wert, maximal: int = 2000) -> str:
+    """Was von einem Gedächtniseintrag eingebettet wird: sein Text, sonst alle Texte darin."""
+    if isinstance(wert, dict) and isinstance(wert.get("text"), str):
+        return wert["text"].strip()[:maximal]
+    return " ".join(_texte(wert)).strip()[:maximal]
+
+
 def _texte(wert) -> list[str]:
     """Alle Texte eines gespeicherten Werts (verschachtelt) – ohne JSON-Syntax und Escapes."""
     if isinstance(wert, str):
@@ -135,6 +153,8 @@ class Store:
             self._db.execute("ALTER TABLE leinwand ADD COLUMN ersetzt TEXT")
         self._lock = threading.RLock()     # reentrant: mem_incr liest und schreibt unter einer Sperre
         self._such_cache: dict[tuple[str, str], tuple] = {}   # (ns, key) → (updated, Wortzähler, Länge)
+        self._emb: dict[str, dict] = {}       # ns → {"modell", "summen": {key: summe}, "vektoren": {key: np}, "matrix"}
+        self._emb_gesehen: dict[tuple[str, str], float] = {}  # (ns, key) → updated beim letzten Abgleich
 
     def _q(self, sql: str, args: tuple = ()) -> list[tuple]:
         with self._lock:
@@ -236,6 +256,91 @@ class Store:
             row = self._q("SELECT value FROM memory WHERE script=? AND key=?", (ns, key))
             if row:
                 out.append({"key": key, "value": json.loads(row[0][0]), "treffer": round(s, 4)})
+        return out
+
+    # ------------------------------------------------------------------ Einbettungen (semantische Suche)
+    def _emb_stand(self, ns: str, modell: str) -> dict:
+        stand = self._emb.get(ns)
+        if stand is None or stand["modell"] != modell:
+            summen, vektoren = {}, {}
+            for key, summe, blob in self._q("SELECT key, pruefsumme, vektor FROM einbettung WHERE script=? AND modell=?",
+                                            (ns, modell)):
+                summen[key] = summe
+                vektoren[key] = np.frombuffer(blob, dtype=np.float32)
+            stand = self._emb[ns] = {"modell": modell, "summen": summen, "vektoren": vektoren, "matrix": None}
+            self._emb_gesehen = {k: v for k, v in self._emb_gesehen.items() if k[0] != ns}
+        return stand
+
+    def emb_offen(self, ns: str, praefixe: tuple[str, ...], modell: str, limit: int = 64) -> list[tuple[str, str, str]]:
+        """Einträge, deren Text noch keinen (aktuellen) Vektor hat: ``[(key, text, pruefsumme)]``. Vektoren
+        gelöschter Einträge werden dabei entfernt."""
+        with self._lock:
+            stand = self._emb_stand(ns, modell)
+            zeilen = [(k, u) for k, u in self._db.execute("SELECT key, updated FROM memory WHERE script=?", (ns,))
+                      if k.startswith(praefixe)]
+            lebend = {k for k, _ in zeilen}
+            weg = [k for k in stand["summen"] if k not in lebend]
+            if weg:
+                self._db.executemany("DELETE FROM einbettung WHERE script=? AND key=?", [(ns, k) for k in weg])
+                for k in weg:
+                    stand["summen"].pop(k, None)
+                    stand["vektoren"].pop(k, None)
+                stand["matrix"] = None
+            offen = []
+            for key, updated in zeilen:
+                if self._emb_gesehen.get((ns, key)) == updated:
+                    continue
+                (wert,) = self._db.execute("SELECT value FROM memory WHERE script=? AND key=?", (ns, key)).fetchone()
+                text = einbett_text(json.loads(wert))
+                summe = hashlib.sha1(text.encode()).hexdigest()
+                if not text or stand["summen"].get(key) == summe:
+                    self._emb_gesehen[(ns, key)] = updated
+                    continue
+                offen.append((key, text, summe))
+                if len(offen) >= limit:
+                    break
+            return offen
+
+    def emb_setzen(self, ns: str, modell: str, eintraege: list[tuple[str, str, "np.ndarray"]]):
+        """``[(key, pruefsumme, vektor)]`` speichern."""
+        with self._lock:
+            stand = self._emb_stand(ns, modell)
+            zeilen = []
+            for key, summe, vektor in eintraege:
+                v = np.asarray(vektor, dtype=np.float32)
+                zeilen.append((ns, key, modell, summe, v.tobytes()))
+                stand["summen"][key] = summe
+                stand["vektoren"][key] = v
+                u = self._db.execute("SELECT updated FROM memory WHERE script=? AND key=?", (ns, key)).fetchone()
+                if u:
+                    self._emb_gesehen[(ns, key)] = u[0]
+            self._db.executemany("INSERT OR REPLACE INTO einbettung (script, key, modell, pruefsumme, vektor) "
+                                 "VALUES (?,?,?,?,?)", zeilen)
+            stand["matrix"] = None
+
+    def emb_anzahl(self, ns: str, modell: str) -> int:
+        with self._lock:
+            return len(self._emb_stand(ns, modell)["vektoren"])
+
+    def emb_suche(self, ns: str, praefix: str, modell: str, frage: "np.ndarray", limit: int = 30) -> list[tuple[str, float]]:
+        """Ähnlichste Einträge (Kosinus) zum Anfragevektor: ``[(key, aehnlichkeit)]``."""
+        with self._lock:
+            stand = self._emb_stand(ns, modell)
+            if stand["matrix"] is None:
+                keys = list(stand["vektoren"])
+                stand["matrix"] = (keys, np.stack([stand["vektoren"][k] for k in keys]) if keys
+                                   else np.zeros((0, len(frage)), dtype=np.float32))
+            keys, matrix = stand["matrix"]
+        if not keys:
+            return []
+        werte = matrix @ np.asarray(frage, dtype=np.float32)
+        reihenfolge = np.argsort(-werte)
+        out = []
+        for i in reihenfolge:
+            if keys[i].startswith(praefix or ""):
+                out.append((keys[i], float(werte[i])))
+                if len(out) >= limit:
+                    break
         return out
 
     def mem_kennung(self) -> dict:

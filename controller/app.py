@@ -21,6 +21,7 @@ from .approvals import ApprovalManager
 from .audit import Audit
 from .config import Config
 from .cron import naechster as naechster_lauf
+from .einbettung import Einbettung
 from .cron import parse as parse_cron
 from .events import EventBus, EventError, matches as topic_matches
 from .gitstore import GitError, LifeSpaceGit
@@ -71,6 +72,8 @@ class Controller:
         self.internet = InternetProxy(cfg.internet, cfg.data_dir, self.llm, self.approvals)
         self.hardware = HardwareHub(cfg.hardware, cfg.data_dir,
                                     publish=lambda t, d: self.events.publish(t, d, von="controller"))
+        self.einbettung = Einbettung(self.store, self.hardware.modelle,
+                                     aktiv=lambda: self.cfg.geist.semantische_suche and not self.pause)
         self.usage: dict[str, dict[str, float]] = {}   # Skript -> Schnittstelle -> letzte Nutzung
         self.updater = Updater(cfg.aktualisierung, HOME, ROOT,
                                publish=lambda t, d: self.events.publish(t, d, von="controller"))
@@ -124,6 +127,7 @@ class Controller:
         self._tasks.append(asyncio.create_task(self._dauerbetrieb(), name="dauerbetrieb"))
         self._tasks.append(asyncio.create_task(self._messreihen(), name="messreihen"))
         self._tasks.append(asyncio.create_task(self._vorgaben_pruefen(), name="vorgaben-pruefen"))
+        self._tasks.append(asyncio.create_task(self.einbettung.schleife(), name="einbettung"))
         self._tasks.append(asyncio.create_task(self.verbund.pruefschleife(), name="verbund"))
         self.internet.load_lists()
         if not self.pause:
@@ -144,6 +148,7 @@ class Controller:
         self.approvals.cancel_all()
         await self.sandbox.stop_all()
         await self.hardware.stop()
+        await self.einbettung.stop()
         await self.ipc.close()
         await self.admin.close()
         await self.llm.close()
@@ -692,8 +697,15 @@ class Controller:
         return self.store.mem_keys(self._ns(ctx, params), str(params.get("prefix") or ""))
 
     async def _mem_search(self, ctx, params):
-        return self.store.mem_search(self._ns(ctx, params), str(params.get("query") or ""),
-                                     int(params.get("limit") or 10), str(params.get("praefix") or ""))
+        """Stichwortsuche (BM25); mit ``semantisch`` zusätzlich nach Bedeutung (Einbettungen, ``einbettung.py``)."""
+        ns, query = self._ns(ctx, params), str(params.get("query") or "")
+        limit, praefix = int(params.get("limit") or 10), str(params.get("praefix") or "")
+        bm25 = await asyncio.to_thread(self.store.mem_search, ns, query, max(limit, 30), praefix)
+        if params.get("semantisch"):
+            gemischt = await self.einbettung.suchen(ns, query, limit, praefix, bm25)
+            if gemischt is not None:
+                return gemischt
+        return bm25[:limit]
 
     # Ereignisse
     async def _ev_publish(self, ctx, params):
@@ -949,6 +961,7 @@ class Controller:
             "geist.vorgabe_setzen": self._a_vorgabe_setzen,
             "geist.vorgabe_entfernen": self._a_vorgabe_entfernen,
             "geist.vorgaben_pruefen": self._a_vorgaben_pruefen,
+            "geist.einbettung": self._a_einbettung,
             "freigabe.offen": self._a_fg_pending,
             "freigabe.liste": self._a_fg_list,
             "freigabe.entscheiden": self._a_fg_decide,
@@ -1444,6 +1457,10 @@ class Controller:
                                          aktiv=None if aktiv is None else bool(aktiv))
         except VorgabeFehler as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
+
+    async def _a_einbettung(self, ctx, params):
+        """Stand der semantischen Gedächtnissuche (Modell, Anzahl Vektoren, Fehler)."""
+        return self.einbettung.status()
 
     async def _a_vorgaben_pruefen(self, ctx, params):
         """Erfüllungsstand jetzt prüfen (ohne 30-Minuten-Abstand)."""

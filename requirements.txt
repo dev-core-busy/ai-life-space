@@ -8,4 +8,6 @@ websockets>=13
 numpy>=2
 opencv-python-headless>=4.10   # Bildanalyse: Personen, Gesichter, Wiedererkennung
 faster-whisper>=1.1            # lokale Spracherkennung
+onnxruntime>=1.17              # Einbettungen für die Gedächtnissuche (kommt auch mit faster-whisper)
+tokenizers>=0.15               # dto.
 piper-tts>=1.3                 # Sprachausgabe (eigenes Programm, nur über die Kommandozeile genutzt)

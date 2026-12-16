@@ -9,6 +9,7 @@ Herkunft und Lizenzen:
   MIT bzw. Apache 2.0.  Stimmen „thorsten“ und „kerstin“ – Piper-Stimmen, Datensätze CC0.  faster-whisper – MIT.
   Stimme „caro“ – Pocket TTS von Kyutai: Programm MIT, Modell CC BY 4.0 (Namensnennung: Kyutai),
   Stimmvorlage „caro_davy“ aus Voice-Zero (LibriVox), CC0.
+  Einbettungen: multilingual-e5-small (intfloat, MIT), int8-ONNX-Fassung von Xenova, feste Revision.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ log = logging.getLogger(__name__)
 
 ZOO = "https://github.com/opencv/opencv_zoo/raw/main/models"
 PIPER = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
+E5 = "https://huggingface.co/Xenova/multilingual-e5-small/resolve/761b726dd34fb83930e26aab4e9ac3899aa1fa78"
 POCKET = ("https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/resolve/"
           "0fc18535ef60b43603130f82832a2b6dbbe6b04b/languages/german")
 
@@ -55,6 +57,12 @@ POCKET_PROGRAMM = {
 
 
 KATALOG: dict[str, tuple[Datei, ...]] = {
+    "einbettung": (
+        Datei("einbettung/model_quantized.onnx", f"{E5}/onnx/model_quantized.onnx",
+              "f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193", 118_308_185),
+        Datei("einbettung/tokenizer.json", f"{E5}/tokenizer.json",
+              "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39", 17_082_730),
+    ),
     "vision": (
         Datei("vision/face_detection_yunet_2023mar.onnx",
               f"{ZOO}/face_detection_yunet/face_detection_yunet_2023mar.onnx",

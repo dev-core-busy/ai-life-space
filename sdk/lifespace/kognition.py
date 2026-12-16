@@ -185,7 +185,7 @@ def erinnere(anfrage: str, k: int = 6, praefix: str = "ep:", gewichte: dict | No
     viele neue Erwähnungen eines Themas die alte Erinnerung, die es wirklich erklärt (z. B. wie man zu seinem Namen
     kam: nach vier Tagen ist die Aktualität auf 6 % gefallen)."""
     g = {"halbwert_h": 24.0, **(gewichte or {})}
-    treffer = memory.search(anfrage, limit=max(60, k * 10), geteilt=True, praefix=praefix)
+    treffer = memory.search(anfrage, limit=max(60, k * 10), geteilt=True, praefix=praefix, semantisch=True)
     if not treffer:
         return []
     beste = max(t["treffer"] for t in treffer) or 1

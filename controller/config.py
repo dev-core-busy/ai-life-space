@@ -118,7 +118,7 @@ class SandboxConfig:
         self.nice = min(self.nice, 19)
 
 
-GEIST_FIELDS = ("eigene_ziele_pro_tag",)
+GEIST_FIELDS = ("eigene_ziele_pro_tag", "semantische_suche")
 
 
 @dataclass
@@ -126,8 +126,12 @@ class GeistConfig:
     """Grenzen der kognitiven Skripte. Durchgesetzt im Controller (``memory.erhoehen``), nicht im SDK –
     ein Skript kann sie weder umgehen noch selbst hochsetzen."""
     eigene_ziele_pro_tag: int = 10        # selbst gesetzte Ziele je Tag (Schutz vor Rückkopplungsschleifen)
+    semantische_suche: bool = True        # Gedächtnissuche auch nach Bedeutung (lokales Einbettungsmodell, ~135 MB)
 
     def __post_init__(self):
+        if isinstance(self.semantische_suche, str):
+            self.semantische_suche = self.semantische_suche.strip().lower() in ("1", "true", "ja", "an", "on")
+        self.semantische_suche = bool(self.semantische_suche)
         try:
             self.eigene_ziele_pro_tag = int(self.eigene_ziele_pro_tag)
         except (TypeError, ValueError) as exc:
