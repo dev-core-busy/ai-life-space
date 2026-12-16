@@ -362,6 +362,33 @@ def test_geist_fragen_wartet_auf_antwort(monkeypatch):
         "id": "d" * 16, "von": "ARIS", "text": "42", "faden": "f" * 16, "runde": 2}}), {})
 
 
+def test_geist_schlaegt_nur_bei_bedarf_nach(monkeypatch):
+    """Antwort ohne Nachschlagen = genau EIN LLM-Aufruf; Nachschlagen nur, wenn das Modell darum bittet."""
+    mod, _ = _geist(monkeypatch)
+    gesendet, prompts, benutzt = [], [], []
+    monkeypatch.setattr(mod.lifespace.verbund, "senden", lambda an, text, antwort_auf=None, ende=False:
+                        gesendet.append(text) or {"id": "1" * 16})
+    monkeypatch.setattr(mod, "handeln", lambda *a, **k: pytest.fail("kein eigener Planungsaufruf"))
+    monkeypatch.setattr(mod, "werkzeug", lambda aktion, eingabe: benutzt.append((aktion, eingabe)) or "Go hat 19×19 Felder")
+    antworten = iter([{"antwort": "Mir geht es gut.", "beenden": True}])
+    monkeypatch.setattr(mod.kg, "frage_json", lambda p, *a, **k: prompts.append(p) or next(antworten))
+    mod.verbund_gespraech(mod.kandidat(_verbund_ev(id="p" * 16, text="Wie geht es dir?", faden="q" * 16)), {})
+    assert len(prompts) == 1 and gesendet == ["Mir geht es gut."] and benutzt == []
+    assert "suchen:" in prompts[0] and "erinnern:" in prompts[0]
+    # Braucht es etwas: erst nachschlagen, dann mit dem Ergebnis antworten
+    prompts.clear()
+    antworten = iter([{"aktion": "erinnern", "eingabe": "Go Brett"}, {"antwort": "19×19.", "beenden": False}])
+    mod.verbund_gespraech(mod.kandidat(_verbund_ev(id="r" * 16, text="Wie groß ist ein Go-Brett?", faden="s" * 16)), {})
+    assert benutzt == [("erinnern", "Go Brett")] and gesendet[-1] == "19×19."
+    assert len(prompts) == 2 and "Go hat 19×19 Felder" in prompts[1]
+    # Höchstens VERBUND_NACHSCHLAGEN Mal, im letzten Aufruf kein Werkzeug mehr angeboten
+    prompts.clear()
+    antworten = iter([{"aktion": "suchen", "eingabe": "a"}, {"aktion": "suchen", "eingabe": "b"}, {"aktion": "suchen"}])
+    mod.verbund_gespraech(mod.kandidat(_verbund_ev(id="t" * 16, text="Und?", faden="u" * 16)), {})
+    assert len(prompts) == mod.VERBUND_NACHSCHLAGEN + 1 and "Werkzeug" not in prompts[-1].split("schreibt jetzt")[1]
+    assert gesendet[-1] == "19×19."     # ohne Antwort nichts gesendet
+
+
 def _verbund_ev(**daten) -> dict:
     return {"topic": "verbund.nachricht", "von": "controller", "ts": time.time(),
             "data": {"von": "ARIS", "runde": 1, "runden_max": 6, "ende": False, **daten}}

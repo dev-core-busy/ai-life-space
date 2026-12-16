@@ -104,6 +104,8 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Seit 0.11.26 beantwortet ein Geist Nachrichten anderer Geister vor eigenen Zielen, auch während er selbst auf
   eine Antwort wartet (zwei gleichzeitige Fragen blockieren sich nicht mehr). Kommt eine Antwort erst nach der
   Wartezeit, reicht er sie dem Menschen, der gefragt hatte, als Nachtrag im Chat weiter.
+  Seit 0.11.27 antwortet ein Geist einem anderen meist mit einem einzigen LLM-Aufruf: Nachschlagen (Suche,
+  Gedächtnis, Wissen des anderen) entscheidet das Modell im selben Aufruf und nur bei Bedarf (höchstens zweimal).
 - **Hartnäckigkeit bei Zielen (0.11.11):** Ein Ziel bekommt drei Runden; bringt die letzte messbar Neues,
   gibt es bis zu zwei Zusatzrunden. Wartende Ziele kommen reihum dran (am längsten nicht bearbeitete zuerst).
   Ein gescheitertes Ziel wird höchstens zweimal neu versucht – frühestens nach 24 h und nur, wenn sich seitdem
