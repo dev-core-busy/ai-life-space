@@ -43,7 +43,8 @@ EINMAL_GUELTIG_S = 2 * ZEIT_TOLERANZ_S
 TEXT_MAX = 4000
 BODY_MAX = 256 * 1024
 PRUEF_ABSTAND_S = 60
-GENUTZT_S = 15
+GENUTZT_S = 4                  # so lange zeigt die Oberfläche eine Übertragung (Live-Status alle 2 s)
+GESPRAECH_S = 180              # so lange gilt ein offener Faden ohne neue Nachricht als laufendes Gespräch
 TIMEOUT_S = 30.0
 WISSEN_ARTEN = ("einsichten", "faehigkeiten", "faehigkeit")
 FAEHIGKEIT_MUSTER = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
@@ -176,6 +177,7 @@ class Verbund:
         self._grenze = _Grenze()
         self._stand: dict[str, dict] = {}         # Partner (klein) -> erreichbar, fehler, geprueft, kontakt
         self.genutzt_bis = 0.0
+        self._faeden: dict[str, dict] = {}       # Faden -> partner, ts, ende (für die Anzeige „Gespräch läuft“)
 
     # -- Konfiguration ------------------------------------------------------------------------------------------
     @property
@@ -219,12 +221,24 @@ class Verbund:
                             "nachrichten_stunde": {"aus": self._grenze.stand((n.lower(), "nachricht", "aus")),
                                                    "ein": self._grenze.stand((n.lower(), "nachricht", "ein"))}})
         return {"aktiv": self.vc.aktiv, "name": self.name, "genutzt": jetzt < self.genutzt_bis,
+                "gespraech": self.gespraeche(jetzt),
                 "nachrichten_pro_stunde": self.vc.nachrichten_pro_stunde,
                 "abfragen_pro_stunde": self.vc.abfragen_pro_stunde, "runden_max": self.vc.runden_max,
                 "partner": partner}
 
     def _benutzt(self):
         self.genutzt_bis = time.time() + GENUTZT_S
+
+    def _faden_merken(self, faden: str, partner: str, ende: bool):
+        jetzt = time.time()
+        self._faeden = {f: v for f, v in self._faeden.items() if jetzt - v["ts"] < GESPRAECH_S}
+        self._faeden[faden] = {"partner": partner, "ts": jetzt, "ende": bool(ende)}
+
+    def gespraeche(self, jetzt: float | None = None) -> list[str]:
+        """Partner, mit denen gerade ein Gespräch läuft: offener Faden mit einer Nachricht aus den letzten
+        ``GESPRAECH_S`` Sekunden – solange denkt in der Regel einer der beiden Geister gerade an seiner Antwort."""
+        jetzt = time.time() if jetzt is None else jetzt
+        return sorted({v["partner"] for v in self._faeden.values() if not v["ende"] and jetzt - v["ts"] < GESPRAECH_S})
 
     def _grenze_pruefen(self, partner: str, art: str, richtung: str):
         maximum = self.vc.nachrichten_pro_stunde if art == "nachricht" else self.vc.abfragen_pro_stunde
@@ -336,6 +350,7 @@ class Verbund:
         await self.anfrage(name, "nachricht", daten)
         eintrag = {**daten, "ts": time.time(), "richtung": "aus", "partner": name, "art": "nachricht", "von": von}
         self.store.verbund_add(eintrag)
+        self._faden_merken(faden, name, ende)
         await self.publish("verbund.gesendet", {k: eintrag[k] for k in ("id", "text", "faden", "runde", "ende")}
                            | {"an": name})
         return {"id": nid, "faden": faden, "runde": runde, "ende": ende, "an": name}
@@ -437,6 +452,7 @@ class Verbund:
         eintrag = {"id": nid, "ts": time.time(), "richtung": "ein", "partner": partner, "art": "nachricht",
                    "text": text, "faden": faden, "runde": runde, "antwort_auf": antwort_auf, "ende": ende}
         self.store.verbund_add(eintrag)
+        self._faden_merken(faden, partner, ende)
         await self.publish("verbund.nachricht", {"id": nid, "von": partner, "text": text, "faden": faden, "runde": runde,
                                                  "antwort_auf": antwort_auf, "ende": ende,
                                                  "runden_max": self.vc.runden_max})

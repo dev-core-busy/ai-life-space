@@ -106,6 +106,12 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Wartezeit, reicht er sie dem Menschen, der gefragt hatte, als Nachtrag im Chat weiter.
   Seit 0.11.27 antwortet ein Geist einem anderen meist mit einem einzigen LLM-Aufruf: Nachschlagen (Suche,
   Gedächtnis, Wissen des anderen) entscheidet das Modell im selben Aufruf und nur bei Bedarf (höchstens zweimal).
+  Läuft ein Gespräch (offener Faden, letzte Nachricht vor höchstens 3 min), fließen die Linien im Verbund-Symbol
+  der Kopfzeile; beim Senden und Empfangen pulsiert es zusätzlich (0.11.28).
+  Gespräche der Geister untereinander stehen nur unter Geist → Verbund, nie im Dialog. In den Dialog kommt nur,
+  was den eigenen Menschen braucht: Braucht die Bitte eines anderen Geistes eine Entscheidung, Erlaubnis oder ein
+  Wissen des Menschen, fragt der Geist dort nach und gibt die Antwort zurück (Werkzeug `verbund_antworten`); beim
+  fragenden Geist erscheint sie als Nachtrag für dessen Menschen.
 - **Hartnäckigkeit bei Zielen (0.11.11):** Ein Ziel bekommt drei Runden; bringt die letzte messbar Neues,
   gibt es bis zu zwei Zusatzrunden. Wartende Ziele kommen reihum dran (am längsten nicht bearbeitete zuerst).
   Ein gescheitertes Ziel wird höchstens zweimal neu versucht – frühestens nach 24 h und nur, wenn sich seitdem

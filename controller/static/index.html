@@ -35,6 +35,16 @@
   .schalter-kopf button.wartet { color: var(--warn); border-color: var(--warn); }
   .schalter-kopf button.gestoert { color: #fff; background: var(--warn); border-color: var(--warn); }
   .schalter-kopf button.genutzt { animation: genutzt 1.2s ease-in-out infinite; }
+  /* Verbund: Gespräch läuft → Verbindungslinien fließen, Knoten pulsieren reihum; Übertragung → kräftiger Puls */
+  .schalter-kopf button.gespraech path { stroke-dasharray: 3 2.4; animation: fliessen .8s linear infinite; }
+  .schalter-kopf button.gespraech circle { transform-box: fill-box; transform-origin: center;
+                                           animation: knoten 1.5s ease-in-out infinite; }
+  .schalter-kopf button.gespraech circle:nth-of-type(2) { animation-delay: .5s; }
+  .schalter-kopf button.gespraech circle:nth-of-type(3) { animation-delay: 1s; }
+  .schalter-kopf button[data-dienst="verbund"].genutzt { animation: uebertragung .6s ease-in-out infinite; }
+  @keyframes fliessen { to { stroke-dashoffset: -5.4; } }
+  @keyframes knoten { 50% { transform: scale(1.4); } }
+  @keyframes uebertragung { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 70%, transparent); } }
   #chat-mik { flex-shrink: 0; width: 38px; padding: 0; align-self: stretch; min-height: 32px; }
   #chat-mik.hoert { color: #fff; background: var(--err); border-color: var(--err); animation: hoert 1.2s ease-in-out infinite; }
   #chat-mik.erkennt { color: var(--warn); border-color: var(--warn); cursor: progress; }
@@ -1008,7 +1018,9 @@ function dienstStand(d) {
   if (d === "internet") { const i = s.internet || {}; return {an: !!i.aktiv, genutzt: i.genutzt, stoerung: i.gestoert ? "mehrere Abrufe in Folge fehlgeschlagen" : ""}; }
   if (d === "verbund") {
     const v = s.verbund || {}, p = (v.partner || []).filter(x => x.erlaubt);
-    return {an: !!v.aktiv, genutzt: v.genutzt, stoerung: v.aktiv ? verbundStoerung(v) : "",
+    const g = Array.isArray(v.gespraech) ? v.gespraech : [];
+    return {an: !!v.aktiv, genutzt: v.genutzt, gespraech: g.length > 0, stoerung: v.aktiv ? verbundStoerung(v) : "",
+            laeuft: g.length ? `Gespräch mit ${g.join(", ")} läuft` : "",
             info: p.length ? p.map(x => `${x.name} ${x.erreichbar ? "✓" : x.erreichbar === false ? "✗" : "?"}`).join(", ") : ""};
   }
   const l = s.llm || {}, b = (l.aktiv === "fallback" && l.fallback) || l.default || {};
@@ -1019,11 +1031,12 @@ function dienstStand(d) {
 function diensteKopf() {
   document.querySelectorAll("#dienste-kopf button").forEach(b => {
     const [name, svg, wofuer] = DIENSTE[b.dataset.dienst], z = dienstStand(b.dataset.dienst);
-    const klasse = (!z.an ? "" : z.stoerung ? "gestoert" : "an") + (z.an && z.genutzt ? " genutzt" : "");
+    const klasse = (!z.an ? "" : z.stoerung ? "gestoert" : "an") + (z.an && z.genutzt ? " genutzt" : "")
+      + (z.an && z.gespraech ? " gespraech" : "");
     if (b.className !== klasse || !b.firstChild) {          // nur bei Änderung, sonst ruckelt die Animation
       b.className = klasse; b.innerHTML = SVG(svg + (z.an ? "" : '<path d="M3 3l18 18"/>'));
     }
-    b.title = `${name} (${wofuer}): ` + (!z.an ? "aus" : z.stoerung ? "an, gestört – " + z.stoerung : z.genutzt ? "an, wird gerade genutzt" : "an")
+    b.title = `${name} (${wofuer}): ` + (!z.an ? "aus" : z.stoerung ? "an, gestört – " + z.stoerung : z.laeuft ? "an, " + z.laeuft : z.genutzt ? "an, wird gerade genutzt" : "an")
       + (z.info && z.an ? ` – ${z.info}` : "") + " (klicken zum Umschalten)";
     b.setAttribute("aria-label", name); b.setAttribute("aria-pressed", String(z.an));
   });

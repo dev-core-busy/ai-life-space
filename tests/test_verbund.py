@@ -109,6 +109,12 @@ def test_gespraech_hin_und_zurueck(paar):
     assert kyma.store.verbund_verlauf(faden=frage["faden"])[-1]["text"] == "Wie man Bilder findet."
     status = kyma.verbund.status()
     assert status["partner"][0]["erreichbar"] is True and status["genutzt"]
+    # Anzeige „Gespräch läuft“ (Kopfzeilen-Symbol): offener Faden mit frischer Nachricht – auf beiden Seiten
+    assert status["gespraech"] == ["ARIS"] and aris.verbund.status()["gespraech"] == ["Kyma"]
+    lauf(_mit(kyma, kyma.verbund.senden("", "Danke, bis bald.", antwort_auf=zurueck["id"], ende=True)))
+    assert kyma.verbund.status()["gespraech"] == [] and aris.verbund.status()["gespraech"] == []
+    lauf(_mit(kyma, kyma.verbund.senden("ARIS", "Noch etwas?")))
+    assert kyma.verbund.gespraeche(time.time() + vb.GESPRAECH_S + 1) == []      # ohne Antwort: endet
 
 
 def test_runden_und_stundengrenzen(tmp_path):
@@ -387,6 +393,40 @@ def test_geist_schlaegt_nur_bei_bedarf_nach(monkeypatch):
     mod.verbund_gespraech(mod.kandidat(_verbund_ev(id="t" * 16, text="Und?", faden="u" * 16)), {})
     assert len(prompts) == mod.VERBUND_NACHSCHLAGEN + 1 and "Werkzeug" not in prompts[-1].split("schreibt jetzt")[1]
     assert gesendet[-1] == "19×19."     # ohne Antwort nichts gesendet
+
+
+def test_rueckfrage_an_den_menschen(monkeypatch):
+    """Geist-Geist-Gespräche bleiben im Verbund; in den Dialog kommt nur, was den eigenen Menschen braucht –
+    und dessen Antwort geht an den fragenden Geist zurück."""
+    mod, gedaechtnis = _geist(monkeypatch)
+    gesendet, veroeffentlicht, prompts = [], [], []
+    monkeypatch.setattr(mod.lifespace.verbund, "senden", lambda an, text, antwort_auf=None, ende=False:
+                        gesendet.append((an, text, antwort_auf)) or {"id": "1" * 16})
+    monkeypatch.setattr(mod.lifespace.events, "publish", lambda t, d=None: veroeffentlicht.append((t, d)) or 1)
+    # Gewöhnliche Nachricht: Antwort nur an den Geist, nichts im Dialog
+    monkeypatch.setattr(mod.kg, "frage_json", lambda *a, **k: {"antwort": "Ich lerne Go.", "beenden": False, "mensch": ""})
+    mod.verbund_gespraech(mod.kandidat(_verbund_ev(id="v" * 16, text="Woran arbeitest du?", faden="w" * 16)), {})
+    assert gesendet == [("ARIS", "Ich lerne Go.", "v" * 16)] and veroeffentlicht == []
+    # Bitte, die nur der Mensch beantworten kann: Frage im Dialog, (noch) keine Antwort an ARIS
+    monkeypatch.setattr(mod.kg, "frage_json", lambda *a, **k: {"antwort": "", "beenden": False,
+                                                               "mensch": "Darf ARIS deine Go-Partien sehen?"})
+    mod.verbund_gespraech(mod.kandidat(_verbund_ev(id="x" * 16, text="Darf ich eure Partien sehen?", faden="y" * 16)), {})
+    assert len(gesendet) == 1
+    [(topic, daten)] = veroeffentlicht
+    assert topic == "dialog.antwort" and daten["an"] == "mensch" and daten["rueckfrage"] == {"von": "ARIS", "id": "x" * 16}
+    assert "ARIS" in daten["text"] and "Darf ARIS deine Go-Partien sehen?" in daten["text"]
+    assert [r["id"] for r in mod.rueckfragen()] == ["x" * 16]
+    # Im nächsten Gespräch mit dem Menschen bietet der Geist das Werkzeug an …
+    monkeypatch.setattr(mod.kg, "frage_json", lambda p, *a, **k: prompts.append(p) or {"aktion": "antworten"})
+    mod.handeln("Ja, das darf ARIS.", "mensch", [])
+    assert "verbund_antworten" in prompts[0] and "Darf ARIS deine Go-Partien sehen?" in prompts[0]
+    # … und gibt die Antwort an ARIS zurück (als Antwort auf dessen Nachricht → dort Nachtrag an seinen Menschen)
+    assert mod.werkzeug("verbund_antworten", {"nr": 1, "text": "Ja, das darf ARIS."}) == "An ARIS weitergegeben"
+    assert gesendet[-1] == ("ARIS", "Antwort meines Menschen: Ja, das darf ARIS.", "x" * 16)
+    assert mod.rueckfragen() == [] and "verbund_antworten" not in mod.rueckfragen_werkzeug()
+    # Veraltete Rückfragen verfallen
+    gedaechtnis["verbund:rueckfragen"] = [{"partner": "ARIS", "id": "z" * 16, "frage": "?", "ts": time.time() - 2 * 86400}]
+    assert mod.rueckfragen() == []
 
 
 def _verbund_ev(**daten) -> dict:

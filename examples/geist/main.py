@@ -468,6 +468,52 @@ abgeholt: deque = deque(maxlen=200)  # Antworten, die geist_fragen schon bekomme
 OFFEN_MAX = 50
 offen: dict = {}                   # id → Frage im Auftrag eines Menschen, deren Antwort nicht in der Wartezeit kam
 im_auftrag: dict = {"person": None}  # wer im Gespräch gerade etwas von mir will (für späte Antworten)
+RUECKFRAGEN_MAX = 10
+RUECKFRAGE_S = 24 * 3600            # so lange wartet die Frage eines anderen Geistes auf die Antwort meines Menschen
+
+
+def rueckfragen() -> list[dict]:
+    """Offene Fragen anderer Geister, die nur mein Mensch beantworten kann (eigenes Gedächtnis, übersteht Neustarts)."""
+    liste = lifespace.memory.get("verbund:rueckfragen", []) or []
+    jetzt = time.time()
+    return [r for r in liste if isinstance(r, dict) and r.get("partner") and r.get("id")
+            and jetzt - zahl(r.get("ts"), 0) < RUECKFRAGE_S][-RUECKFRAGEN_MAX:]
+
+
+def mensch_fragen(partner: str, nid: str, bitte: str, frage: str):
+    """Die Bitte eines anderen Geistes braucht meinen Menschen: im Dialog fragen, Antwort später zurückgeben.
+    Das Gespräch der Geister selbst bleibt im Verbund – in den Dialog kommt nur diese Frage."""
+    liste = [r for r in rueckfragen() if r["id"] != nid]
+    liste.append({"partner": partner, "id": nid, "bitte": bitte[:600], "frage": frage[:600], "ts": time.time()})
+    lifespace.memory.set("verbund:rueckfragen", liste[-RUECKFRAGEN_MAX:])
+    lifespace.events.publish("dialog.antwort", {
+        "text": f"**{partner}** (anderer Geist, über den Verbund) braucht dich: {frage[:600]}",
+        "an": "mensch", "auf": "", "anteil_geist": None, "rueckfrage": {"von": partner, "id": nid}})
+    kg.zaehle("verbund", "mensch_gefragt")
+
+
+def verbund_antworten(e: dict) -> str:
+    """Antwort meines Menschen an den Geist zurückgeben, der über mich gefragt hat."""
+    offen_ = rueckfragen()
+    if not offen_:
+        return "Keine offene Frage eines anderen Geistes"
+    nr, text = int(zahl(e.get("nr"), len(offen_))), str(e.get("text") or "").strip()
+    if not text:
+        return 'Fehler: text angeben (die Antwort deines Menschen), eingabe = {"nr": …, "text": …}'
+    r = offen_[max(1, min(nr, len(offen_))) - 1]
+    lifespace.verbund.senden(r["partner"], f"Antwort meines Menschen: {text[:3800]}", antwort_auf=r["id"])
+    lifespace.memory.set("verbund:rueckfragen", [x for x in offen_ if x["id"] != r["id"]])
+    kg.zaehle("verbund", "mensch_geantwortet")
+    return f"An {r['partner']} weitergegeben"
+
+
+def rueckfragen_werkzeug() -> str:
+    offen_ = rueckfragen()
+    if not offen_:
+        return ""
+    return ("- verbund_antworten: die Antwort deines Menschen an den Geist weitergeben, der ihn über dich gefragt hat – "
+            'nur mit dem, was der Mensch wirklich gesagt hat, eingabe = {"nr": Nummer, "text": …}. Offen:\n'
+            + "\n".join(f"  {i}. {r['partner']} fragt: {r['frage'][:300]}" for i, r in enumerate(offen_, 1)))
 
 
 def verbund_werkzeuge(ident: dict | None = None, nur: set | None = None) -> str:
@@ -653,8 +699,11 @@ def verbund_gespraech(k: dict, st: dict):
                f"der Antwort genau ein Werkzeug:\n{verbund_gespraech_werkzeuge()}\n"
                'JSON: {"aktion": "…", "eingabe": …}\nMeist ist das nicht nötig – dann antworte direkt.\n'
                if darf else "")
+            + "Braucht die Bitte wirklich deinen Menschen – eine Entscheidung, Erlaubnis oder ein Wissen, das nur er "
+            "hat? Dann stelle ihm in \"mensch\" die Frage (kurz, verständlich, ohne das Gespräch nachzuerzählen) und "
+            "lass \"antwort\" leer; seine Antwort gibst du später weiter. Sonst \"mensch\" leer.\n"
             + 'Antworte als JSON: {"antwort": "deine Nachricht an ' + partner + '" oder "" (keine Antwort nötig), '
-            '"beenden": true|false}', {"antwort": "", "beenden": True}, system=systemprompt(st))
+            '"beenden": true|false, "mensch": ""}', {"antwort": "", "beenden": True}, system=systemprompt(st))
         plan = erg if isinstance(erg, dict) else {}
         aktion = str(plan.get("aktion") or "").strip().lower()
         if not darf or str(plan.get("antwort") or "").strip() or aktion not in VERBUND_GESPRAECH_AKTIONEN:
@@ -662,6 +711,10 @@ def verbund_gespraech(k: dict, st: dict):
         eingabe = plan.get("eingabe")
         getan.append(f"{aktion}({str(eingabe)[:150]}) → {werkzeug(aktion, eingabe)[:1500]}")
     antwort = werkzeugtext_entfernen(str(plan.get("antwort") or "").strip())
+    frage = str(plan.get("mensch") or "").strip()
+    if frage:                                    # erst der Mensch, dann die Antwort (verbund_antworten)
+        mensch_fragen(partner, nid, text, frage)
+        return
     if not antwort:
         return
     try:
@@ -753,6 +806,8 @@ def werkzeug(aktion: str, eingabe) -> str:
             return geist_wissen(eingabe if isinstance(eingabe, dict) else json.loads(str(eingabe)))
         if aktion == "wissen_uebernehmen":
             return wissen_uebernehmen(eingabe if isinstance(eingabe, dict) else json.loads(str(eingabe)))
+        if aktion == "verbund_antworten":
+            return verbund_antworten(eingabe if isinstance(eingabe, dict) else json.loads(str(eingabe)))
     except Exception as exc:  # noqa: BLE001 – Fehler sind Information für den nächsten Schritt
         return f"Fehler: {exc}"
     return f"unbekanntes Werkzeug {aktion!r}"
@@ -1150,8 +1205,9 @@ def handeln(text: str, person: str, verlauf: list, vor_kamera: str = "", schritt
     """Vor der Antwort wirklich handeln (bis zu 3 Schritte) – statt Handlungen nur zu behaupten."""
     if werkzeuge is None:
         vw = verbund_werkzeuge()
-        werkzeuge = DIALOG_WERKZEUGE + ("\n" + vw if vw else "")
-        aktionen = DIALOG_AKTIONEN | (VERBUND_AKTIONEN if vw else set())
+        rw = rueckfragen_werkzeug() if vw else ""
+        werkzeuge = DIALOG_WERKZEUGE + ("\n" + vw if vw else "") + ("\n" + rw if rw else "")
+        aktionen = DIALOG_AKTIONEN | (VERBUND_AKTIONEN if vw else set()) | ({"verbund_antworten"} if rw else set())
     protokoll: list[str] = []
     vorher = "\n".join(f"{m.get('role')}: {str(m.get('content'))[:300]}" for m in verlauf[-4:] if isinstance(m, dict))
     for _ in range(schritte):
