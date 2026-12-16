@@ -112,6 +112,9 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   was den eigenen Menschen braucht: Braucht die Bitte eines anderen Geistes eine Entscheidung, Erlaubnis oder ein
   Wissen des Menschen, fragt der Geist dort nach und gibt die Antwort zurück (Werkzeug `verbund_antworten`); beim
   fragenden Geist erscheint sie als Nachtrag für dessen Menschen.
+  Unter Geist → Verbund ist jedes Gespräch ein zugeklappter Einzeiler (Zeit, Richtung, Anzahl, läuft/beendet,
+  Thema = erster Satz der Eröffnung); ein Klick klappt es auf. Die Suche der Geist-Seite durchsucht auch zugeklappte
+  Gespräche, zeigt nur die Treffer und klappt sie auf (0.11.29).
 - **Hartnäckigkeit bei Zielen (0.11.11):** Ein Ziel bekommt drei Runden; bringt die letzte messbar Neues,
   gibt es bis zu zwei Zusatzrunden. Wartende Ziele kommen reihum dran (am längsten nicht bearbeitete zuerst).
   Ein gescheitertes Ziel wird höchstens zweimal neu versucht – frühestens nach 24 h und nur, wenn sich seitdem

@@ -132,11 +132,19 @@
   .treffer-hinten mark.treffer { color: transparent; }
   #g-vorgaben .erfuellung-zahl { font-size: 12px; font-variant-numeric: tabular-nums; }
   #g-vorgaben .begruendung { font-size: 12px; }
-  .unterinhalt:has(> :is(#p-personen, #p-indikatoren, #p-selbstbild, #p-verbund).aktiv) > .geist-suche { display: none; }
+  .unterinhalt:has(> :is(#p-personen, #p-indikatoren, #p-selbstbild).aktiv) > .geist-suche { display: none; }
   .vb-nachricht { padding: 6px 10px; border-radius: 8px; margin: 4px 0; max-width: 85%; border: 1px solid var(--line); }
   .vb-nachricht.aus { margin-left: auto; background: color-mix(in srgb, var(--ok) 10%, transparent); }
   .vb-nachricht .muted { font-size: 11px; }
-  .vb-faden { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 10px; }
+  .vb-faden { border-top: 1px solid var(--line); padding: 6px 0 2px; }
+  details.vb-faden > summary { display: flex; gap: 10px; align-items: baseline; cursor: pointer; list-style: none; min-width: 0; }
+  details.vb-faden > summary::-webkit-details-marker { display: none; }
+  details.vb-faden > summary::before { content: "▸"; color: var(--muted); transition: transform .15s; flex-shrink: 0; }
+  details.vb-faden[open] > summary::before { transform: rotate(90deg); }
+  details.vb-faden[open] { padding-bottom: 8px; }
+  .vb-kopf { color: var(--muted); font-size: 12px; white-space: nowrap; flex-shrink: 0; }
+  .vb-thema { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .vb-wissen { font-size: 12px; }
   @media (max-width: 800px) {
     section.active[data-untermenue] { display: block; }
     .untermenue { position: static; flex-direction: row; overflow-x: auto; margin-bottom: 12px; scrollbar-width: thin; }
@@ -389,8 +397,8 @@
     <div class="untermenue" role="navigation" aria-label="Geist"></div>
     <div class="unterinhalt">
     <div class="row geist-suche">
-      <input type="search" id="g-suche" placeholder="Suchen in Vorgaben, Zielen, Einsichten, Gedanken, Fähigkeiten …" aria-label="Geist durchsuchen">
-      <span class="muted" id="g-suche-info"></span>
+      <input type="search" id="g-suche" placeholder="Suchen in Vorgaben, Zielen, Einsichten, Gedanken, Fähigkeiten, Verbund …" aria-label="Geist durchsuchen">
+      <span class="muted" id="g-suche-info"></span><span class="muted" id="g-suche-vb"></span>
     </div>
     <div class="panel" id="p-personen" data-menue="Personen">
       <h2>Personen (Kamera)</h2>
@@ -450,6 +458,7 @@
       <div class="row" style="margin-top:8px"><label class="row" style="gap:6px">Partner
         <select id="vb-filter"><option value="">alle</option></select></label>
         <label class="row" style="gap:6px;cursor:pointer"><input type="checkbox" id="vb-wissen"> auch Wissensabfragen</label></div>
+      <div class="muted" id="vb-treffer" style="margin-top:6px"></div>
       <div id="vb-verlauf" style="margin-top:6px"></div>
     </div>
     <div class="panel" id="p-evolution" data-menue="Evolution">
@@ -2213,9 +2222,20 @@ for (const [id, key] of [["#nur-von-mir", "zieleNurVonMir"], ["#ziele-archiv", "
 let geistSucheTimer = 0;
 $("#g-suche").oninput = () => { clearTimeout(geistSucheTimer); geistSucheTimer = setTimeout(loadGeist, 300); };
 let geistAnfrage = 0;
+// Verbund: jedes Gespräch ein zugeklappter Einzeiler; die Suche durchsucht auch Zugeklapptes und klappt Treffer auf
+const vbOffen = new Set();                            // von Hand aufgeklappte Gespräche (bleiben beim Neuladen offen)
+let vbLetzt = "";
+function vbThema(text) {                              // erster Satz der Eröffnung, ohne „ARIS hier:“ und Markdown
+  const t = String(text || "").replace(/[*_`#>\[\]]/g, "").replace(/\s+/g, " ").trim()
+    .replace(/^[A-ZÄÖÜ][\wÄÖÜäöüß-]{1,40} hier:\s*/, "");
+  const satz = t.match(/^.{12,}?[.!?](\s|$)/);
+  return (satz ? satz[0] : t).trim();
+}
 async function loadVerbund() {
-  const [st, verlauf] = await Promise.all([act(() => rpc("verbund.status")), act(() => rpc("verbund.verlauf", {limit: 300}))]);
-  if (!st || !verlauf) return;
+  const suche = $("#g-suche").value.trim();
+  const [st, verlauf] = await Promise.all([act(() => rpc("verbund.status")),
+                                           act(() => rpc("verbund.verlauf", {limit: suche ? 2000 : 300}))]);
+  if (!st || !verlauf || suche !== $("#g-suche").value.trim()) return;
   const sel = $("#vb-filter"), gewaehlt = sel.value;
   const namen = [...new Set([...(st.partner || []).map(p => p.name), ...verlauf.map(e => e.partner)])];
   const optionen = `<option value="">alle</option>` + namen.map(n => `<option>${esc(n)}</option>`).join("");
@@ -2232,15 +2252,39 @@ async function loadVerbund() {
     if (!faeden.has(k)) faeden.set(k, []);
     faeden.get(k).push(e);
   }
-  const gruppen = [...faeden.values()].sort((a, b) => b[b.length - 1].ts - a[a.length - 1].ts).slice(0, 40);
-  $("#vb-verlauf").innerHTML = gruppen.map(g => {
-    const e0 = g[0];
-    if (e0.art !== "nachricht") return `<div class="vb-faden muted">${fmtTime(e0.ts)} · ${e0.richtung === "aus" ? `${esc(ich)} → ${esc(e0.partner)}` : `${esc(e0.partner)} → ${esc(ich)}`}: ${esc(e0.text || "")}</div>`;
-    return `<div class="vb-faden"><div class="muted">Gespräch mit <b>${esc(e0.partner)}</b> · begonnen ${fmtTime(e0.ts)} von ${e0.richtung === "aus" ? esc(ich) : esc(e0.partner)}</div>`
-      + g.map(e => `<div class="vb-nachricht ${e.richtung === "aus" ? "aus" : ""}"><div class="muted">${e.richtung === "aus" ? esc(ich) : esc(e.partner)} · ${fmtTime(e.ts)} · ${esc(e.runde)}/${esc(st.runden_max)}${e.ende ? " · beendet" : ""}</div>${md(String(e.text || ""))}</div>`).join("")
-      + "</div>";
-  }).join("") || '<div class="muted">Noch keine Gespräche mit anderen Geistern.</div>';
+  const klein = suche.toLowerCase();
+  const passt = g => !klein || g.some(e => `${e.partner} ${e.text || ""}`.toLowerCase().includes(klein));
+  const alle = [...faeden.entries()].filter(([, g]) => passt(g));
+  const gruppen = alle.sort((a, b) => b[1][b[1].length - 1].ts - a[1][a[1].length - 1].ts).slice(0, suche ? 200 : 40);
+  const jetzt = Date.now() / 1000;
+  const html = gruppen.map(([k, g]) => {
+    const e0 = g[0], z = g[g.length - 1], wer = e => e.richtung === "aus" ? esc(ich) : esc(e.partner);
+    const richtung = `${wer(e0)} → ${e0.richtung === "aus" ? esc(e0.partner) : esc(ich)}`;
+    if (e0.art !== "nachricht") return `<div class="vb-faden vb-wissen muted">${fmtTime(e0.ts)} · ${richtung}: ${esc(e0.text || "")}</div>`;
+    const stand = z.ende ? "beendet" : jetzt - z.ts < 180 ? "läuft" : "offen";
+    return `<details class="vb-faden" data-faden="${esc(k)}"${vbOffen.has(k) ? " open" : ""}><summary>`
+      + `<span class="vb-kopf">${fmtTime(e0.ts)} · ${richtung} · ${g.length} ${g.length === 1 ? "Nachricht" : "Nachrichten"}`
+      + ` · <span class="badge ${stand === "läuft" ? "ok" : ""}">${stand}</span></span>`
+      + `<span class="vb-thema" title="${esc(vbThema(e0.text))}">${esc(vbThema(e0.text))}</span></summary>`
+      + g.map(e => `<div class="vb-nachricht ${e.richtung === "aus" ? "aus" : ""}"><div class="muted">${wer(e)} · ${fmtTime(e.ts)} · ${esc(e.runde)}/${esc(st.runden_max)}${e.ende ? " · beendet" : ""}</div>${md(String(e.text || ""))}</div>`).join("")
+      + "</details>";
+  }).join("") || `<div class="muted">${suche ? `Keine Gespräche mit „${esc(suche)}“` : "Noch keine Gespräche mit anderen Geistern."}</div>`;
+  $("#vb-treffer").textContent = suche ? `Treffer: ${alle.length} ${alle.length === 1 ? "Gespräch" : "Gespräche"}` : "";
+  $("#g-suche-vb").textContent = suche ? ` · ${alle.length} Verbund-${alle.length === 1 ? "Gespräch" : "Gespräche"}` : "";
+  if (html + "\u0000" + suche === vbLetzt) return;     // unverändert: nicht neu aufbauen (aufgeklappte Texte springen sonst)
+  vbLetzt = html + "\u0000" + suche;
+  const ziel = $("#vb-verlauf");
+  ziel.innerHTML = html;
+  if (suche) {
+    trefferMarkieren(ziel, suche);
+    for (const d of ziel.querySelectorAll("details.vb-faden:not([open])"))
+      if (d.querySelector(":scope > .vb-nachricht mark.treffer")) d.open = true;   // Treffer im Zugeklappten zeigen
+  }
 }
+$("#vb-verlauf").addEventListener("click", ev => {   // von Hand auf- oder zugeklappt: beim Neuladen beibehalten
+  const d = ev.target.closest("summary")?.parentElement;
+  if (d?.matches("details.vb-faden")) setTimeout(() => d.open ? vbOffen.add(d.dataset.faden) : vbOffen.delete(d.dataset.faden));
+});
 $("#vb-filter").onchange = () => loadVerbund();
 $("#vb-wissen").onchange = () => loadVerbund();
 
