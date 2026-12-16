@@ -23,3 +23,11 @@ def start(name: str) -> dict:
 
 def list() -> list[dict]:  # noqa: A001
     return default_client().call("process.list")
+
+
+def entscheiden(name: str, entscheidung: str, begruendung: str = "", dateien: dict[str, str] | None = None) -> dict:
+    """Über ein selbst entwickeltes Skript entscheiden (nur sein Entwickler): ``"verbessern"`` mit neuen
+    ``dateien`` (läuft über die Selbstoptimierung, Ergebnis als Ereignis ``skript.verbessert`` bzw.
+    ``skript.verbesserung_abgelehnt``) oder ``"archivieren"`` (zurücknehmbar). Anlass ist meist ``skript.pruefung``."""
+    return default_client().call("process.entscheiden", {"name": name, "entscheidung": entscheidung,
+                                                         "begruendung": begruendung, "dateien": dateien})

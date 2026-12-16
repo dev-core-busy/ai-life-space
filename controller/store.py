@@ -51,6 +51,16 @@ CREATE TABLE IF NOT EXISTS herkunft (
     erstellt REAL NOT NULL,
     ziel TEXT
 );
+CREATE TABLE IF NOT EXISTS lebenszyklus (      -- selbst entwickelte Skripte: Beobachtung und Prüfung (lebenszyklus.py)
+    script TEXT PRIMARY KEY,
+    beobachtet REAL NOT NULL,                     -- Beginn der Beobachtung
+    wirkung REAL,                                 -- zuletzt etwas bewirkt
+    status TEXT NOT NULL DEFAULT '',              -- '' | pruefung | bewaehrung | archiviert
+    befund TEXT NOT NULL DEFAULT '',
+    vorgelegt REAL,
+    geaendert REAL,                               -- letzte Verbesserung
+    verbesserungen INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS optimierung (
     id INTEGER PRIMARY KEY,
     ts REAL NOT NULL,
@@ -644,6 +654,25 @@ class Store:
     def herkunft(self) -> dict[str, dict]:
         return {s: {"art": a, "von": v, "erstellt": e, "ziel": z}
                 for s, a, v, e, z in self._q("SELECT script, art, von, erstellt, ziel FROM herkunft")}
+
+    # -- Lebenszyklus selbst entwickelter Skripte -----------------------------
+    LZ_FELDER = ("beobachtet", "wirkung", "status", "befund", "vorgelegt", "geaendert", "verbesserungen")
+
+    def lz_alle(self) -> dict[str, dict]:
+        zeilen = self._q(f"SELECT script, {', '.join(self.LZ_FELDER)} FROM lebenszyklus")
+        return {z[0]: dict(zip(self.LZ_FELDER, z[1:])) for z in zeilen}
+
+    def lz_setzen(self, script: str, **felder) -> dict:
+        felder = {k: v for k, v in felder.items() if k in self.LZ_FELDER}
+        with self._lock:
+            self._db.execute("INSERT INTO lebenszyklus (script, beobachtet) VALUES (?, ?) ON CONFLICT(script) DO NOTHING",
+                             (script, felder.get("beobachtet") or time.time()))
+            if felder:
+                self._db.execute(f"UPDATE lebenszyklus SET {', '.join(f'{k} = ?' for k in felder)} WHERE script = ?",
+                                 (*felder.values(), script))
+            zeile = self._db.execute(f"SELECT {', '.join(self.LZ_FELDER)} FROM lebenszyklus WHERE script = ?",
+                                     (script,)).fetchone()
+        return dict(zip(self.LZ_FELDER, zeile))
 
     # -- Optimierung ----------------------------------------------------------
     def opt_add(self, script: str, beschreibung: str, status: str, **fields) -> int:

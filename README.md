@@ -133,6 +133,13 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Controllers), fast gleiche werden abgelehnt, vorhandene lassen sich verbessern (der Messwert zählt je bestandener
   Fähigkeit 1 plus 0,01 je aussagekräftigem assert). Ist das LLM-Kontingent erschöpft, kostet eine Zielrunde nichts.
   Anzeige: Geist → Vorhaben.
+- **Lebenszyklus selbst entwickelter Skripte (0.11.36):** Statt höchstens 12 gilt nur eine Notbremse von 100.
+  Der Controller misst, ob ein eigenes Skript kaputt (Abstürze, viele Fehler), unruhig (Schleife ohne Pause) oder
+  wirkungslos ist (72 h kein Ereignis, das ein anderes Skript empfing, keine Ausgabe an den Menschen), und legt es
+  seinem Entwickler, dem Geist, mit Quelltext, Log und Befund vor. Der Geist entscheidet: verbessern (neue Fassung
+  über die Selbstoptimierung, danach 24 h Bewährung) oder archivieren (nach `data/archiv/selbst/`, in der
+  Änderungsliste zurückholbar). Bleibt ein Befund nach drei Verbesserungen, archiviert der Controller selbst.
+  Skriptliste: Kennzeichen „in Prüfung“, „Bewährung“, „bewährt“.
 - **Automatische Aktualisierung mit signierten Commits:** Der Container holt den Stand von `main`
   (Read-only-Deploy-Key) und übernimmt ihn nur mit gültiger SSH-Signatur – geprüft gegen
   `deploy/allowed_signers` der laufenden Version. Der neue Stand wird getestet, aktiviert und der

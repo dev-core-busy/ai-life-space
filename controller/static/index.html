@@ -1123,7 +1123,7 @@ function renderStatus() {
     if ((x.schnittstellen || []).length) st += `<div style="margin-top:3px">${x.schnittstellen.map(i => `<span class="badge ok">${esc(i)}</span>`).join(" ")}</div>`;
     if (x.manifest_fehler) st += ` <span class="badge err" title="${esc(x.manifest_fehler)}">Manifest fehlerhaft</span>`;
     return `<tr class="${x.name === logName ? "sel" : ""}">
-      <td><b>${esc(x.name)}</b>${(x.herkunft || {}).art === "selbst" ? ` <span class="badge ok" title="vom System selbst entwickelt (von ${esc(x.herkunft.von || "?")}, ${fmtTime(x.herkunft.erstellt)})">selbst entwickelt</span>` : ""}
+      <td><b>${esc(x.name)}</b>${(x.herkunft || {}).art === "selbst" ? ` <span class="badge ok" title="vom System selbst entwickelt (von ${esc(x.herkunft.von || "?")}, ${fmtTime(x.herkunft.erstellt)})">selbst entwickelt</span>` : ""}${lebenszyklusBadge(x.lebenszyklus)}
         <div class="muted mono">${esc(mf.einstiegspunkt || "")}</div></td>
       <td>${st}<div class="muted">${x.running ? "seit " + fmtTime(x.started) : x.ended ? "Ende " + fmtTime(x.ended) : ""}</div></td>
       <td>${esc(mf.ziel || "")}${mf.messwert ? `<div class="muted">Messwert: ${esc(mf.messwert)}</div>` : ""}</td>
@@ -1818,7 +1818,7 @@ $("#nl-umount").onclick = () => act(() => rpc("mount.umount"), "Netzlaufwerk aus
 // Selbstoptimierung
 const OPT_STATUS = {angenommen: ["ok", "angenommen"], angenommen_ungeprueft: ["warn", "angenommen (ungeprüft)"],
   abgelehnt: ["err", "abgelehnt"], zurueckgenommen: ["", "zurückgenommen"], in_arbeit: ["", "in Arbeit"],
-  abgeschaltet: ["warn", "abgeschaltet"], neu_angelegt: ["ok", "neues Skript"]};
+  abgeschaltet: ["warn", "abgeschaltet"], neu_angelegt: ["ok", "neues Skript"], archiviert: ["warn", "archiviert"]};
 let optCache = [];
 function langText(text, max = 240, voll = null) {   // lange Texte (Code, JSON) gekürzt, aufklappbar
   const s = String(text ?? "");
@@ -1826,6 +1826,14 @@ function langText(text, max = 240, voll = null) {   // lange Texte (Code, JSON) 
   return `<details class="lang"><summary>${esc(s.slice(0, max).replace(/\s+/g, " "))}… <span class="mehr">mehr</span></summary><div>${esc(voll ?? s)}</div></details>`;
 }
 const jsonText = (wert, max = 8000) => { try { return String(JSON.stringify(wert, null, 2) ?? "null").slice(0, max); } catch { return String(wert); } };
+// Lebenszyklus selbst entwickelter Skripte: Prüfung durch den Geist bzw. Bewährungsfrist nach einer Verbesserung
+function lebenszyklusBadge(lz) {
+  if (!lz || typeof lz !== "object") return "";
+  const n = Number(lz.verbesserungen) || 0, befund = esc(lz.befund || "");
+  if (lz.status === "pruefung") return ` <span class="badge warn" title="Vom Controller gemessen: ${befund}. Der Geist entscheidet: verbessern oder archivieren.">in Prüfung</span>`;
+  if (lz.status === "bewaehrung") return ` <span class="badge" title="Nach Verbesserung ${n} in der Bewährungsfrist (24 h). Vorher: ${befund}">Bewährung</span>`;
+  return n ? ` <span class="badge ok" title="Nach ${n} Verbesserung(en) bewährt">bewährt</span>` : "";
+}
 function optSkripteFuellen() {               // Auswahl der Selbstoptimierung, sobald der Status da ist bzw. sich ändert
   const sel = $("#opt-skript"), cur = sel.value, namen = (state?.scripts || []).map(x => x.name);
   if (namen.join("\n") === [...sel.options].slice(1).map(o => o.value).join("\n")) return;
@@ -1844,7 +1852,8 @@ async function loadOpt() {
         <div class="muted mono">${esc((o.dateien || []).join(", "))}</div></td>
       <td><span class="badge ${cls}">${esc(label)}</span></td><td class="mono">${esc(mw)}</td><td class="umbruch">${langText(o.grund)}</td>
       <td><div class="row">${o.test_ausgabe ? `<button class="btn" onclick="optDetail(${o.id})">Test</button>` : ""}
-        ${o.status.startsWith("angenommen") || o.status === "abgeschaltet" ? `<button class="btn danger" onclick="optRestore(${o.id})">Zurücknehmen</button>` : ""}</div></td></tr>`;
+        ${o.status.startsWith("angenommen") || o.status === "abgeschaltet" ? `<button class="btn danger" onclick="optRestore(${o.id})">Zurücknehmen</button>` : ""}
+        ${o.status === "archiviert" ? `<button class="btn" onclick="optRestore(${o.id})" title="Archiviertes Skript zurück nach life-space holen">Zurückholen</button>` : ""}</div></td></tr>`;
   }).join("") || '<tr><td colspan="7" class="muted">Noch keine Änderungen vorgeschlagen</td></tr>';
 }
 function optDetail(id) {

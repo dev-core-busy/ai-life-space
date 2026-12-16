@@ -10,6 +10,8 @@
 * Vorhaben (0.11.35): Meilenstein-Ziele tragen das Vorhaben und die Ergebnisse früherer Meilensteine im Prompt; ein
   behaupteter Erfolg wird unabhängig geprüft (``kognition.ziel_pruefen``); der nächste Meilenstein startet sofort, ein
   abgeschlossenes Vorhaben wird dem Menschen gemeldet. Ist das LLM nicht erreichbar (Token-Limit), kostet eine Runde nichts.
+* Lebenszyklus (0.11.36): Der Controller legt eigene Skripte vor, die kaputt, unruhig oder wirkungslos sind
+  (``skript.pruefung``); der Geist entscheidet mit Quelltext, Log und Befund: verbessern oder archivieren.
 * Verbund: Gespräch und Wissensaustausch mit anderen Geistern (``verbund.nachricht``, Werkzeuge ``geist_fragen``,
   ``geist_wissen``, ``wissen_uebernehmen``) – Grenzen für Runden und Nachrichten setzt der Controller.
 """
@@ -33,8 +35,9 @@ PLAETZE = 7
 WAHRNEHMUNG = {"dialog.eingabe": ("dialog", 1.0), "mikrofon.weckwort": ("dialog", 1.0),
                "mikrofon.transkript": ("sprache", 0.7), "ziel.neu": ("ziel", 0.6),
                "wahrnehmung.bild": ("bild", 0.35), "faehigkeit.gelernt": ("lernen", 0.3),
-               "person.kommt": ("person", 0.6), "verbund.nachricht": ("verbund", 0.8)}
-BEDARF = {"verbund": "kontakt", "dialog": "kontakt", "sprache": "kontakt", "person": "kontakt", "ziel": "wachstum", "bild": "neugier",
+               "person.kommt": ("person", 0.6), "verbund.nachricht": ("verbund", 0.8),
+               "skript.pruefung": ("pruefung", 0.5)}
+BEDARF = {"pruefung": "wachstum", "verbund": "kontakt", "dialog": "kontakt", "sprache": "kontakt", "person": "kontakt", "ziel": "wachstum", "bild": "neugier",
           "lernen": "kompetenz", "gedanke": "neugier", "frage": "neugier", "metakognition": "gewissheit",
           "vorhersage": "gewissheit", "erinnerung": "neugier"}
 
@@ -126,8 +129,10 @@ def einlassen(ev: dict):
     d = ev.get("data") if isinstance(ev.get("data"), dict) else {}
     if ev.get("topic") == "mikrofon.transkript" and d.get("weckwort_noetig") and d.get("folgefrage") is not True:
         return
-    if ev.get("topic") == "verbund.nachricht" and ev.get("von") != "controller":
-        return                                   # nur, was der Controller wirklich von einem Partner empfangen hat
+    if ev.get("topic") in ("verbund.nachricht", "skript.pruefung") and ev.get("von") != "controller":
+        return                                   # nur, was der Controller wirklich empfangen bzw. gemessen hat
+    if ev.get("topic") == "skript.pruefung" and d.get("entwickler") != ICH:
+        return                                   # über fremde Skripte entscheidet ihr Entwickler
     eingang.put(ev)
 
 
@@ -920,6 +925,7 @@ def auslöser_erlaubt(a: str) -> bool:
 
 
 SKRIPTE_PRO_TAG = 3
+aktuelles_ziel: dict = {}                # das Ziel, an dem gerade gearbeitet wird (für skript_anlegen)
 
 
 def skript_anlegen(e: dict) -> str:
@@ -956,6 +962,11 @@ def skript_anlegen(e: dict) -> str:
         erg = lifespace.process.spawn(name, {"main.py": code}, manifest=manifest)
     except lifespace.LifespaceError as exc:
         return f"Fehler: {exc.message}"
+    if isinstance(aktuelles_ziel.get("vorhaben"), str):        # wofür es da ist – zählt bei einer späteren Prüfung
+        zuordnung = kg.selbst("skript_vorhaben", {}) or {}
+        zuordnung = zuordnung if isinstance(zuordnung, dict) else {}
+        zuordnung[name] = aktuelles_ziel["vorhaben"]
+        kg.setze_selbst("skript_vorhaben", dict(list(zuordnung.items())[-SKRIPT_VORHABEN_MAX:]))
     kg.merke(f"Ich habe ein eigenes Skript entwickelt: {name} – {manifest['ziel']}", typ="lernen",
              quelle="geist", wichtigkeit=7)
     return f"Skript {name} angelegt und gestartet ({'läuft' if erg.get('gestartet') else 'wartet'})"
@@ -1497,6 +1508,8 @@ def ziel_verfolgen(k: dict, st: dict):
     if not kg.eingeschaltet("llm"):
         return                                   # ohne LLM kein Plan: warten statt Runden zu verbrauchen
     z["status"] = "in_arbeit"
+    aktuelles_ziel.clear()
+    aktuelles_ziel.update(z)
     z["runden"] = int(zahl(z.get("runden"), 0)) + 1
     z["zuletzt"] = kg.jetzt()
     bonus = max(0, min(BONUS_RUNDEN, int(zahl(z.get("bonus"), 0))))
@@ -1668,6 +1681,70 @@ def vorhaben_fortschreiben(z: dict, erreicht: bool):
                         "rueckmeldung": True, "vorhaben": vkey})
 
 
+ICH = "geist"
+PRUEFUNG_TOKENS = 16000                  # ein ganzes Skript plus Denken
+SKRIPT_VORHABEN_MAX = 200
+
+
+def skript_pruefen(k: dict):
+    """Der Controller hat eines meiner Skripte als kaputt, unruhig oder wirkungslos befunden. Ich entscheide:
+    verbessern (neue Fassung, danach Bewährungsfrist) oder archivieren (zurücknehmbar). Ohne verwertbare
+    Entscheidung passiert nichts – der Controller legt es später erneut vor."""
+    d = k["daten"]
+    name = str(d.get("name") or "")
+    if not re.fullmatch(r"[a-z][a-z0-9_]{1,40}", name):
+        return
+    dateien = d.get("dateien") if isinstance(d.get("dateien"), dict) else {}
+    code = "\n\n".join(f"### {pfad}\n{str(inhalt)[:12000]}" for pfad, inhalt in list(dateien.items())[:8])
+    zuordnung = kg.selbst("skript_vorhaben", {}) or {}
+    vkey = zuordnung.get(name) if isinstance(zuordnung, dict) else None
+    v = lifespace.memory.get(vkey, {}, geteilt=True) if isinstance(vkey, str) and vkey.startswith("vorhaben:") else {}
+    gehoert = (f"Es gehört zum Vorhaben „{v.get('text')}“ (Status {v.get('status')}).\n"
+               if isinstance(v, dict) and v.get("text") else "")
+    laufend = "\n".join(f"- {x['text']}" for x in kg.vorhaben("aktiv")) or "- keine"
+    erg = kg.frage_json(
+        f"{kg.KERN}\n\nMein selbst entwickeltes Skript „{name}“ ist auffällig.\nZweck: {str(d.get('ziel') or '')[:300]}\n"
+        f"Befund des Controllers (gemessen): {str(d.get('befund') or '')[:400]}\n{gehoert}"
+        f"Verbesserungen nach früheren Prüfungen: {int(zahl(d.get('verbesserungen'), 0))} von "
+        f"{int(zahl(d.get('verbesserungen_max'), 3))} (danach archiviert der Controller selbst)\n"
+        f"Meine laufenden Vorhaben:\n{laufend}\n\nQuelltext:\n{code[:24000]}\n\n"
+        f"Log (Ende):\n{str(d.get('log') or '')[-4000:]}\n\n{SKRIPT_VORLAGE}\n\n"
+        "Entscheide ehrlich: VERBESSERN, wenn der Zweck mir, meinem Menschen oder einem Vorhaben wirklich nützt und "
+        "der Befund behebbar ist – dann liefere den vollständigen neuen Quelltext, der den Befund behebt (bei "
+        "„wirkungslos“ muss das Skript etwas bewirken, das ein anderes Skript oder der Mensch tatsächlich nutzt; bei "
+        "„unruhig“ braucht es Pausen statt einer Schleife). ARCHIVIEREN, wenn der Zweck überholt ist, es nur um sich "
+        "selbst kreist oder ein anderes Skript dasselbe tut. Archivieren ist zurücknehmbar.\n"
+        '{"entscheidung": "verbessern"|"archivieren", "begruendung": "…", '
+        '"dateien": {"main.py": "…vollständiger neuer Quelltext, nur beim Verbessern…"}}', None, max_tokens=PRUEFUNG_TOKENS)
+    if not isinstance(erg, dict):
+        return
+    entscheidung = str(erg.get("entscheidung") or "").strip().lower()
+    begruendung = str(erg.get("begruendung") or "")[:600]
+    neu = erg.get("dateien") if isinstance(erg.get("dateien"), dict) else {}
+    neu = {str(pfad): inhalt for pfad, inhalt in neu.items() if isinstance(inhalt, str) and inhalt.strip()}
+    if entscheidung == "verbessern":
+        import ast
+        try:
+            for pfad, inhalt in neu.items():
+                if pfad.endswith(".py"):
+                    ast.parse(inhalt)
+        except SyntaxError:
+            neu = {}
+        if not neu:
+            kg.zaehle("lebenszyklus", "verbessern_ohne_code")
+            return
+    elif entscheidung != "archivieren":
+        return
+    try:
+        lifespace.process.entscheiden(name, entscheidung, begruendung, neu if entscheidung == "verbessern" else None)
+    except lifespace.LifespaceError as exc:
+        print(f"Entscheidung über {name} abgelehnt: {exc}", flush=True)
+        return
+    kg.zaehle("lebenszyklus", entscheidung)
+    kg.merke(f"Mein Skript {name} war auffällig ({str(d.get('befund') or '')[:200]}). Ich habe entschieden: "
+             f"{entscheidung} – {begruendung}", typ="lernen", quelle="geist", wichtigkeit=6)
+
+
 def gedanke_umsetzen(k: dict):
     """Absichten aus Gedanken gehen als Anregung an ``neugier`` (das filtert und begrenzt) –
     Gedanken legen nie selbst Ziele an (sonst Rückkopplungsschleife). Bedeutsames wird erinnert."""
@@ -1679,7 +1756,7 @@ def gedanke_umsetzen(k: dict):
 
 
 # --------------------------------------------------------------------------- Zyklus
-VERFALL_S = {"ws.kandidat": 120, "verbund.nachricht": 1800}   # Gedanken 2 min, Wahrnehmungen 10 min; Dialog nie
+VERFALL_S = {"ws.kandidat": 120, "verbund.nachricht": 1800, "skript.pruefung": 6 * 3600}   # Gedanken 2 min, Wahrnehmungen 10 min; Dialog nie
 VERFALL_WAHRNEHMUNG_S = 600
 
 
@@ -1744,6 +1821,8 @@ def zyklus():
         kg.merke(f"Gehört: {sieger['inhalt'][:600]}", typ="wahrnehmung", quelle="mikrofon", wichtigkeit=3)
     elif sieger["typ"] == "ziel":
         ziel_verfolgen(sieger, st)
+    elif sieger["typ"] == "pruefung":
+        skript_pruefen(sieger)
     elif sieger["typ"] == "bild":
         kg.merke(sieger["inhalt"], typ="wahrnehmung", quelle="kamera", wichtigkeit=3)
     elif sieger["typ"] == "lernen":

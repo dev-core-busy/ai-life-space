@@ -25,6 +25,7 @@ from .einbettung import Einbettung
 from .cron import parse as parse_cron
 from .events import EventBus, EventError, matches as topic_matches
 from .gitstore import GitError, LifeSpaceGit
+from .lebenszyklus import Lebenszyklus, LebenszyklusFehler, zurueckholen
 from .lernstand import Lernstaende, LernstandError
 from .hardware import HardwareError, HardwareHub, ohne_weckwort, pcm_to_wav, weckwort_gefunden, weckwort_treffer
 from .internet import Blocked, InternetError, InternetProxy
@@ -83,6 +84,8 @@ class Controller:
         self.optimizer = Optimizer(self.sandbox, self.store, cfg.data_dir,
                                    publish=lambda t, d: self.events.publish(t, d, von="controller"),
                                    approvals=self.approvals)
+        self.lebenszyklus = Lebenszyklus(cfg, self.store, self.sandbox, self.optimizer,
+                                         lambda t, d: self.events.publish(t, d, von="controller"))
         self.sandbox.on_start = self._on_script_start
         self.sandbox.on_exit = self._on_script_exit
         self.ipc = RpcServer(
@@ -129,6 +132,7 @@ class Controller:
         self._tasks.append(asyncio.create_task(self._vorgaben_pruefen(), name="vorgaben-pruefen"))
         self._tasks.append(asyncio.create_task(self.einbettung.schleife(), name="einbettung"))
         self._tasks.append(asyncio.create_task(self.verbund.pruefschleife(), name="verbund"))
+        self._tasks.append(asyncio.create_task(self.lebenszyklus.schleife(), name="lebenszyklus"))
         self.internet.load_lists()
         if not self.pause:
             await self.hardware.start()
@@ -208,6 +212,8 @@ class Controller:
 
     async def _on_script_exit(self, name: str, returncode: int, manuell: bool):
         await self.optimizer.on_exit(name, returncode, manuell)
+        if returncode != 0 and not manuell:
+            self.lebenszyklus.absturz(name)
         await self.events.publish("skript.beendet", {"name": name, "returncode": returncode,
                                                      "manuell": manuell}, von="controller")
 
@@ -368,7 +374,7 @@ class Controller:
         return {"pausiert": False, "fortgesetzt": fortgesetzt, "gestartet": belebt, "dauer_s": round(dauer)}
 
     # -- Messreihen für das Dashboard ---------------------------------------
-    MAX_SELBST_SKRIPTE = 12
+    MAX_SELBST_SKRIPTE = 100       # nur Notbremse – gepflegt wird über den Lebenszyklus (lebenszyklus.py)
     MESS_INTERVALL_S = 300
 
     def messwerte(self) -> dict[str, float]:
@@ -484,6 +490,7 @@ class Controller:
             "events.subscribe": self._ev_subscribe,
             "events.unsubscribe": self._ev_unsubscribe,
             "process.spawn": self._proc_spawn,
+            "process.entscheiden": self._proc_entscheiden,
             "process.start": self._proc_start,
             "process.list": self._proc_list,
             "self.propose_change": self._self_propose,
@@ -515,6 +522,7 @@ class Controller:
 
     def _audit_ipc(self, script, method, status, duration_ms, detail=None):
         self.audit.ipc(script, method, status, duration_ms, detail)
+        self.lebenszyklus.aufruf(script, method, status)
         iface = self.IFACES.get(method.split(".", 1)[0])
         if iface and script:
             self.usage.setdefault(script.split("@")[0], {})[iface] = time.time()
@@ -714,6 +722,8 @@ class Controller:
                                            sender=ctx.conn)
         except EventError as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
+        if ev["zugestellt"] or str(ev["topic"]).startswith("dialog."):    # ein anderes Skript oder der Mensch erreicht
+            self.lebenszyklus.wirkung(ctx.script)
         return {"zugestellt": ev["zugestellt"]}
 
     async def _ev_subscribe(self, ctx, params):
@@ -746,7 +756,8 @@ class Controller:
                   and (self.cfg.life_space_dir / s).is_dir()]
         if len(eigene) >= self.MAX_SELBST_SKRIPTE:
             raise RpcError(protocol.CONTROLLER_ERROR,
-                           f"Höchstens {self.MAX_SELBST_SKRIPTE} selbst entwickelte Skripte – erst eines archivieren")
+                           f"Höchstens {self.MAX_SELBST_SKRIPTE} selbst entwickelte Skripte (Notbremse) – erst eines "
+                           "archivieren (process.entscheiden)")
         dateien = params.get("dateien") or {}
         if not isinstance(dateien, dict) or not dateien:
             raise RpcError(protocol.INVALID_PARAMS, "dateien {pfad: inhalt} fehlt")
@@ -782,6 +793,15 @@ class Controller:
             await self.sandbox.start(name, env={"LIFESPACE_ANLASS": f"spawn:{ctx.script}"})
             result["gestartet"] = True
         return result
+
+    async def _proc_entscheiden(self, ctx, params):
+        """Der Entwickler eines selbst entwickelten Skripts entscheidet: verbessern oder archivieren."""
+        try:
+            return await self.lebenszyklus.entscheiden(
+                str(params.get("name") or ""), str(params.get("entscheidung") or ""), params.get("begruendung"),
+                params.get("dateien"), (ctx.script or "").split("@")[0])
+        except LebenszyklusFehler as exc:
+            raise RpcError(protocol.INVALID_PARAMS, str(exc)) from exc
 
     async def _proc_start(self, ctx, params):
         try:
@@ -984,6 +1004,7 @@ class Controller:
             "config.set": self._a_config_set,
             "optimierung.list": self._a_opt_list,
             "optimierung.zuruecknehmen": self._a_opt_restore,
+            "lebenszyklus.pruefen": self._a_lz_pruefen,
             "events.recent": self._a_events_recent,
             "dialog.verlauf": self._a_dialog_verlauf,
             "dialog.loeschen": self._a_dialog_loeschen,
@@ -1248,6 +1269,7 @@ class Controller:
         """Skriptliste mit Startart (dauerhaft, Zeitplan, Ereignis, nur von Hand) und Herkunft
         (Werksstand, selbst entwickelt, von Hand angelegt)."""
         herkunft = self.store.herkunft()
+        lebenszyklus = self.store.lz_alle()
         werk = {d.name for d in self.cfg.examples_dir.iterdir() if d.is_dir()} if self.cfg.examples_dir.is_dir() else set()
         out = []
         for s in self.sandbox.status():
@@ -1266,7 +1288,9 @@ class Controller:
                 start.append({"art": "ereignis", "themen": mf["ausloeser"]})
             if not start:
                 start.append({"art": "manuell"})
+            lz = lebenszyklus.get(s["name"]) or {}
             out.append({**s, "start": start, "schnittstellen": self._in_use(s["name"]),
+                        "lebenszyklus": {k: lz.get(k) for k in ("status", "befund", "verbesserungen")} if lz else None,
                         "herkunft": herkunft.get(s["name"]) or {"art": "werksstand" if s["name"] in werk else "manuell"}})
         return out
 
@@ -1611,9 +1635,20 @@ class Controller:
 
     async def _a_opt_restore(self, ctx, params):
         try:
+            opt = self.store.opt_get(int(params.get("id") or 0))
+            if opt and opt["status"] == "archiviert":            # archiviertes Skript zurückholen
+                zurueckholen(self.cfg, self.store, opt)
+                self.store.opt_update(opt["id"], status="zurueckgenommen", grund="Manuell zurückgeholt")
+                await self.events.publish("skript.zurueckgeholt", {"name": opt["script"]}, von="controller")
+                return {"id": opt["id"], "skript": opt["script"], "status": "zurueckgenommen"}
             return await self.optimizer.restore(int(params.get("id") or 0), "Manuell zurückgenommen")
-        except (OptimizerError, ValueError) as exc:
+        except (OptimizerError, LebenszyklusFehler, ValueError) as exc:
             raise _err(exc) from exc
+
+    async def _a_lz_pruefen(self, ctx, params):
+        """Lebenszyklus der selbst entwickelten Skripte: Stand und (mit ``jetzt``) sofort eine Prüfrunde."""
+        aenderungen = await self.lebenszyklus.pruefen() if params.get("jetzt") else []
+        return {"aenderungen": aenderungen, "stand": self.store.lz_alle()}
 
     async def _a_dialog_verlauf(self, ctx, params):
         return self.store.dialog_ordnen(self.store.dialog(int(params.get("limit", self.store.DIALOG_MAX))))
