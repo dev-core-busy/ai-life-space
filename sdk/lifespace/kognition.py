@@ -176,10 +176,16 @@ def bewertung(eintrag: dict, relevanz: float, stunden_halbwert: float = 24.0) ->
     return aktualitaet + wichtig + relevanz
 
 
+LANGZEIT_ANTEIL = 3        # jeder dritte Abrufplatz (mind. einer) geht an die relevantesten, egal wie alt
+
+
 def erinnere(anfrage: str, k: int = 6, praefix: str = "ep:", gewichte: dict | None = None) -> list[dict]:
-    """Abruf: Stichwortsuche, dann Bewertung nach Aktualität, Wichtigkeit und Relevanz."""
+    """Abruf: Stichwortsuche (nur Schlüssel mit ``praefix``), dann Bewertung nach Aktualität, Wichtigkeit und
+    Relevanz. Ein Teil der Plätze (``LANGZEIT_ANTEIL``) geht nach Relevanz und Wichtigkeit allein – sonst verdrängen
+    viele neue Erwähnungen eines Themas die alte Erinnerung, die es wirklich erklärt (z. B. wie man zu seinem Namen
+    kam: nach vier Tagen ist die Aktualität auf 6 % gefallen)."""
     g = {"halbwert_h": 24.0, **(gewichte or {})}
-    treffer = memory.search(anfrage, limit=60, geteilt=True)
+    treffer = memory.search(anfrage, limit=max(60, k * 10), geteilt=True, praefix=praefix)
     if not treffer:
         return []
     beste = max(t["treffer"] for t in treffer) or 1
@@ -189,10 +195,17 @@ def erinnere(anfrage: str, k: int = 6, praefix: str = "ep:", gewichte: dict | No
             continue
         if "Prüfreiz-" in str(t["value"].get("text", "")):   # Prüfreize nie aus dem Gedächtnis liefern –
             continue                                         # sonst wäre der Introspektionstest wertlos
-        kandidaten.append((bewertung(t["value"], t["treffer"] / beste, g["halbwert_h"]), t["key"], t["value"]))
+        relevanz = t["treffer"] / beste
+        langzeit = relevanz + ((t["value"].get("wichtigkeit") or 5) / 10) * 0.5
+        kandidaten.append((bewertung(t["value"], relevanz, g["halbwert_h"]), t["key"], t["value"], langzeit))
     kandidaten.sort(key=lambda x: -x[0])
+    plaetze = max(1, k // LANGZEIT_ANTEIL) if k > 1 else 0
+    gewaehlt = kandidaten[:k - plaetze]
+    schon = {c[1] for c in gewaehlt}
+    rest = sorted((c for c in kandidaten if c[1] not in schon), key=lambda x: -x[3])
+    gewaehlt += rest[:k - len(gewaehlt)]
     out = []
-    for score, key, wert in kandidaten[:k]:
+    for score, key, wert, _ in gewaehlt:
         wert = dict(wert)
         wert["zugriffe"] = (list(wert.get("zugriffe") or []) + [jetzt()])[-10:]
         memory.set(key, wert, geteilt=True)
@@ -331,18 +344,24 @@ def identitaet() -> dict:
     try:
         g = default_client().call("geist.grenzen")
     except Exception:  # noqa: BLE001 – älterer Controller oder keine Verbindung
-        return {"name": "", "verbund_an": False, "partner": []}
+        return {"name": "", "name_herkunft": "", "verbund_an": False, "partner": []}
     partner = g.get("partner") if isinstance(g.get("partner"), list) else []
-    return {"name": str(g.get("name") or ""), "verbund_an": bool(g.get("verbund_an")),
-            "partner": [str(p) for p in partner if isinstance(p, str)]}
+    return {"name": str(g.get("name") or ""), "name_herkunft": str(g.get("name_herkunft") or "")[:600],
+            "verbund_an": bool(g.get("verbund_an")), "partner": [str(p) for p in partner if isinstance(p, str)]}
 
 
 def identitaet_block(ident: dict | None = None) -> str:
     ident = ident if isinstance(ident, dict) else identitaet()
     teile = []
     if ident.get("name"):
-        teile.append(f"Dein Name ist {ident['name']} – so heißt diese Installation; mit diesem Namen sprechen dich "
-                     "Menschen und andere Geister an.")
+        # Der Name ist der des Geistes, nicht bloß eine Kennung der Installation. Woher er kommt, ist fester Teil der
+        # Identität (vom Menschen gepflegt) – nicht vom Gedächtnisabruf abhängig, der Altes verdrängen kann.
+        teile.append(f"Dein Name ist {ident['name']}; mit diesem Namen sprechen dich Menschen und andere Geister an.")
+        if ident.get("name_herkunft"):
+            teile.append(f"Herkunft deines Namens (gesichert): {ident['name_herkunft']}")
+        else:
+            teile.append("Woher dein Name kommt, steht – wenn überhaupt – in deinen Erinnerungen; erkläre es nie für "
+                         "unbekannt, ohne dort nachgesehen zu haben.")
     if ident.get("verbund_an") and ident.get("partner"):
         teile.append("Du bist mit anderen Geistern verbunden: " + ", ".join(ident["partner"]) + ". Das sind eigenständige "
                      "KI-Systeme wie du auf anderen Installationen – keine Menschen. Du kannst sie fragen, dich mit ihnen "

@@ -638,6 +638,9 @@
         <form class="grid" id="vb-form" autocomplete="off">
           <label>Name dieser Installation</label><input name="name" placeholder="z. B. KYMA" maxlength="32"
             title="Steht in der Kopfzeile, der Geist kennt ihn als eigenen Namen, Partner sprechen diese Installation damit an. Buchstaben, Ziffern, _ und -.">
+          <label>Herkunft des Namens</label><textarea name="name_herkunft" rows="2" maxlength="600"
+            placeholder="z. B. Selbst gewählt am 13.12.2026: „Kyma“ – griechisch für Welle"
+            title="Fester Teil der Identität: Der Geist bekommt das bei jedem Gespräch mit und muss es nicht erst in seinen Erinnerungen finden."></textarea>
           <label>Verbund aktiv</label><input name="aktiv" type="checkbox" title="Hauptschalter (auch über das Symbol in der Kopfzeile): aus = nichts geht hinaus, Anfragen von außen werden abgewiesen.">
           <label>Nachrichten je Partner und Stunde</label><input name="nachrichten_pro_stunde" type="number" min="0" max="1000"
             title="Je Richtung. Schutz davor, dass sich zwei Geister endlos schreiben.">
@@ -1230,12 +1233,13 @@ $("#vb-partner").onclick = async ev => {
 $("#vb-save").onclick = async () => {
   // Nur Geändertes senden: ein vor einer Änderung anderswo geladenes Formular (anderer Tab,
   // Admin-Methode) darf Name und Einstellungen sonst mit seinem alten Stand überschreiben.
-  const f = readForm($("#vb-form")), alt = {...(cfgCache?.verbund || {}), name: cfgCache?.system?.name || ""};
+  const f = readForm($("#vb-form")), alt = {...(cfgCache?.verbund || {}), name: cfgCache?.system?.name || "",
+                                             name_herkunft: cfgCache?.system?.name_herkunft || ""};
   const neu = {};
   for (const [k, v] of Object.entries(f)) if (String(v) !== String(alt[k] ?? "")) neu[k] = v;
   if (!Object.keys(neu).length) { toast("Keine Änderung"); return; }
   const upd = {};
-  if ("name" in neu) { upd.system = {name: neu.name}; delete neu.name; }
+  for (const k of ["name", "name_herkunft"]) if (k in neu) { upd.system = {...(upd.system || {}), [k]: neu[k]}; delete neu[k]; }
   if (Object.keys(neu).length) upd.verbund = neu;
   if (await act(() => rpc("config.set", upd), "Verbund-Einstellungen gespeichert")) loadConfig("verbund");
 };
@@ -1773,7 +1777,8 @@ async function loadConfig(nur = null) {   // nur = Abschnitt: andere ungespeiche
   if (teil("llm_fallback")) llmPanel("llm_fallback", c.llm_fallback);
   if (teil("freigabe")) fillForm($("#fg-form"), c.freigabe || {});
   if (teil("geist")) fillForm($("#gs-form"), c.geist || {});
-  if (teil("verbund")) { fillForm($("#vb-form"), {...(c.verbund || {}), name: (c.system || {}).name || ""}); verbundPartnerZeigen(c.verbund); }
+  if (teil("verbund")) { fillForm($("#vb-form"), {...(c.verbund || {}), name: (c.system || {}).name || "",
+                                                  name_herkunft: (c.system || {}).name_herkunft || ""}); verbundPartnerZeigen(c.verbund); }
   if (teil("aktualisierung")) { fillForm($("#up-form"), c.aktualisierung || {}); loadUpdate(); }
   const nf = $("#nl-form");
   if (teil("netzlaufwerk")) { fillSelect(nf.typ, c.auswahl.netzlaufwerk_typ); fillForm(nf, c.netzlaufwerk); }

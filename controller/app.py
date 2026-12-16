@@ -693,7 +693,7 @@ class Controller:
 
     async def _mem_search(self, ctx, params):
         return self.store.mem_search(self._ns(ctx, params), str(params.get("query") or ""),
-                                     int(params.get("limit") or 10))
+                                     int(params.get("limit") or 10), str(params.get("praefix") or ""))
 
     # Ereignisse
     async def _ev_publish(self, ctx, params):
@@ -803,7 +803,7 @@ class Controller:
     async def _geist_grenzen(self, ctx, params):
         return {"eigene_ziele_pro_tag": self.cfg.geist.eigene_ziele_pro_tag,
                 "llm_an": self.cfg.llm.aktiv, "internet_an": self.cfg.internet.aktiv,
-                "name": self.cfg.name, "verbund_an": self.cfg.verbund.aktiv,
+                "name": self.cfg.name, "name_herkunft": self.cfg.name_herkunft, "verbund_an": self.cfg.verbund.aktiv,
                 "partner": [n for n, p in self.cfg.verbund.partner.items() if p.erlaubt]}
 
     async def _geist_vorgabe_melden(self, ctx, params):
@@ -1742,7 +1742,7 @@ class Controller:
 
     async def _a_config_set(self, ctx, params):
         try:
-            (new_llm, new_fb, new_nl, new_inet, new_hw, new_fg, new_up, new_gs, new_name,
+            (new_llm, new_fb, new_nl, new_inet, new_hw, new_fg, new_up, new_gs, new_herkunft, new_name,
              new_verbund) = settings.save(self.cfg, params)
         except (ValueError, TypeError) as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
@@ -1774,6 +1774,7 @@ class Controller:
         self.approvals.cfg = new_fg
         self.cfg.geist = new_gs
         self.cfg.name = new_name
+        self.cfg.name_herkunft = new_herkunft
         self.cfg.verbund = new_verbund
         self.cfg.hardware = new_hw
         await self.hardware.reconfigure(new_hw)

@@ -136,6 +136,15 @@ class GeistConfig:
             raise ValueError("eigene_ziele_pro_tag muss zwischen 0 und 200 liegen")
 
 
+NAME_HERKUNFT_MAX = 600
+
+
+def name_herkunft(value) -> str:
+    """Woher der Name kommt ([system] name_herkunft) – vom Menschen gepflegt, der Geist kennt es als festen Teil
+    seiner Identität (nicht vom Gedächtnisabruf abhängig)."""
+    return " ".join(str(value or "").split())[:NAME_HERKUNFT_MAX]
+
+
 def system_name(value) -> str:
     """Name dieser Installation ([system] name, z. B. „KYMA“) – leer = ohne Namen."""
     return gueltiger_name(value, "Name der Installation") if str(value or "").strip() else ""
@@ -166,6 +175,7 @@ class Config:
     aktualisierung: AktualisierungConfig = field(default_factory=AktualisierungConfig)
     geist: GeistConfig = field(default_factory=GeistConfig)
     name: str = ""                    # [system] name: Name dieser Installation (Titel, Geist, Verbund)
+    name_herkunft: str = ""           # [system] name_herkunft: woher der Name kommt (fester Teil der Identität)
     verbund: VerbundConfig = field(default_factory=VerbundConfig)
     web: WebConfig = field(default_factory=WebConfig)
     config_path: Path = HOME / "config" / "controller.toml"
@@ -283,6 +293,7 @@ def load(config_path: Path | None = None, secrets_path: Path | None = None) -> C
         aktualisierung=AktualisierungConfig(**raw.get("aktualisierung", {})),
         geist=GeistConfig(**{k: v for k, v in raw.get("geist", {}).items() if k in GEIST_FIELDS}),
         name=system_name((raw.get("system") or {}).get("name")),
+        name_herkunft=name_herkunft((raw.get("system") or {}).get("name_herkunft")),
         verbund=verbund_from_raw(raw.get("verbund", {}), secrets.get("verbund", {})),
         sandbox=SandboxConfig(**{"benutzer": os.environ.get("LIFESPACE_SANDBOX_BENUTZER", ""),
                                  **raw.get("sandbox", {})}),

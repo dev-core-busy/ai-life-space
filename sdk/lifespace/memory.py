@@ -34,6 +34,8 @@ def keys(prefix: str = "", *, geteilt: bool = False) -> list[str]:
     return default_client().call("memory.keys", {"prefix": prefix, "geteilt": geteilt})
 
 
-def search(query: str, limit: int = 10, *, geteilt: bool = False) -> list[dict]:
-    """Stichwortsuche über Schlüssel und Werte: ``[{"key", "value", "treffer"}, …]``."""
-    return default_client().call("memory.search", {"query": query, "limit": limit, "geteilt": geteilt})
+def search(query: str, limit: int = 10, *, geteilt: bool = False, praefix: str = "") -> list[dict]:
+    """Stichwortsuche über Schlüssel und Werte: ``[{"key", "value", "treffer"}, …]``, beste zuerst.
+    ``praefix`` sucht nur in Schlüsseln mit diesem Anfang (z. B. ``"ep:"``)."""
+    return default_client().call("memory.search", {"query": query, "limit": limit, "geteilt": geteilt,
+                                                   "praefix": praefix})

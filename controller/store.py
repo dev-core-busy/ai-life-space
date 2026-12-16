@@ -5,6 +5,7 @@ Selbständerungen."""
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 import threading
@@ -88,6 +89,37 @@ MAX_VALUE = 1024 * 1024
 _KEY = re.compile(r"^[^\x00-\x1f]{1,200}$")
 
 
+_ENDUNGEN = ("en", "er", "es", "em", "e", "n", "s")
+
+
+def _stamm(wort: str) -> str:
+    """Grobe Stammform (deutsch/englisch): „Namen“, „Namens“ → „name“, „griechischen“ → „griechisch“."""
+    for _ in range(2):
+        for e in _ENDUNGEN:
+            if wort.endswith(e) and len(wort) - len(e) >= 4:
+                wort = wort[:-len(e)]
+                break
+        else:
+            break
+    return wort
+
+
+def suchwoerter(text: str) -> list[str]:
+    """Wörter (ab 2 Zeichen, klein, auf den Stamm gebracht) für die Gedächtnissuche."""
+    return [_stamm(w) for w in re.findall(r"\w+", str(text or "").lower()) if len(w) > 1]
+
+
+def _texte(wert) -> list[str]:
+    """Alle Texte eines gespeicherten Werts (verschachtelt) – ohne JSON-Syntax und Escapes."""
+    if isinstance(wert, str):
+        return [wert]
+    if isinstance(wert, dict):
+        return [t for k, v in wert.items() for t in (str(k), *_texte(v))]
+    if isinstance(wert, (list, tuple)):
+        return [t for v in wert for t in _texte(v)]
+    return [] if wert is None or isinstance(wert, bool) else [str(wert)]
+
+
 class StoreError(Exception):
     pass
 
@@ -102,6 +134,7 @@ class Store:
         if "ersetzt" not in spalten:                                    # Datenbanken vor 0.11.12
             self._db.execute("ALTER TABLE leinwand ADD COLUMN ersetzt TEXT")
         self._lock = threading.RLock()     # reentrant: mem_incr liest und schreibt unter einer Sperre
+        self._such_cache: dict[tuple[str, str], tuple] = {}   # (ns, key) → (updated, Wortzähler, Länge)
 
     def _q(self, sql: str, args: tuple = ()) -> list[tuple]:
         with self._lock:
@@ -149,19 +182,61 @@ class Store:
         rows = self._q("SELECT key FROM memory WHERE script=? ORDER BY key", (ns,))
         return [r[0] for r in rows if r[0].startswith(prefix or "")]
 
-    def mem_search(self, ns: str, query: str, limit: int = 10) -> list[dict]:
-        """Einfache Stichwortsuche über Schlüssel und Werte (Treffer je Wort)."""
-        words = [w for w in re.findall(r"\w+", (query or "").lower()) if len(w) > 1]
-        if not words:
+    def mem_search(self, ns: str, query: str, limit: int = 10, praefix: str = "") -> list[dict]:
+        """Stichwortsuche über Schlüssel und Werte mit BM25: seltene Wörter zählen viel, Füllwörter fast nichts,
+        lange Einträge haben keinen Vorteil. Wörter werden grob auf ihren Stamm gebracht (``suchwoerter``).
+        ``praefix`` beschränkt die Suche auf Schlüssel mit diesem Anfang (z. B. ``ep:`` = nur Erinnerungen) –
+        sonst verdrängen große Sammeleinträge die passenden Erinnerungen aus den ersten Treffern.
+
+        Früher wurde jedes Suchwort als Teilzeichenkette gezählt („er“ steckt in fast jedem Wort): eine Erinnerung,
+        die genau die Frage beantwortete, stand auf Rang 487 und wurde nie abgerufen."""
+        woerter = set(suchwoerter(query))
+        if not woerter:
             return []
-        scored = []
-        for key, value, updated in self._q("SELECT key, value, updated FROM memory WHERE script=?", (ns,)):
-            text = f"{key} {value}".lower()
-            score = sum(text.count(w) for w in words)
-            if score:
-                scored.append((score, updated, key, json.loads(value)))
-        scored.sort(key=lambda x: (-x[0], -x[1]))
-        return [{"key": k, "value": v, "treffer": s} for s, _, k, v in scored[:limit]]
+        with self._lock:
+            zeilen = self._db.execute("SELECT key, updated FROM memory WHERE script=?", (ns,)).fetchall()
+            docs = []
+            for key, updated in zeilen:
+                if praefix and not key.startswith(praefix):
+                    continue
+                eintrag = self._such_cache.get((ns, key))
+                if eintrag is None or eintrag[0] != updated:
+                    (wert,) = self._db.execute("SELECT value FROM memory WHERE script=? AND key=?", (ns, key)).fetchone()
+                    stamm = suchwoerter(" ".join([key, *_texte(json.loads(wert))]))
+                    zaehler: dict[str, int] = {}
+                    for w in stamm:
+                        zaehler[w] = zaehler.get(w, 0) + 1
+                    eintrag = (updated, zaehler, max(1, len(stamm)))
+                    self._such_cache[(ns, key)] = eintrag
+                docs.append((key, eintrag))
+            lebend = {(ns, k) for k, _ in zeilen}
+            for alt in [k for k in self._such_cache if k[0] == ns and k not in lebend]:
+                self._such_cache.pop(alt, None)
+        n = len(docs)
+        if not n:
+            return []
+        df = {w: sum(1 for _, (_, z, _) in docs if w in z) for w in woerter}
+        idf = {w: math.log(1 + (n - d + 0.5) / (d + 0.5)) for w, d in df.items() if d}
+        if not idf:
+            return []
+        laenge_mittel = sum(e[2] for _, e in docs) / n
+        k1, b = 1.2, 0.75
+        bewertet = []
+        for key, (updated, z, laenge) in docs:
+            s = 0.0
+            for w, gewicht in idf.items():
+                tf = z.get(w)
+                if tf:
+                    s += gewicht * tf * (k1 + 1) / (tf + k1 * (1 - b + b * laenge / laenge_mittel))
+            if s > 0:
+                bewertet.append((s, updated, key))
+        bewertet.sort(key=lambda x: (-x[0], -x[1]))
+        out = []
+        for s, _, key in bewertet[:max(1, int(limit))]:
+            row = self._q("SELECT value FROM memory WHERE script=? AND key=?", (ns, key))
+            if row:
+                out.append({"key": key, "value": json.loads(row[0][0]), "treffer": round(s, 4)})
+        return out
 
     def mem_kennung(self) -> dict:
         """Kurzer Fingerabdruck des Gedächtnisses (Anzahl, letzte Änderung) zum Erkennen von Änderungen."""

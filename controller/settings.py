@@ -119,7 +119,7 @@ def current(cfg) -> dict:
         "freigabe": {k: getattr(cfg.freigabe, k) for k in FREIGABE_FIELDS},
         "aktualisierung": {k: getattr(cfg.aktualisierung, k) for k in UPDATE_FIELDS},
         "geist": {k: getattr(cfg.geist, k) for k in GEIST_FIELDS},
-        "system": {"name": cfg.name},
+        "system": {"name": cfg.name, "name_herkunft": cfg.name_herkunft},
         "verbund": {**{k: getattr(cfg.verbund, k) for k in VERBUND_FIELDS},
                     "partner": [{"name": n, "url": p.url, "erlaubt": p.erlaubt, "schluessel_gesetzt": bool(p.schluessel)}
                                 for n, p in sorted(cfg.verbund.partner.items(), key=lambda x: x[0].lower())]},
@@ -224,6 +224,9 @@ def save(cfg, update: dict) -> tuple:
     u_sys = update.get("system") or {}
     if "name" in u_sys:
         raw["system"] = {**raw.get("system", {}), "name": str(u_sys["name"] or "").strip()}
+    if "name_herkunft" in u_sys:
+        from .config import name_herkunft
+        raw["system"] = {**raw.get("system", {}), "name_herkunft": name_herkunft(u_sys["name_herkunft"])}
     verbund_raw, sec_verbund = _merge_verbund(raw.get("verbund", {}), secrets.get("verbund", {}),
                                               update.get("verbund") or {})
     if verbund_raw:
@@ -245,9 +248,10 @@ def save(cfg, update: dict) -> tuple:
     new_llm = llm_from_raw(raw.get("llm", {}), secrets.get("llm", {}))
     new_fb = llm_from_raw(raw["llm_fallback"], secrets.get("llm_fallback", {})) if raw.get("llm_fallback") else None
     new_nl = MountConfig(**nl_raw, **{k: v for k, v in sec_nl.items() if k in MOUNT_SECRETS})
-    from .config import system_name
+    from .config import name_herkunft, system_name
     from .verbund import verbund_from_raw
     new_name = system_name((raw.get("system") or {}).get("name"))
+    new_herkunft = name_herkunft((raw.get("system") or {}).get("name_herkunft"))
     new_verbund = verbund_from_raw(raw.get("verbund", {}), secrets.get("verbund", {}))
     if new_name and any(n.lower() == new_name.lower() for n in new_verbund.partner):
         raise ValueError(f"Ein Partner darf nicht so heißen wie diese Installation ({new_name})")
@@ -265,7 +269,7 @@ def save(cfg, update: dict) -> tuple:
         secrets["internet"] = sec_inet
     _write(cfg.config_path, raw, "# Lokal, gitignored – NIE committen. Geschrieben vom Controller.", 0o600)
     _write(cfg.secrets_path, secrets, "# Lokal, gitignored – NIE committen.", 0o600)
-    return new_llm, new_fb, new_nl, new_inet, new_hw, new_fg, new_up, new_gs, new_name, new_verbund
+    return new_llm, new_fb, new_nl, new_inet, new_hw, new_fg, new_up, new_gs, new_herkunft, new_name, new_verbund
 
 
 def _merge_verbund(section: dict, sec: dict, update: dict) -> tuple[dict, dict]:

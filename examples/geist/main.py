@@ -667,8 +667,10 @@ def verbund_gespraech(k: dict, st: dict):
         return
     vorher = faden(d.get("faden"))
     faden_merken(d.get("faden"), partner, text)
-    kg.merke(f"{partner} (anderer Geist) schreibt mir: {text[:800]}", typ="verbund", quelle=partner, wichtigkeit=4)
     kg.zaehle("verbund", "empfangen")
+
+    def eingang_merken():
+        kg.merke(f"{partner} (anderer Geist) schreibt mir: {text[:800]}", typ="verbund", quelle=partner, wichtigkeit=4)
     frage = offen.pop(str(d.get("antwort_auf") or ""), None)
     if frage:                                    # verspätete Antwort auf eine Frage im Auftrag des Menschen
         lifespace.events.publish("dialog.antwort", {
@@ -676,11 +678,14 @@ def verbund_gespraech(k: dict, st: dict):
             "an": frage["fuer"], "auf": "", "anteil_geist": None, "rueckmeldung": True})
     runde, maximal = int(zahl(d.get("runde"), 1)), int(zahl(d.get("runden_max"), 6))
     if d.get("ende") or runde >= maximal:
+        eingang_merken()
         return                                   # beendet bzw. letzte mögliche Nachricht: nicht mehr antworten
     verlauf = [{"role": "user" if m.get("von") != "ich" else "assistant", "content": str(m.get("text") or "")}
                for m in vorher]
     gespraech = "\n".join(f"{partner if m['role'] == 'user' else 'Ich'}: {m['content'][:600]}" for m in verlauf[-8:])
+    # Erst abrufen, dann die Nachricht merken – sonst findet der Abruf vor allem die Nachricht selbst
     kontext = kg.kontextblock(text, int(st.get("gedaechtnis_k", 5)))
+    eingang_merken()
     # Nachschlagen und Antworten in EINEM Aufruf: das Modell schlägt nur nach, wenn es wirklich etwas braucht.
     # Ein vorgeschalteter Planungsaufruf kostete sonst bei jeder Nachricht einen ganzen LLM-Aufruf (~40 s).
     getan: list[str] = []
@@ -698,7 +703,9 @@ def verbund_gespraech(k: dict, st: dict):
             + ("IN DIESEM ZUG WIRKLICH AUSGEFÜHRT (nur darauf stützen):\n" + "\n".join(getan) + "\n\n" if getan else "")
             + (f"Fehlt dir für eine gute Antwort wirklich eine Information, die du nachschlagen kannst? Dann statt "
                f"der Antwort genau ein Werkzeug:\n{verbund_gespraech_werkzeuge()}\n"
-               'JSON: {"aktion": "…", "eingabe": …}\nMeist ist das nicht nötig – dann antworte direkt.\n'
+               'JSON: {"aktion": "…", "eingabe": …}\nMeist ist das nicht nötig – dann antworte direkt. Fragt er '
+               "nach dir selbst, deiner Geschichte oder etwas, das du erlebt hast, und steht die Antwort nicht oben: "
+               "schlage erst mit „erinnern“ nach – nie „unbekannt“, ohne nachgesehen zu haben.\n"
                if darf else "")
             + "Braucht die Bitte wirklich deinen Menschen – eine Entscheidung, Erlaubnis oder ein Wissen, das nur er "
             "hat? Dann stelle ihm in \"mensch\" die Frage (kurz, verständlich, ohne das Gespräch nachzuerzählen) und "

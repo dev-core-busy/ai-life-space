@@ -276,7 +276,7 @@ def test_einstellungen_name_und_partner(tmp_path):
     assert geladen.name == "KYMA" and geladen.verbund.partner["ARIS"].schluessel == SCHLUESSEL
     cfg.name, cfg.verbund = name, verbund
     sicht = settings.current(cfg)
-    assert sicht["system"] == {"name": "KYMA"} and SCHLUESSEL not in json.dumps(sicht)
+    assert sicht["system"]["name"] == "KYMA" and SCHLUESSEL not in json.dumps(sicht)
     assert [p["name"] for p in sicht["verbund"]["partner"]] == ["ARIS", "NOVA"]
     # Sperren ohne Schlüssel = Schlüssel bleibt; Entfernen nimmt den Schlüssel mit
     verbund = settings.save(cfg, {"verbund": {"partner": {"aris": {"erlaubt": False}}}})[-1]
