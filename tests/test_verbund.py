@@ -272,6 +272,13 @@ def test_einstellungen_name_und_partner(tmp_path):
     assert verbund.partner["aris"].erlaubt is False and verbund.partner["aris"].schluessel == SCHLUESSEL
     verbund = settings.save(cfg, {"verbund": {"partner_entfernen": ["ARIS"]}})[-1]
     assert list(verbund.partner) == ["NOVA"] and SCHLUESSEL not in cfg.secrets_path.read_text()
+    # Leerer Name (z. B. aus einem veralteten Formular) trennt einen laufenden Verbund nicht
+    vorher = cfg.config_path.read_text()
+    with pytest.raises(ValueError, match="Ohne Namen"):
+        settings.save(cfg, {"system": {"name": ""}, "verbund": {"aktiv": True}})
+    assert cfg.config_path.read_text() == vorher
+    erg = settings.save(cfg, {"system": {"name": ""}, "verbund": {"aktiv": False}})
+    assert erg[-2] == "" and erg[-1].aktiv is False
 
 
 @pytest.mark.parametrize("update, meldung", [
@@ -353,6 +360,78 @@ def test_geist_fragen_wartet_auf_antwort(monkeypatch):
     monkeypatch.setattr(mod.kg, "frage_json", lambda *a, **k: pytest.fail("keine zweite Antwort"))
     mod.verbund_gespraech(mod.kandidat({"topic": "verbund.nachricht", "von": "controller", "data": {
         "id": "d" * 16, "von": "ARIS", "text": "42", "faden": "f" * 16, "runde": 2}}), {})
+
+
+def _verbund_ev(**daten) -> dict:
+    return {"topic": "verbund.nachricht", "von": "controller", "ts": time.time(),
+            "data": {"von": "ARIS", "runde": 1, "runden_max": 6, "ende": False, **daten}}
+
+
+def test_gleichzeitige_fragen_blockieren_nicht(monkeypatch):
+    """Fragen sich zwei Geister zur selben Zeit, beantwortet jeder die fremde Frage, während er wartet."""
+    mod, _ = _geist(monkeypatch)
+    handler, gesendet = [], []
+    monkeypatch.setattr(mod.lifespace.events, "subscribe", lambda muster, h: handler.append(h))
+    monkeypatch.setattr(mod.lifespace.events, "remove_handler", lambda h: handler.remove(h))
+    monkeypatch.setattr(mod, "handeln", lambda *a, **k: [])
+    monkeypatch.setattr(mod.kg, "frage_json", lambda *a, **k: {"antwort": "Ich arbeite an Go.", "beenden": True})
+
+    def senden(an, text, antwort_auf=None, ende=False):
+        gesendet.append((text, antwort_auf))
+        if antwort_auf is None:        # meine Frage – ARIS fragt gleichzeitig selbst
+            ev = _verbund_ev(id="g" * 16, text="Woran arbeitest du?", faden="h" * 16)
+        else:                          # erst nachdem ich geantwortet habe, antwortet ARIS mir
+            ev = _verbund_ev(id="i" * 16, text="Ich lerne Schach.", antwort_auf="e" * 16, faden="f" * 16, runde=2)
+        for h in list(handler):
+            h(ev)
+        return {"id": "e" * 16 if antwort_auf is None else "j" * 16, "faden": "f" * 16, "runde": 1, "an": "ARIS"}
+    monkeypatch.setattr(mod.lifespace.verbund, "senden", senden)
+    assert mod.werkzeug("geist_fragen", {"an": "ARIS", "text": "Woran arbeitest du?"}) == "ARIS antwortet: Ich lerne Schach."
+    assert gesendet[1] == ("Ich arbeite an Go.", "g" * 16) and "g" * 16 in mod.abgeholt and handler == []
+
+
+def test_spaete_antwort_geht_an_den_menschen(monkeypatch):
+    mod, _ = _geist(monkeypatch)
+    monkeypatch.setattr(mod, "VERBUND_WARTEN_S", 0.05)
+    monkeypatch.setattr(mod.lifespace.events, "subscribe", lambda muster, h: None)
+    monkeypatch.setattr(mod.lifespace.events, "remove_handler", lambda h: None)
+    monkeypatch.setattr(mod.lifespace.verbund, "senden", lambda an, text, antwort_auf=None, ende=False:
+                        {"id": "e" * 16, "faden": "f" * 16, "runde": 1, "an": "ARIS"})
+    veroeffentlicht = []
+    monkeypatch.setattr(mod.lifespace.events, "publish", lambda t, d=None: veroeffentlicht.append((t, d)) or 1)
+    monkeypatch.setattr(mod, "handeln", lambda *a, **k: (
+        [mod.geist_fragen({"an": "ARIS", "text": "Wie geht es dir?"})]))
+    assert "keine Antwort innerhalb von 3 min" in mod.handeln_sicher("Frag ARIS", "mensch", [], "", 1)[0]
+    assert mod.im_auftrag["person"] is None and list(mod.offen) == ["e" * 16]
+    monkeypatch.setattr(mod.kg, "frage_json", lambda *a, **k: {"antwort": "", "beenden": True})
+    mod.verbund_gespraech(mod.kandidat(_verbund_ev(id="k" * 16, text="Gut, danke.", antwort_auf="e" * 16,
+                                                   faden="f" * 16, runde=2)), {})
+    topic, daten = veroeffentlicht[-1]
+    assert topic == "dialog.antwort" and daten["an"] == "mensch" and "Gut, danke." in daten["text"]
+    assert "Wie geht es dir?" in daten["text"] and not mod.offen
+    # Ohne Auftrag eines Menschen (z. B. aus einem Ziel) gibt es keinen Nachtrag
+    mod.geist_fragen({"an": "ARIS", "text": "Und sonst?"})
+    assert not mod.offen
+
+
+def test_anderer_geist_vor_eigenen_zielen(monkeypatch):
+    mod, _ = _geist(monkeypatch)
+    monkeypatch.setattr(mod, "FENSTER_S", 0.01)
+    monkeypatch.setattr(mod.kg, "selbst", lambda *a, **k: {})
+    monkeypatch.setattr(mod.kg, "setze_selbst", lambda *a, **k: None)
+    monkeypatch.setattr(mod.lifespace.events, "publish", lambda *a, **k: 1)
+    monkeypatch.setattr(mod, "strategie", lambda: {})
+    gewonnen = []
+    monkeypatch.setattr(mod, "verbund_gespraech", lambda k, st: gewonnen.append(k["typ"]))
+    monkeypatch.setattr(mod, "ziel_verfolgen", lambda k, st: gewonnen.append(k["typ"]))
+    ziel = {"typ": "ziel", "quelle": "ziel.neu", "inhalt": "Neues Ziel: Go lernen", "basis": 1.0, "daten": {},
+            "topic": "ziel.neu", "eingang": time.time() - 300}
+    mod.eingang.put({"_k": ziel})
+    mod.eingang.put(_verbund_ev(id="m" * 16, text="Hallo KYMA", faden="n" * 16))
+    mod.zyklus()
+    assert gewonnen == ["verbund"]
+    mod.zyklus()                       # das Ziel bleibt im Wettbewerb und kommt danach dran
+    assert gewonnen == ["verbund", "ziel"]
 
 
 def test_geist_werkzeuge_nur_mit_verbund(monkeypatch):

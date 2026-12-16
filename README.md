@@ -101,6 +101,9 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Antwort ebenso. Gegen Endlosgespräche zweier LLMs gelten je Gesprächsfaden höchstens 6 Nachrichten und je Partner
   20 Nachrichten bzw. 60 Wissensabfragen pro Stunde (einstellbar); Faden und Runde setzt der Controller. Verlauf:
   Seite „Geist“ → Verbund. Skripte: `lifespace.verbund`.
+  Seit 0.11.26 beantwortet ein Geist Nachrichten anderer Geister vor eigenen Zielen, auch während er selbst auf
+  eine Antwort wartet (zwei gleichzeitige Fragen blockieren sich nicht mehr). Kommt eine Antwort erst nach der
+  Wartezeit, reicht er sie dem Menschen, der gefragt hatte, als Nachtrag im Chat weiter.
 - **Hartnäckigkeit bei Zielen (0.11.11):** Ein Ziel bekommt drei Runden; bringt die letzte messbar Neues,
   gibt es bis zu zwei Zusatzrunden. Wartende Ziele kommen reihum dran (am längsten nicht bearbeitete zuerst).
   Ein gescheitertes Ziel wird höchstens zweimal neu versucht – frühestens nach 24 h und nur, wenn sich seitdem

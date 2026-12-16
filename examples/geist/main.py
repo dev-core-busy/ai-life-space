@@ -297,10 +297,13 @@ def person_wahrgenommen(k: dict):
 
 # --------------------------------------------------------------------------- Dialog
 def handeln_sicher(text: str, person: str, verlauf: list, vor_kamera: str, schritte: int) -> list[str]:
+    im_auftrag["person"] = person
     try:
         return handeln(text, person, verlauf, vor_kamera, schritte)
     except lifespace.LifespaceError as exc:
         return [f"Handlung fehlgeschlagen: {exc.message}"]
+    finally:
+        im_auftrag["person"] = None
 
 
 def formulieren(text: str, person: str, getan: list[str], kontext: str, st: dict, bild: dict, verlauf: list,
@@ -461,6 +464,9 @@ VERBUND_AKTIONEN = {"geist_fragen", "geist_wissen", "wissen_uebernehmen"}
 # und keine Rückfrage per geist_fragen (der andere wartet womöglich gerade selbst auf mich)
 VERBUND_GESPRAECH_AKTIONEN = {"suchen", "lesen", "erinnern", "geist_wissen", "wissen_uebernehmen"}
 abgeholt: deque = deque(maxlen=200)  # Antworten, die geist_fragen schon bekommen hat – nicht noch einmal beantworten
+OFFEN_MAX = 50
+offen: dict = {}                   # id → Frage im Auftrag eines Menschen, deren Antwort nicht in der Wartezeit kam
+im_auftrag: dict = {"person": None}  # wer im Gespräch gerade etwas von mir will (für späte Antworten)
 
 
 def verbund_werkzeuge(ident: dict | None = None, nur: set | None = None) -> str:
@@ -507,19 +513,30 @@ def geist_fragen(e: dict) -> str:
     eingetroffen: queue.Queue = queue.Queue()
 
     def merken(ev):
-        d = ev.get("data") if isinstance(ev.get("data"), dict) else {}
-        if ev.get("von") == "controller" and d.get("antwort_auf"):
-            eingetroffen.put(d)
+        if ev.get("von") == "controller" and isinstance(ev.get("data"), dict):
+            eingetroffen.put(ev)
     lifespace.events.subscribe("verbund.nachricht", merken)
     try:
         gesendet = lifespace.verbund.senden(an, text)
         faden_merken(gesendet["faden"], "ich", text)
         ende = time.time() + VERBUND_WARTEN_S
-        while time.time() < ende:
-            try:
-                d = eingetroffen.get(timeout=max(0.1, ende - time.time()))
+        while True:
+            rest = ende - time.time()
+            try:                                 # nach Ablauf nur noch schon Eingetroffenes
+                ev = eingetroffen.get(timeout=rest) if rest > 0 else eingetroffen.get_nowait()
             except queue.Empty:
                 break
+            d = ev["data"]
+            if d.get("antwort_auf") != gesendet["id"]:
+                # Ein anderer Geist schreibt mir, während ich warte: gleich beantworten. Fragen sich zwei Geister
+                # gleichzeitig, warteten sonst beide bis zum Ende vergeblich auf den anderen.
+                if d.get("id") and d.get("id") not in abgeholt:
+                    try:
+                        verbund_gespraech(kandidat(ev), strategie())
+                    except lifespace.LifespaceError as exc:
+                        print(f"Nachricht von {d.get('von')} nicht beantwortet: {exc.message}", flush=True)
+                    abgeholt.append(d.get("id"))
+                continue
             if d.get("antwort_auf") == gesendet["id"]:
                 abgeholt.append(d.get("id"))
                 faden_merken(gesendet["faden"], str(d.get("von") or an), str(d.get("text") or ""))
@@ -529,6 +546,10 @@ def geist_fragen(e: dict) -> str:
                 return f"{gesendet['an']} antwortet: {str(d.get('text'))[:2500]}"
     finally:
         lifespace.events.remove_handler(merken)
+    if im_auftrag.get("person"):                 # die späte Antwort bekommt der Mensch als Nachtrag
+        offen[gesendet["id"]] = {"partner": gesendet["an"], "frage": text[:300], "fuer": im_auftrag["person"]}
+        while len(offen) > OFFEN_MAX:
+            offen.pop(next(iter(offen)))
     kg.zaehle("verbund", "fragen_offen")
     return f"An {gesendet['an']} gesendet; keine Antwort innerhalb von 3 min – sie kommt später als Nachricht."
 
@@ -592,6 +613,11 @@ def verbund_gespraech(k: dict, st: dict):
     faden_merken(d.get("faden"), partner, text)
     kg.merke(f"{partner} (anderer Geist) schreibt mir: {text[:800]}", typ="verbund", quelle=partner, wichtigkeit=4)
     kg.zaehle("verbund", "empfangen")
+    frage = offen.pop(str(d.get("antwort_auf") or ""), None)
+    if frage:                                    # verspätete Antwort auf eine Frage im Auftrag des Menschen
+        lifespace.events.publish("dialog.antwort", {
+            "text": f"Nachtrag: {partner} hat auf meine Frage „{frage['frage'][:200]}“ geantwortet:\n\n{text[:2500]}",
+            "an": frage["fuer"], "auf": "", "anteil_geist": None, "rueckmeldung": True})
     runde, maximal = int(zahl(d.get("runde"), 1)), int(zahl(d.get("runden_max"), 6))
     if d.get("ende") or runde >= maximal:
         return                                   # beendet bzw. letzte mögliche Nachricht: nicht mehr antworten
@@ -1458,6 +1484,12 @@ def zyklus():
     bewertet = sorted(((salienz(k, bedarfe), k) for k in eindeutig), key=lambda x: -x[0])
     if bewertet[0][1]["typ"] == "dialog":    # Gespräch der Reihe nach: das zuerst Gesagte oder Geschriebene zuerst
         erstes = min((b for b in bewertet if b[1]["typ"] == "dialog"), key=lambda b: b[1].get("eingang", 0))
+        bewertet = [erstes] + [b for b in bewertet if b is not erstes]
+    elif (any(b[1]["typ"] == "verbund" for b in bewertet)
+          and not any(b[1]["typ"] == "dialog" for b in bewertet)):
+        # Ein anderer Geist wartet auf Antwort (nur bis zum Verfall): vor eigenen Zielen und Gedanken – sonst
+        # bleibt seine Nachricht hinter einem langen Ziel liegen. Die Stundengrenzen je Partner deckeln das.
+        erstes = min((b for b in bewertet if b[1]["typ"] == "verbund"), key=lambda b: b[1].get("eingang", 0))
         bewertet = [erstes] + [b for b in bewertet if b is not erstes]
     sal, sieger = bewertet[0]
     for _, r in bewertet[1:]:                # Verlierer bleiben im Wettbewerb, bis sie verfallen

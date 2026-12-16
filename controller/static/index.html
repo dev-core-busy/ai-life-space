@@ -1205,8 +1205,16 @@ $("#vb-partner").onclick = async ev => {
   }
 };
 $("#vb-save").onclick = async () => {
-  const f = readForm($("#vb-form")), name = f.name; delete f.name;
-  if (await act(() => rpc("config.set", {system: {name}, verbund: f}), "Verbund-Einstellungen gespeichert")) loadConfig("verbund");
+  // Nur Geändertes senden: ein vor einer Änderung anderswo geladenes Formular (anderer Tab,
+  // Admin-Methode) darf Name und Einstellungen sonst mit seinem alten Stand überschreiben.
+  const f = readForm($("#vb-form")), alt = {...(cfgCache?.verbund || {}), name: cfgCache?.system?.name || ""};
+  const neu = {};
+  for (const [k, v] of Object.entries(f)) if (String(v) !== String(alt[k] ?? "")) neu[k] = v;
+  if (!Object.keys(neu).length) { toast("Keine Änderung"); return; }
+  const upd = {};
+  if ("name" in neu) { upd.system = {name: neu.name}; delete neu.name; }
+  if (Object.keys(neu).length) upd.verbund = neu;
+  if (await act(() => rpc("config.set", upd), "Verbund-Einstellungen gespeichert")) loadConfig("verbund");
 };
 $("#vb-schluessel").onclick = async () => {
   const r = await act(() => rpc("verbund.schluessel_erzeugen"));

@@ -251,6 +251,11 @@ def save(cfg, update: dict) -> tuple:
     new_verbund = verbund_from_raw(raw.get("verbund", {}), secrets.get("verbund", {}))
     if new_name and any(n.lower() == new_name.lower() for n in new_verbund.partner):
         raise ValueError(f"Ein Partner darf nicht so heißen wie diese Installation ({new_name})")
+    if not new_name and new_verbund.aktiv and new_verbund.partner:
+        # Ohne Namen weist der Verbund jede Anfrage ab – ein leeres Feld (z. B. aus einem
+        # veralteten Formular) soll eine laufende Verbindung nicht stillschweigend trennen.
+        raise ValueError("Ohne Namen der Installation kann der Verbund nicht arbeiten – "
+                         "erst den Verbund abschalten oder die Partner entfernen")
 
     raw["netzlaufwerk"] = nl_raw
     secrets["netzlaufwerk"] = sec_nl
