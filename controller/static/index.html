@@ -122,6 +122,9 @@
   #g-vorgaben textarea { width: 100%; resize: vertical; min-height: 2.2em; font: inherit; }
   #g-vorgaben tr.aus textarea { opacity: .55; }
   #g-vorgaben .fortschritt-bahn { margin: 3px 0 4px; }
+  details.vorhaben { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
+  details.vorhaben > summary { cursor: pointer; }
+  details.vorhaben .fortschritt-bahn { margin: 6px 0 2px; }
   /* Suchtreffer auf der Geist-Seite; in Textfeldern liegt die Markierung in einer Ebene hinter dem Text */
   mark.treffer { background: color-mix(in srgb, var(--warn) 40%, transparent); color: inherit; border-radius: 2px; }
   .treffer-feld { position: relative; }
@@ -433,6 +436,12 @@
         <button class="btn" id="g-vorgaben-pruefen" title="Erfüllungsstand jetzt vom LLM prüfen lassen (kostet Tokens)">Jetzt prüfen</button></div>
       <table style="margin-top:10px"><thead><tr><th>Vorgabe</th><th style="width:200px">Erfüllung</th><th style="width:130px">Herkunft</th><th style="width:50px">aktiv</th><th style="width:90px"></th></tr></thead>
         <tbody id="g-vorgaben"></tbody></table>
+    </div>
+    <div class="panel" id="p-vorhaben" data-menue="Vorhaben">
+      <h2>Vorhaben</h2>
+      <div class="muted">Größere Vorhaben des Geistes: etwas, das er danach kann und vorführen kann. Jeder Meilenstein läuft als
+        eigenes Ziel; ein behaupteter Erfolg wird unabhängig geprüft. Abgeschlossene Vorhaben meldet der Geist im Dialog.</div>
+      <div id="g-vorhaben" style="margin-top:10px"></div>
     </div>
     <div class="panel" id="p-ziele" data-menue="Ziele">
       <div class="row"><h2 style="margin:0">Ziele</h2>
@@ -1584,8 +1593,9 @@ function zeichneDashboard(d) {
            "Gespeicherte Erlebnisse (Episoden), daraus verdichtete Einsichten, Ziele und bekannte Personen."),
   ].join("");
   const bedarf = an.bedarf || {};
-  const NAMEN = {kontakt: "Kontakt", kompetenz: "Kompetenz", neugier: "Neugier", gewissheit: "Gewissheit", energie: "Energie-Verbrauch", ruhe: "Ruhe"};
+  const NAMEN = {kontakt: "Kontakt", kompetenz: "Kompetenz", wachstum: "Wachstum", neugier: "Neugier", gewissheit: "Gewissheit", energie: "Energie-Verbrauch", ruhe: "Ruhe"};
   const BEDARF_HILFE = {kontakt: "Wunsch nach Austausch – wächst ohne Gespräch mit einem Menschen; Austausch im Verbund senkt ihn nur bis zur Hälfte.", kompetenz: "Wunsch, Ziele zu erreichen – wächst bei Misserfolgen.",
+    wachstum: "Wunsch nach neuem Können – wächst, solange kein Meilenstein eines Vorhabens erreicht wird.",
     neugier: "Wunsch nach Neuem – wächst bei Eintönigkeit.", gewissheit: "Wunsch nach Klarheit – wächst bei Unsicherheit und Überraschung.",
     energie: "Druck zu sparen – wächst mit dem LLM-Verbrauch.", ruhe: "Bedarf an Pause – wächst bei Dauerbelastung."};
   const farbe = v => v < 0.4 ? "var(--st-gut)" : v < 0.7 ? "var(--st-warn)" : "var(--st-krit)";
@@ -2362,6 +2372,22 @@ async function loadGeist() {
     <td>${esc(z.kategorie || "")}</td><td><span class="badge ${ZS[z.status] || ""}">${esc(z.status)}</span>${z.archiviert ? ' <span class="badge" title="beim Aufräumen archiviert">archiviert</span>' : ""}${zielZusatz(z)}</td><td>${esc(z.quelle || "")}</td></tr>`).join("")
     || `<tr><td colspan="5" class="muted">${leer(({erreicht: "Noch keine erreichten Ziele", nicht_erreicht: "Keine nicht erreichten Ziele"})[zieleFilter()]
       || ($("#nur-von-mir").checked ? "Noch keine Ziele von dir" : "Noch keine Ziele"))}</td></tr>`;
+  // Vorhaben: Fortschritt = erreichte Meilensteine (Felder fremdbeschreibbar – nur Listen von Objekten, alles mit esc)
+  const VS = {aktiv: "warn", erreicht: "ok", aufgegeben: "err"};
+  const MS = {offen: "", in_arbeit: "warn", erreicht: "ok", blockiert: "err"};
+  $("#g-vorhaben").innerHTML = (g.vorhaben || []).map(v => {
+    const ms = Array.isArray(v.meilensteine) ? v.meilensteine.filter(m => m && typeof m === "object") : [];
+    const fertig = ms.filter(m => m.status === "erreicht").length;
+    const p = ms.length ? Math.round(fertig / ms.length * 100) : 0;
+    return `<details class="vorhaben"${v.status === "aktiv" ? " open" : ""}><summary><span class="badge ${VS[v.status] || ""}">${esc(v.status)}</span>
+        <b>${esc(v.text)}</b> <span class="muted">${fertig}/${ms.length} Meilensteine · ${fmtTime(v.erstellt)}${v.gebiet ? ` · ${esc(v.gebiet)}` : ""}</span>
+        <div class="fortschritt-bahn" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p}" aria-label="Fortschritt"><div style="width:${p}%"></div></div></summary>
+      ${v.warum ? `<div class="muted">Warum: ${esc(v.warum)}</div>` : ""}${v.nachweis ? `<div><b>Vorführung:</b> ${esc(v.nachweis)}</div>` : ""}
+      <ol style="margin:6px 0 0 18px;padding:0">${ms.map(m => `<li><span class="badge ${MS[m.status] || ""}">${esc(m.status || "offen")}</span> ${esc(m.text)}
+        <span class="muted">– ${esc(m.erfolgskriterium || "")}${Number(m.versuche) ? ` · Fehlversuche ${esc(m.versuche)}` : ""}</span>
+        ${m.ergebnis ? `<div class="muted umbruch">${langText(String(m.ergebnis), 200)}</div>` : ""}</li>`).join("")}</ol>
+      ${v.grund ? `<div class="muted">Grund: ${esc(v.grund)}</div>` : ""}</details>`;
+  }).join("") || `<div class="muted">${leer("Noch keine Vorhaben – neugier plant eines, sobald keines läuft (nicht nachts).")}</div>`;
   $("#g-faehigkeiten").innerHTML = (g.faehigkeiten || []).map(f => `<tr><td class="mono" style="width:200px">${esc(f.name)}</td><td>${esc(f.beschreibung)}</td></tr>`).join("")
     || `<tr><td class="muted">${leer("Noch keine Fähigkeiten")}</td></tr>`;
   $("#g-evo").innerHTML = g.evolution.map(e => `<tr><td>${fmtTime(e.erstellt)}</td><td class="mono">${esc(e.key.split(":").pop())}</td>

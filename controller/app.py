@@ -1378,12 +1378,15 @@ class Controller:
             ziele = [z for z in ziele if z.get("quelle") in ("mensch", "admin")]
         ziele = [z for z in ziele if passt(z, ZIEL_SUCHFELDER)]
         ziele = sorted(ziele, key=lambda z: -(z.get("erstellt") if isinstance(z.get("erstellt"), (int, float)) else 0))[:n]
+        vorhaben = sorted([v for v in sammle("vorhaben:", 200) if passt(v)],
+                          key=lambda v: (v.get("status") != "aktiv",
+                                         -(v.get("erstellt") if isinstance(v.get("erstellt"), (int, float)) else 0)))[:n]
         evo = sorted([e for e in sammle("evo:strategie:", 200) if passt(e)],
                      key=lambda e: -(e.get("erstellt") if isinstance(e.get("erstellt"), (int, float)) else 0))[:15]
         return {"antrieb": g("selbst:antrieb"), "biografie": g("selbst:biografie"),
                 "offene_fragen": g("selbst:offene_fragen"), "bilanz": g("selbst:bilanz"),
                 "kalibrierung": g("selbst:kalibrierung"), "faehigkeiten": liste("selbst:faehigkeiten"),
-                "einsichten": einsichten, "ziele": ziele, "evolution": evo, "suche": suche,
+                "einsichten": einsichten, "ziele": ziele, "evolution": evo, "suche": suche, "vorhaben": vorhaben,
                 "arbeitsbereich": liste("selbst:arbeitsbereich"), "gedankenstrom": liste("selbst:gedankenstrom"),
                 "aufmerksamkeit": g("selbst:aufmerksamkeit"), "metakognition": g("selbst:metakognition"),
                 "vorhersage": g("selbst:vorhersage"), "indikatoren": g("selbst:indikatoren"),

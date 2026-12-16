@@ -7,6 +7,9 @@
 * Globale Verbreitung: ``ws.broadcast`` mit Inhalt und Arbeitsbereich (7 Plätze) an alle Module.
   Deren Reaktionen kommen als neue Kandidaten zurück → Rekurrenz.
 * Handeln: Dialog beantworten, Ziele mit Werkzeugen verfolgen; Gedanken mit Absicht werden zu Zielen.
+* Vorhaben (0.11.35): Meilenstein-Ziele tragen das Vorhaben und die Ergebnisse früherer Meilensteine im Prompt; ein
+  behaupteter Erfolg wird unabhängig geprüft (``kognition.ziel_pruefen``); der nächste Meilenstein startet sofort, ein
+  abgeschlossenes Vorhaben wird dem Menschen gemeldet. Ist das LLM nicht erreichbar (Token-Limit), kostet eine Runde nichts.
 * Verbund: Gespräch und Wissensaustausch mit anderen Geistern (``verbund.nachricht``, Werkzeuge ``geist_fragen``,
   ``geist_wissen``, ``wissen_uebernehmen``) – Grenzen für Runden und Nachrichten setzt der Controller.
 """
@@ -31,7 +34,7 @@ WAHRNEHMUNG = {"dialog.eingabe": ("dialog", 1.0), "mikrofon.weckwort": ("dialog"
                "mikrofon.transkript": ("sprache", 0.7), "ziel.neu": ("ziel", 0.6),
                "wahrnehmung.bild": ("bild", 0.35), "faehigkeit.gelernt": ("lernen", 0.3),
                "person.kommt": ("person", 0.6), "verbund.nachricht": ("verbund", 0.8)}
-BEDARF = {"verbund": "kontakt", "dialog": "kontakt", "sprache": "kontakt", "person": "kontakt", "ziel": "kompetenz", "bild": "neugier",
+BEDARF = {"verbund": "kontakt", "dialog": "kontakt", "sprache": "kontakt", "person": "kontakt", "ziel": "wachstum", "bild": "neugier",
           "lernen": "kompetenz", "gedanke": "neugier", "frage": "neugier", "metakognition": "gewissheit",
           "vorhersage": "gewissheit", "erinnerung": "neugier"}
 
@@ -760,11 +763,15 @@ WERKZEUGE = """Werkzeuge (genau eines je Schritt):
 - bild_ansehen: Bild aus dem Internet laden und ansehen, eingabe = {"url": …, "frage": "was soll ich darauf erkennen"}
 - kamera_foto: Foto der angeschlossenen Kamera aufnehmen und ansehen, eingabe = Frage an das Bild
 - sprechen: Text laut über den Lautsprecher sagen, eingabe = Text
-- faehigkeit_lernen: neue Fähigkeit (Python-Funktion) lernen lassen, eingabe = Beschreibung
+- faehigkeit_lernen: neue Fähigkeit (Python-Funktion, darf Netz, LLM und Pakete nutzen) lernen lassen, wartet auf das
+  Ergebnis; eingabe = Beschreibung – oder {"beschreibung": …, "verbessern": "name"}, um eine vorhandene zu verfeinern
+- paket_installieren: Python-Paket installieren (für Fähigkeiten und Skripte), eingabe = Paketname, z. B. "python-chess"
 - skript_anlegen: eigenes neues Skript (dauerhafte Aufgabe, eigenes Modul) entwickeln und starten,
   eingabe = {"name": "kleinbuchstaben_name", "zweck": "was es dauerhaft tun soll"}
 - fertig: Ziel abschließen, eingabe = Ergebnis (oder Begründung, warum nicht erreichbar)
-Nichts vorschnell für unmöglich erklären: Fehlt ein Weg, lerne eine Fähigkeit oder lege ein Skript an."""
+Nichts vorschnell für unmöglich erklären: Fehlt ein Weg, lerne eine Fähigkeit, installiere ein Paket oder lege ein
+Skript an. Es gelten nur die Grenzen des Controllers (gesperrte Seiten, LLM-Kontingent) – erfinde keine eigenen.
+„erreicht“ ist ein Ziel erst, wenn ein echter Werkzeugschritt es belegt; das wird unabhängig geprüft."""
 
 
 URL_RE = re.compile(r"https?://[^\s'\"<>()\]}]+")
@@ -807,7 +814,7 @@ def werkzeug(aktion: str, eingabe) -> str:
             try:
                 lifespace.events.publish("faehigkeit.ausfuehren", {"name": e.get("name"), "auftrag": auftrag,
                                                                    "argumente": e.get("argumente", {})})
-                ev = ergebnisse.get(timeout=60)
+                ev = ergebnisse.get(timeout=120)
             except queue.Empty:
                 return "keine Antwort"
             finally:
@@ -833,8 +840,11 @@ def werkzeug(aktion: str, eingabe) -> str:
         if aktion == "sprechen":
             return laut_sagen(str(eingabe.get("text") if isinstance(eingabe, dict) else eingabe or ""))
         if aktion == "faehigkeit_lernen":
-            lifespace.events.publish("faehigkeit.lernen", {"beschreibung": str(eingabe)})
-            return "Lernauftrag erteilt (Ergebnis kommt später als Ereignis)"
+            return faehigkeit_lernen(eingabe)
+        if aktion == "paket_installieren":
+            e = eingabe.get("paket") or eingabe.get("name") if isinstance(eingabe, dict) else eingabe
+            erg = lifespace.packages.install(str(e or "").strip())
+            return f"installiert: {json.dumps(erg, ensure_ascii=False)[:500]}"
         if aktion == "geist_fragen":
             return geist_fragen(eingabe if isinstance(eingabe, dict) else json.loads(str(eingabe)))
         if aktion == "geist_wissen":
@@ -846,6 +856,49 @@ def werkzeug(aktion: str, eingabe) -> str:
     except Exception as exc:  # noqa: BLE001 – Fehler sind Information für den nächsten Schritt
         return f"Fehler: {exc}"
     return f"unbekanntes Werkzeug {aktion!r}"
+
+
+LERNEN_WARTEN_S = 300          # so lange wartet ein Ziel auf das Ergebnis eines Lernauftrags (LLM, Test, Freigabe)
+LERNERGEBNISSE_MAX = 50
+lernergebnisse: dict[str, str] = {}      # Auftrag → Ergebnis (auch verspätete, für die nächste Runde des Ziels)
+
+
+def lernergebnis(ev: dict):
+    d = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+    auftrag = d.get("auftrag")
+    if not isinstance(auftrag, str) or not auftrag:
+        return
+    if ev.get("topic") == "faehigkeit.gelernt":
+        text = (f"Fähigkeit {d.get('name')} {'verbessert' if d.get('verbessert') else 'gelernt'} und geprüft – "
+                f"jetzt mit faehigkeit {{\"name\": \"{d.get('name')}\"}} ausführen")
+    else:
+        text = f"Fehler: Lernen abgelehnt ({str(d.get('grund') or 'ohne Grund')[:400]})"
+    lernergebnisse[auftrag] = text
+    while len(lernergebnisse) > LERNERGEBNISSE_MAX:
+        lernergebnisse.pop(next(iter(lernergebnisse)))
+
+
+def faehigkeit_lernen(eingabe) -> str:
+    """Lernauftrag an ``faehigkeiten`` und auf das Ergebnis warten – live endeten Ziele mit „Lernauftrag erteilt“,
+    ohne je zu erfahren, ob die Fähigkeit entstand. Ein Gespräch geht vor: dann kommt das Ergebnis in der nächsten
+    Runde des Ziels (``lernauftraege``)."""
+    e = eingabe if isinstance(eingabe, dict) else {"beschreibung": str(eingabe or "")}
+    auftrag = kg.neue_id()
+    lifespace.events.publish("faehigkeit.lernen", {"beschreibung": str(e.get("beschreibung") or "")[:800],
+                                                   "verbessern": str(e.get("verbessern") or "")[:41], "auftrag": auftrag})
+    offene_lernauftraege.append(auftrag)
+    ende = time.time() + LERNEN_WARTEN_S
+    while time.time() < ende:
+        if auftrag in lernergebnisse:
+            offene_lernauftraege.remove(auftrag)
+            return lernergebnisse.pop(auftrag)
+        if gespraech_wartet():
+            break
+        time.sleep(1)
+    return f"Lernauftrag {auftrag} läuft noch – das Ergebnis erscheint in der nächsten Runde"
+
+
+offene_lernauftraege: list[str] = []      # Lernaufträge des laufenden Ziels ohne Ergebnis
 
 
 SKRIPT_VORLAGE = """Ein Skript läuft isoliert und erreicht alles nur über das SDK `lifespace`:
@@ -1382,13 +1435,14 @@ def rueckmeldung(z: dict, erreicht: bool):
 
 
 ZIEL_AKTIONEN = ("suchen", "lesen", "erinnern", "merken", "faehigkeit", "bild_suchen", "bild_ansehen", "kamera_foto", "sprechen",
-                 "faehigkeit_lernen", "skript_anlegen", "geist_fragen", "geist_wissen", "wissen_uebernehmen", "fertig")
+                 "faehigkeit_lernen", "paket_installieren", "skript_anlegen", "geist_fragen", "geist_wissen",
+                 "wissen_uebernehmen", "fertig")
 MERKEN_FREI = 2           # so oft darf ein Ziel je Runde etwas merken, ohne dass es einen Schritt kostet
 ZIEL_RUNDEN = 3           # ohne „fertig“ nach so vielen Runden gilt ein Ziel als gescheitert …
 BONUS_RUNDEN = 2          # … außer die letzte Runde brachte messbar Neues: dann bis zu so viele Zusatzrunden
 FORTSCHRITT_MIN = 2       # so viele neue, brauchbare Beobachtungen in einer Runde gelten als Fortschritt
 WIEDERAUFNAHME = 6        # so viele wartende Ziele werden je Zielrunde (10 min) wieder eingereiht
-LEER = re.compile(r"^(Fehler|keine Treffer|nichts gefunden|keine Antwort|unbekanntes Werkzeug|Lernauftrag erteilt)")
+LEER = re.compile(r"^(Fehler|keine Treffer|nichts gefunden|keine Antwort|unbekanntes Werkzeug|Lernauftrag)")
 ZIEL_OFFEN = ("offen", "unterbrochen")
 
 
@@ -1459,6 +1513,13 @@ def ziel_verfolgen(k: dict, st: dict):
     ziel_text = f"{z['text']}\nGemeint ist: {auftrag}" if auftrag else z["text"]
     alt = z.get("protokoll")                     # fremdbeschreibbar: nur Texte übernehmen
     frueher = [p for p in alt if isinstance(p, str)][-8:] if isinstance(alt, list) else []
+    wartend = z.get("lernauftraege") if isinstance(z.get("lernauftraege"), list) else []
+    for a in [a for a in wartend if isinstance(a, str)]:
+        if a in lernergebnisse:                  # verspätetes Ergebnis eines Lernauftrags aus einer früheren Runde
+            frueher.append(f"(Lernauftrag {a}: {lernergebnisse.pop(a)})")
+    z.pop("lernauftraege", None)
+    offene_lernauftraege.clear()
+    vorhaben_text = kg.vorhaben_block(z) if z.get("vorhaben") else ""
     neuversuch = z.get("neuversuch_kontext") if isinstance(z.get("neuversuch_kontext"), str) else ""
     bekannt = "\n".join(frueher)
     protokoll: list[str] = []
@@ -1470,13 +1531,13 @@ def ziel_verfolgen(k: dict, st: dict):
         if schritte >= max_schritte:
             break
         if gespraech_wartet():                   # ein Mensch spricht mich an: das geht vor – Ziel später fortsetzen
-            z.update({"status": "unterbrochen", "protokoll": (frueher + protokoll)[-12:], "runden": z["runden"] - 1,
-                      "ergebnis": "für ein Gespräch zurückgestellt – wird fortgesetzt"})
-            lifespace.memory.set(key, z, geteilt=True)
+            zurueckstellen(key, z, frueher + protokoll, "für ein Gespräch zurückgestellt – wird fortgesetzt")
             eingang.put({"topic": "ziel.neu", "data": {"key": key, "text": z.get("text", "")}})
             return
         prompt = (f"{kg.kontextblock(ziel_text, 3)}\n\nZIEL: {ziel_text}\n"
                   "Bleib bei genau diesem Ziel – andere Aufträge haben ihre eigenen Ziele.\n"
+                  + (f"Das Ziel ist ein Meilenstein dieses Vorhabens – nutze die Ergebnisse der erreichten "
+                     f"Meilensteine:\n{vorhaben_text}\n" if vorhaben_text else "")
                   + (f"Gesprächszusammenhang, aus dem das Ziel stammt:\n{kontext[:KONTEXT_ZEICHEN]}\n" if kontext else "")
                   + (f"Erfolgskriterium: {str(z['erfolgskriterium'])[:300]}\n" if z.get("erfolgskriterium") else "")
                   + f"\n{WERKZEUGE}\n" + (f"{vw}\n" if (vw := verbund_werkzeuge()) else "")
@@ -1490,6 +1551,10 @@ def ziel_verfolgen(k: dict, st: dict):
                   '{"gedanke": "…", "aktion": "…", "eingabe": …, "erreicht": true|false, "gewissheit": 0.0-1.0}')
         plan = kg.frage_json(prompt, {})
         if not isinstance(plan, dict) or not plan.get("aktion"):
+            if kg.llm_fehler:                    # LLM nicht erreichbar (z. B. Token-Limit): warten, keine Runde verbrauchen
+                kg.zaehle("ziele", "llm_nicht_erreichbar")
+                zurueckstellen(key, z, frueher + protokoll, f"wartet auf das LLM ({kg.llm_fehler[:120]})")
+                return
             protokoll.append("(kein verwertbarer Plan – kostet keinen Schritt)")
             continue
         aktion = aktion_erkennen(plan["aktion"])
@@ -1498,7 +1563,20 @@ def ziel_verfolgen(k: dict, st: dict):
                              f"{', '.join(ZIEL_AKTIONEN)}; kostet keinen Schritt)")
             continue
         if aktion == "fertig":
-            ergebnis, erreicht, fertig = str(plan.get("eingabe", ""))[:2000], wahr(plan.get("erreicht", True)), True
+            ergebnis, erreicht = str(plan.get("eingabe", ""))[:2000], wahr(plan.get("erreicht", True))
+            if erreicht:
+                belegt, grund = kg.ziel_pruefen(ziel_text, str(z.get("erfolgskriterium") or ""),
+                                                "\n".join(frueher + protokoll), ergebnis)
+                if belegt is False:              # behauptet, aber nicht belegt: weiterarbeiten statt abhaken
+                    kg.zaehle("ziele", "pruefung_abgelehnt")
+                    protokoll.append(f"– fertig({ergebnis[:200]}) ABGELEHNT von der unabhängigen Prüfung: {grund} "
+                                     "→ belege es mit einem echten Werkzeugschritt")
+                    ergebnis, erreicht = "", False
+                    if schritte >= max_schritte or pruefungen_abgelehnt(protokoll) >= 2:
+                        break
+                    continue
+                z["geprueft"] = grund if belegt else "nicht prüfbar (LLM ohne Urteil)"
+            fertig = True
             z["gewissheit"] = plan.get("gewissheit")
             break
         if aktion == "merken":
@@ -1524,6 +1602,8 @@ def ziel_verfolgen(k: dict, st: dict):
         grenze += 1
         z["bonus"] = bonus
         kg.zaehle("ziele", "zusatzrunde")
+    if offene_lernauftraege:                     # Ergebnis kommt später: in der nächsten Runde nachreichen
+        z["lernauftraege"] = list(offene_lernauftraege)
     if not fertig and z["runden"] < grenze:
         z.update({"status": "unterbrochen", "protokoll": (frueher + protokoll)[-12:],
                   "ergebnis": f"Runde {z['runden']} ohne Abschluss – wird fortgesetzt"
@@ -1548,8 +1628,44 @@ def ziel_verfolgen(k: dict, st: dict):
     lifespace.events.publish("ziel.erledigt", {"key": key, "erreicht": erreicht, "kategorie": z.get("kategorie"),
                                                "gewissheit": z.get("gewissheit")})
     rueckmeldung(z, erreicht)
+    if z.get("vorhaben"):
+        vorhaben_fortschreiben(z, erreicht)
     if not erreicht:
         lifespace.events.publish("reflexion.anstoss", {"grund": "ziel_gescheitert", "key": key})
+
+
+def zurueckstellen(key: str, z: dict, protokoll: list[str], grund: str):
+    """Ziel ohne verbrauchte Runde zurückstellen (Gespräch geht vor, LLM nicht erreichbar)."""
+    z.update({"status": "unterbrochen", "protokoll": protokoll[-12:], "runden": z["runden"] - 1, "ergebnis": grund})
+    if offene_lernauftraege:
+        z["lernauftraege"] = list(offene_lernauftraege)
+    lifespace.memory.set(key, z, geteilt=True)
+
+
+def pruefungen_abgelehnt(protokoll: list[str]) -> int:
+    return sum("ABGELEHNT von der unabhängigen Prüfung" in p for p in protokoll)
+
+
+def vorhaben_fortschreiben(z: dict, erreicht: bool):
+    """Meilenstein erledigt: nächsten sofort beginnen, abgeschlossenes Vorhaben feiern, festgefahrenes umplanen."""
+    status = kg.vorhaben_melden(z, erreicht, str(z.get("ergebnis") or ""))
+    vkey = z.get("vorhaben")
+    v = lifespace.memory.get(vkey, {}, geteilt=True) if isinstance(vkey, str) else {}
+    v = v if isinstance(v, dict) else {}
+    if status == "weiter":
+        if (zkey := kg.vorhaben_weiter(vkey)):
+            neu = lifespace.memory.get(zkey, {}, geteilt=True) or {}
+            eingang.put({"topic": "ziel.neu", "data": {"key": zkey, "text": neu.get("text", "")}})
+    elif status == "umplanen":
+        lifespace.events.publish("vorhaben.umplanen", {"key": vkey})
+    elif status == "erreicht":
+        text = str(v.get("text") or "")
+        kg.merke(f"Vorhaben erreicht – das kann ich jetzt: {text}. Nachweis: {str(z.get('ergebnis') or '')[:600]}",
+                 typ="lernen", quelle="geist", wichtigkeit=9)
+        lifespace.events.publish("vorhaben.erreicht", {"key": vkey, "text": text})
+        antwort_senden({"text": f"Ich habe ein Vorhaben abgeschlossen: **{text}**\n\n"
+                                f"{str(z.get('ergebnis') or '')[:1200]}", "an": "mensch", "auf": "", "anteil_geist": None,
+                        "rueckmeldung": True, "vorhaben": vkey})
 
 
 def gedanke_umsetzen(k: dict):
@@ -1703,6 +1819,8 @@ def neuversuche():
 def main():
     for muster in list(WAHRNEHMUNG) + ["ws.kandidat"]:
         lifespace.events.subscribe(muster, einlassen)
+    for muster in ("faehigkeit.gelernt", "faehigkeit.abgelehnt"):
+        lifespace.events.subscribe(muster, lernergebnis)
     lifespace.events.subscribe("aufmerksamkeit.steuerung", lambda ev: steuerung.update(ev.get("data") or {}))
     lifespace.events.subscribe("vorhersage.ueberraschung",
                                lambda ev: ueberraschung.update({(ev.get("data") or {}).get("quelle"):

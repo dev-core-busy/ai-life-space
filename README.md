@@ -123,6 +123,16 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   etwas geändert hat (neue Fähigkeit, neues Paket, eine Lehre aus genau diesem Ziel); ein Hinweis des Menschen
   auf eine Hilfe-Bitte löst den Neuversuch sofort aus. Selbst gesetzte Ziele höchstens 3 Neuversuche pro Tag
   (Grenze im SDK, vom Controller durchgesetzt), nach 14 Tagen bleibt Gescheitertes gescheitert.
+- **Vorhaben statt Klein-klein (0.11.35):** `neugier` plant Vorhaben – etwas, das der Geist danach kann und
+  vorführen kann, in einem Gebiet, in dem er noch nichts kann – und zerlegt sie in 3–6 Meilensteine. Jeder
+  Meilenstein läuft als Ziel und kennt die Ergebnisse der vorigen; der nächste startet sofort. Ein zweimal
+  gescheiterter Meilenstein wird umgeplant (höchstens zweimal), sonst das Vorhaben aufgegeben. Ein behauptetes
+  „erreicht“ prüft ein unabhängiger LLM-Aufruf gegen die tatsächlichen Werkzeugausgaben. Abgeschlossene Vorhaben
+  meldet der Geist im Dialog und führt sie unter `selbst:koennen`; Bedürfnis „Wachstum“ drängt, wenn 48 h kein
+  Meilenstein erreicht wurde. Fähigkeiten dürfen Netz, LLM und Pakete nutzen (es gelten nur die Grenzen des
+  Controllers), fast gleiche werden abgelehnt, vorhandene lassen sich verbessern (der Messwert zählt je bestandener
+  Fähigkeit 1 plus 0,01 je aussagekräftigem assert). Ist das LLM-Kontingent erschöpft, kostet eine Zielrunde nichts.
+  Anzeige: Geist → Vorhaben.
 - **Automatische Aktualisierung mit signierten Commits:** Der Container holt den Stand von `main`
   (Read-only-Deploy-Key) und übernimmt ihn nur mit gültiger SSH-Signatur – geprüft gegen
   `deploy/allowed_signers` der laufenden Version. Der neue Stand wird getestet, aktiviert und der

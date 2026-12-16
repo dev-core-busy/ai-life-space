@@ -1,12 +1,17 @@
-"""Bewertung der Fähigkeiten (für Selbständerungen gesperrt): zählt Fähigkeiten, deren test()
-besteht. Ein Test braucht mindestens zwei assert-Anweisungen; jede Fähigkeit wird einzeln
-geladen, ein Fehler in einer Fähigkeit beeinträchtigt die anderen nicht."""
+"""Bewertung der Fähigkeiten (für Selbständerungen gesperrt): jede Fähigkeit, deren test() besteht, zählt 1,
+dazu 0,01 je aussagekräftigem assert (höchstens ``ASSERTS_MAX``). So lohnt eine neue Fähigkeit immer mehr als
+eine Verbesserung, eine Verbesserung wird aber übernommen, wenn sie nachweislich mehr prüft (verfeinern statt
+doppeln). Ein Test braucht mindestens zwei assert-Anweisungen; ``assert True`` und andere feste Werte zählen nicht.
+Jede Fähigkeit wird einzeln geladen, ein Fehler in einer Fähigkeit beeinträchtigt die anderen nicht."""
 
 import ast
 import importlib.util
 import json
 import signal
 from pathlib import Path
+
+
+ASSERTS_MAX = 20
 
 
 class Zeitueberschreitung(Exception):
@@ -17,15 +22,20 @@ def _alarm(*_):
     raise Zeitueberschreitung()
 
 
-def pruefe(pfad: Path) -> tuple[bool, str]:
+def aussagekraeftig(n: ast.AST) -> bool:
+    return isinstance(n, ast.Assert) and not isinstance(n.test, ast.Constant)
+
+
+def pruefe(pfad: Path) -> tuple[bool, str, int]:
     quelle = pfad.read_text()
     baum = ast.parse(quelle)
     namen = {n.name for n in baum.body if isinstance(n, ast.FunctionDef)}
     if not {"ausfuehren", "test"} <= namen:
-        return False, "ausfuehren() oder test() fehlt"
+        return False, "ausfuehren() oder test() fehlt", 0
     test_fn = next(n for n in baum.body if isinstance(n, ast.FunctionDef) and n.name == "test")
-    if sum(isinstance(n, ast.Assert) for n in ast.walk(test_fn)) < 2:
-        return False, "Test braucht mindestens zwei assert"
+    asserts = sum(aussagekraeftig(n) for n in ast.walk(test_fn))
+    if asserts < 2:
+        return False, "Test braucht mindestens zwei aussagekräftige assert", asserts
     spec = importlib.util.spec_from_file_location(f"skill_{pfad.stem}", pfad)
     modul = importlib.util.module_from_spec(spec)
     signal.signal(signal.SIGALRM, _alarm)
@@ -33,14 +43,15 @@ def pruefe(pfad: Path) -> tuple[bool, str]:
     try:
         spec.loader.exec_module(modul)
         modul.test()
-        return True, "ok"
+        return True, "ok", asserts
     except Exception as exc:  # noqa: BLE001
-        return False, f"{type(exc).__name__}: {exc}"[:200]
+        return False, f"{type(exc).__name__}: {exc}"[:200], asserts
     finally:
         signal.alarm(0)
 
 
 ergebnis = {p.stem: pruefe(p) for p in sorted(Path("skills").glob("*.py")) if not p.name.startswith("_")}
-for name, (ok, grund) in ergebnis.items():
-    print(f"{'OK ' if ok else 'NEIN'} {name}: {grund}")
-print(json.dumps({"messwert": sum(ok for ok, _ in ergebnis.values())}))
+for name, (ok, grund, asserts) in ergebnis.items():
+    print(f"{'OK ' if ok else 'NEIN'} {name}: {grund} ({asserts} assert)")
+messwert = sum(1 + min(asserts, ASSERTS_MAX) / 100 for ok, _, asserts in ergebnis.values() if ok)
+print(json.dumps({"messwert": round(messwert, 2)}))

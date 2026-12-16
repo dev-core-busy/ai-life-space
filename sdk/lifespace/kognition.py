@@ -10,6 +10,9 @@ Gedächtnis (geteilter Bereich, ``lifespace.memory`` mit ``geteilt=True``):
   einsicht:<id>      Einsicht     {text, belege[], stimmen, erstellt, geaendert}
   ziel:<id>          Ziel         {text, kategorie, status, erstellt, ergebnis, quelle,
                                    runden, bonus, zuletzt, neuversuche, stand, neuversuch_kontext}
+  vorhaben:<id>      Vorhaben     {text, warum, nachweis, status, meilensteine[{text, erfolgskriterium, status,
+                                   ziel, versuche, ergebnis}], erstellt, umplanungen} – größere Vorhaben, die
+                                   Meilenstein für Meilenstein als Ziele verfolgt werden
   person:<id>        Personenbild {name, notizen[], letzte_interaktion}
   vorgabe:<id>       Vorgabe des Menschen {text, aktiv, quelle, nachricht, …} – NUR lesbar; schreibt der Controller
   selbst:*           Selbstmodell (biografie, faehigkeiten, antrieb, stimmung)
@@ -94,15 +97,22 @@ def antwort(msgs: list[dict], max_tokens: int = TOKENS) -> str:
     return str(r.get("content") or "").strip()
 
 
+llm_fehler = ""         # Fehler des letzten frage_json-Aufrufs („“ = das LLM hat geantwortet)
+
+
 def frage_json(prompt: str, standard=None, system: str | None = None, max_tokens: int = TOKENS):
-    """LLM fragen und eine JSON-Antwort erwarten; bei Fehlern ``standard``."""
+    """LLM fragen und eine JSON-Antwort erwarten; bei Fehlern ``standard``. Ob das LLM gar nicht erreichbar
+    war (z. B. Token-Limit), steht danach in ``llm_fehler`` – das ist kein schlechter Plan, sondern Warten."""
+    global llm_fehler
     msgs = [{"role": "system", "content": system}] if system else []
     msgs.append({"role": "user", "content": prompt + "\n\nAntworte ausschließlich mit JSON."})
     try:
         text = antwort(msgs, max_tokens)
     except Exception as exc:  # noqa: BLE001 – ein Denkfehler darf kein Skript beenden
         print(f"[kognition] LLM-Fehler: {exc}", flush=True)
+        llm_fehler = str(exc)[:300] or type(exc).__name__
         return standard
+    llm_fehler = ""
     ergebnis = json_aus(text, None)
     if ergebnis is None:
         print(f"[kognition] keine JSON-Antwort: {text[:200]!r}", flush=True)
@@ -517,6 +527,191 @@ def neuversuch_starten(key: str, z: dict, gruende: list[str]) -> bool:
     memory.set(key, {k: v for k, v in z.items() if k != "key"}, geteilt=True)
     zaehle("ziele", "neuversuch")
     return True
+
+
+# --------------------------------------------------------------------------- Vorhaben
+# Ein Vorhaben ist etwas Größeres, das ich danach KANN und vorführen kann (ein Spiel spielen, einen Dienst abfragen,
+# ein Gerät nutzen …). Es zerfällt in Meilensteine; jeder Meilenstein ist ein gewöhnliches Ziel mit einer Zielrunde.
+# So bleibt jeder Schritt klein und robust, aber die Schritte führen irgendwohin – statt vieler loser Kleinziele.
+# Die Grenzen liegen hier im schreibgeschützten SDK (Schutz vor Rückkopplungsschleifen).
+VORHABEN_AKTIV_MAX = 2              # gleichzeitig verfolgte Vorhaben
+VORHABEN_PRO_TAG = 3                # neu geplante Vorhaben je Tag
+MEILENSTEINE_MAX = 8
+MEILENSTEIN_VERSUCHE = 2            # so oft darf ein Meilenstein scheitern, bevor umgeplant wird
+UMPLANUNGEN_MAX = 2                 # danach wird das Vorhaben aufgegeben (mit Lehre)
+KOENNEN_MAX = 100                   # Liste erreichter Vorhaben unter selbst:koennen
+
+
+def _vorhaben_gueltig(v) -> bool:
+    return (isinstance(v, dict) and isinstance(v.get("text"), str) and isinstance(v.get("meilensteine"), list)
+            and all(isinstance(m, dict) and isinstance(m.get("text"), str) for m in v["meilensteine"]))
+
+
+def vorhaben(status: str | None = None, n: int = 50) -> list[dict]:
+    out = []
+    for k in memory.keys("vorhaben:", geteilt=True):
+        v = memory.get(k, None, geteilt=True)
+        if _vorhaben_gueltig(v) and (status is None or v.get("status") == status):
+            out.append({"key": k, **v})
+    out.sort(key=lambda v: v.get("erstellt") if isinstance(v.get("erstellt"), (int, float)) else 0)
+    return out[-n:]
+
+
+def meilensteine_aus(liste) -> list[dict]:
+    """Meilensteine aus einer LLM-Antwort: nur solche mit Text und Erfolgskriterium."""
+    out = []
+    for m in liste if isinstance(liste, list) else []:
+        if isinstance(m, dict) and str(m.get("text") or "").strip() and str(m.get("erfolgskriterium") or "").strip():
+            out.append({"text": str(m["text"]).strip()[:400], "erfolgskriterium": str(m["erfolgskriterium"]).strip()[:300],
+                        "status": "offen", "versuche": 0})
+    return out[:MEILENSTEINE_MAX]
+
+
+def vorhaben_anlegen(text: str, meilensteine: list[dict], warum: str = "", nachweis: str = "",
+                     quelle: str = "neugier", gebiet: str = "") -> str | None:
+    """Legt ein Vorhaben an – höchstens ``VORHABEN_AKTIV_MAX`` gleichzeitig und ``VORHABEN_PRO_TAG`` je Tag."""
+    ms = meilensteine_aus(meilensteine)
+    if len(ms) < 2 or len(vorhaben("aktiv")) >= VORHABEN_AKTIV_MAX:
+        return None
+    if memory.erhoehen(f"metrik:vorhaben:{time.strftime('%Y-%m-%d')}", 1, VORHABEN_PRO_TAG, geteilt=True) is None:
+        return None
+    key = f"vorhaben:{neue_id()}"
+    memory.set(key, {"text": text.strip()[:400], "warum": warum[:400], "nachweis": nachweis[:400], "gebiet": gebiet[:60],
+                     "status": "aktiv", "meilensteine": ms, "erstellt": jetzt(), "quelle": quelle,
+                     "umplanungen": 0}, geteilt=True)
+    zaehle("vorhaben", "angelegt")
+    return key
+
+
+def _naechster_meilenstein(v: dict) -> int | None:
+    for i, m in enumerate(v["meilensteine"]):
+        if m.get("status") != "erreicht":
+            return i
+    return None
+
+
+def vorhaben_weiter(key: str) -> str | None:
+    """Legt das Ziel für den nächsten offenen Meilenstein an – nur wenn keines dafür läuft und der Meilenstein
+    nicht blockiert ist. Gibt den Zielschlüssel zurück (oder ``None``)."""
+    v = memory.get(key, None, geteilt=True)
+    if not _vorhaben_gueltig(v) or v.get("status") != "aktiv":
+        return None
+    i = _naechster_meilenstein(v)
+    if i is None:
+        return None
+    m = v["meilensteine"][i]
+    if m.get("status") == "blockiert":
+        return None
+    laufend = m.get("ziel")
+    if isinstance(laufend, str) and laufend.startswith("ziel:"):
+        z = memory.get(laufend, None, geteilt=True)
+        if isinstance(z, dict) and z.get("status") in ("offen", "unterbrochen", "in_arbeit"):
+            return None
+    zkey = ziel_anlegen(f"{m['text']} (Meilenstein {i + 1}/{len(v['meilensteine'])} von: {v['text'][:200]})",
+                        "vorhaben", quelle="vorhaben")
+    if zkey is None:
+        return None
+    z = memory.get(zkey, {}, geteilt=True) or {}
+    z.update({"vorhaben": key, "meilenstein": i, "erfolgskriterium": m.get("erfolgskriterium", "")})
+    memory.set(zkey, z, geteilt=True)
+    m.update({"ziel": zkey, "status": "in_arbeit"})
+    memory.set(key, v, geteilt=True)
+    return zkey
+
+
+def vorhaben_melden(z: dict, erreicht: bool, ergebnis: str = "") -> str | None:
+    """Ein Meilenstein-Ziel ist erledigt. Rückgabe: ``weiter`` (nächster Meilenstein), ``erreicht`` (alle
+    Meilensteine geschafft), ``umplanen`` (Meilenstein zu oft gescheitert) oder ``None`` (kein Vorhaben)."""
+    key = z.get("vorhaben") if isinstance(z.get("vorhaben"), str) else ""
+    v = memory.get(key, None, geteilt=True) if key.startswith("vorhaben:") else None
+    if not _vorhaben_gueltig(v) or v.get("status") != "aktiv":
+        return None
+    try:
+        i = int(z.get("meilenstein"))
+        m = v["meilensteine"][i]
+    except (TypeError, ValueError, IndexError):
+        return None
+    if erreicht:
+        m.update({"status": "erreicht", "ergebnis": ergebnis[:800], "erreicht": jetzt()})
+    else:
+        m["versuche"] = int(m.get("versuche") or 0) + 1
+        m["ergebnis"] = ergebnis[-800:]
+        m["status"] = "blockiert" if m["versuche"] >= MEILENSTEIN_VERSUCHE else "offen"
+        m.pop("ziel", None)                      # ein neuer Versuch bekommt ein neues Ziel
+    status = "weiter"
+    if all(x.get("status") == "erreicht" for x in v["meilensteine"]):
+        v.update({"status": "erreicht", "erreicht": jetzt()})
+        koennen = selbst("koennen", [])
+        koennen = [k for k in koennen if isinstance(k, dict)] if isinstance(koennen, list) else []
+        koennen.append({"text": v["text"], "nachweis": v.get("nachweis", ""), "ergebnis": ergebnis[:600],
+                        "vorhaben": key, "zeit": jetzt()})
+        setze_selbst("koennen", koennen[-KOENNEN_MAX:])
+        zaehle("vorhaben", "erreicht")
+        status = "erreicht"
+    elif m["status"] == "blockiert":
+        status = "umplanen"
+    v["geaendert"] = jetzt()
+    memory.set(key, v, geteilt=True)
+    return status
+
+
+def vorhaben_umplanen(key: str, neue: list[dict], grund: str = "") -> bool:
+    """Ersetzt die nicht erreichten Meilensteine. Nach ``UMPLANUNGEN_MAX`` Umplanungen (oder ohne brauchbare
+    neue Meilensteine) wird das Vorhaben aufgegeben – Erreichtes bleibt im Protokoll."""
+    v = memory.get(key, None, geteilt=True)
+    if not _vorhaben_gueltig(v) or v.get("status") != "aktiv":
+        return False
+    ms = meilensteine_aus(neue)
+    if not ms or int(v.get("umplanungen") or 0) >= UMPLANUNGEN_MAX:
+        v.update({"status": "aufgegeben", "erledigt": jetzt(), "grund": grund[:600]})
+        memory.set(key, v, geteilt=True)
+        zaehle("vorhaben", "aufgegeben")
+        return False
+    erreicht = [m for m in v["meilensteine"] if m.get("status") == "erreicht"]
+    v["meilensteine"] = (erreicht + ms)[:MEILENSTEINE_MAX]
+    v["umplanungen"] = int(v.get("umplanungen") or 0) + 1
+    v["geaendert"] = jetzt()
+    memory.set(key, v, geteilt=True)
+    zaehle("vorhaben", "umgeplant")
+    return True
+
+
+def vorhaben_block(z: dict) -> str:
+    """Das Vorhaben hinter einem Meilenstein-Ziel, mit den Ergebnissen der erreichten Meilensteine – darauf
+    baut der nächste auf (z. B. der Name der Fähigkeit, die ein früherer Meilenstein gebaut hat)."""
+    key = z.get("vorhaben") if isinstance(z.get("vorhaben"), str) else ""
+    v = memory.get(key, None, geteilt=True) if key.startswith("vorhaben:") else None
+    if not _vorhaben_gueltig(v):
+        return ""
+    zeilen = [f"VORHABEN: {v['text']}"]
+    if v.get("nachweis"):
+        zeilen.append(f"Am Ende vorzuführen: {str(v['nachweis'])[:300]}")
+    for i, m in enumerate(v["meilensteine"]):
+        jetzt_hier = " ← DIESER" if i == z.get("meilenstein") else ""
+        erg = f" – Ergebnis: {str(m.get('ergebnis'))[:300]}" if m.get("status") == "erreicht" and m.get("ergebnis") else ""
+        zeilen.append(f"{i + 1}. [{m.get('status', 'offen')}] {m['text']}{erg}{jetzt_hier}")
+    return "\n".join(zeilen)
+
+
+PRUEFER = """Du prüfst streng und unabhängig, ob ein KI-System ein Ziel WIRKLICH erreicht hat.
+Als Beleg zählen nur die Werkzeugausgaben im Protokoll (was tatsächlich ausgeführt wurde und zurückkam). Behauptete
+Trefferquoten, selbst ausgedachte Testdaten, Pläne, Absichten oder bloß Gemerktes sind kein Beleg. Ein Lernauftrag ist
+erst erfüllt, wenn die Fähigkeit gelernt wurde – besser noch: ausgeführt wurde und Sinnvolles lieferte."""
+
+
+def ziel_pruefen(ziel: str, kriterium: str, protokoll: str, ergebnis: str) -> tuple[bool | None, str]:
+    """Unabhängige Prüfung eines behaupteten Erfolgs. ``None``, wenn das LLM nicht urteilen konnte."""
+    antwort_ = frage_json(
+        f"Ziel: {ziel[:600]}\nErfolgskriterium: {kriterium[:300] or '(keines angegeben – das Ziel selbst)'}\n\n"
+        f"Protokoll der Werkzeugschritte:\n{protokoll[-5000:] or '(keine)'}\n\nBehauptetes Ergebnis: {ergebnis[:1500]}\n\n"
+        'Ist das Ziel durch das Protokoll belegt erreicht? {"belegt": true|false, "grund": "ein Satz", '
+        '"fehlt": "was noch fehlt, falls nicht belegt"}', None, system=PRUEFER)
+    if not isinstance(antwort_, dict) or not isinstance(antwort_.get("belegt"), bool):
+        return None, ""
+    grund = str(antwort_.get("grund") or "")[:300]
+    if not antwort_["belegt"] and antwort_.get("fehlt"):
+        grund += f" Fehlt: {str(antwort_['fehlt'])[:300]}"
+    return antwort_["belegt"], grund
 
 
 def zaehle(name: str, feld: str, n: int = 1):

@@ -2,9 +2,12 @@
 
 Dienst, der dauerhaft läuft:
 * ``faehigkeit.ausfuehren`` {name, argumente} → ``faehigkeit.ergebnis``
-* ``faehigkeit.lernen`` {beschreibung} → das LLM schreibt eine Fähigkeit samt Test; übernommen
-  wird sie nur über ``propose_change``: der Controller prüft mit test.py (gesperrt), ob die Zahl
-  bestandener Fähigkeiten steigt. Ergebnis: ``faehigkeit.gelernt`` bzw. ``faehigkeit.abgelehnt``.
+* ``faehigkeit.lernen`` {beschreibung, verbessern?, auftrag?} → das LLM schreibt eine Fähigkeit samt Test (oder
+  verbessert eine vorhandene); übernommen wird sie nur über ``propose_change``: der Controller prüft mit test.py
+  (gesperrt), ob der Messwert steigt – eine neue Fähigkeit zählt 1, eine Verbesserung muss mehr nachweisen
+  (zusätzliche aussagekräftige Prüfungen). Ergebnis: ``faehigkeit.gelernt`` bzw. ``faehigkeit.abgelehnt`` (mit
+  ``auftrag``). Fähigkeiten dürfen alles, was der Controller zulässt: ``lifespace.web``, ``lifespace.llm``,
+  installierte Pakete. Fast gleiche neue Fähigkeiten werden abgelehnt (live: 74 Fähigkeiten, viele doppelt).
 * ``faehigkeit.uebernehmen`` {name, code, beschreibung, herkunft} → Fähigkeit eines anderen Geistes (Verbund):
   derselbe Weg wie beim Lernen – Syntax, Test in der Probe-Sandbox, ggf. Freigabe durch den Menschen.
 Die Liste der Fähigkeiten steht für andere Module unter ``selbst:faehigkeiten``.
@@ -28,6 +31,8 @@ from lifespace import kognition as kg
 SKILLS = Path("skills")
 FEHLER_MAX = 3
 LEER_MAX = 5
+AUSFUEHREN_S = 90           # Fähigkeiten dürfen das Netz und das LLM nutzen – das dauert
+AEHNLICH = 0.5              # Stichwort-Überlappung der Beschreibung, ab der eine neue Fähigkeit als doppelt gilt
 auftraege: queue.Queue = queue.Queue()
 
 
@@ -118,9 +123,9 @@ def ausfuehren(daten: dict):
 
     t = threading.Thread(target=lauf, daemon=True)
     t.start()
-    t.join(15)
+    t.join(AUSFUEHREN_S)
     if t.is_alive():
-        ergebnis = {"fehler": "Zeitüberschreitung (15 s)"}
+        ergebnis = {"fehler": f"Zeitüberschreitung ({AUSFUEHREN_S} s)"}
     kg.zaehle("faehigkeiten", "ausgefuehrt")
     # Nur vorhandene Fähigkeiten bewerten – ein falscher Name ist ein Fehler des Aufrufers
     if re.fullmatch(r"[a-z][a-z0-9_]{1,40}", name) and (SKILLS / f"{name}.py").is_file():
@@ -129,53 +134,115 @@ def ausfuehren(daten: dict):
     lifespace.events.publish("faehigkeit.ergebnis", {"name": name, "auftrag": daten.get("auftrag"), **ergebnis})
 
 
-VORLAGE = '''BESCHREIBUNG = "…"
+VORLAGE = '''import lifespace          # nur falls gebraucht: Netz, LLM, Gedächtnis über den Controller
+
+BESCHREIBUNG = "…"
 
 
 def ausfuehren(**argumente) -> dict:
-    ...  # nur Python-Standardbibliothek, keine Netz- oder Dateizugriffe
+    ...
 
 
 def test():
     assert …
     assert …
 '''
+REGELN = ("Regeln: benannte Argumente mit Standardwerten, Rückgabe als dict. Erlaubt ist alles, was der Controller "
+          "zulässt: lifespace.web.fetch(url) (dict mit 'text', 'titel'), lifespace.web.search(text, anzahl=5) (Liste "
+          "mit 'titel', 'url', 'auszug'), lifespace.llm.ask(text), lifespace.memory, alle installierten Python-Pakete "
+          "(fehlende installiert lifespace.packages.install('name')). test() prüft die eigene Logik verlässlich OHNE "
+          "Netz und LLM (feste Beispieldaten, z. B. die Auswertung einer mitgelieferten HTML- oder JSON-Probe) mit "
+          "mindestens zwei aussagekräftigen assert. ausfuehren() darf höchstens "
+          f"{AUSFUEHREN_S} s brauchen.")
+
+
+def beschreibung_aus(code: str) -> str:
+    try:
+        for n in ast.parse(code).body:
+            if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "BESCHREIBUNG" for t in n.targets) \
+                    and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str):
+                return n.value.value
+    except SyntaxError:
+        pass
+    return ""
+
+
+def doppelt(name: str, code: str, vorhanden: list[dict]) -> str | None:
+    """Name einer vorhandenen Fähigkeit, die fast dasselbe beschreibt – ``None``, wenn die neue eigenständig ist."""
+    a = set(kg.stichwoerter(f"{name.replace('_', ' ')} {beschreibung_aus(code)}", 10))
+    for f in vorhanden:
+        b = set(kg.stichwoerter(f"{f['name'].replace('_', ' ')} {f.get('beschreibung', '')}", 10))
+        if a and b and len(a & b) / len(a | b) >= AEHNLICH:
+            return f["name"]
+    return None
 
 
 def lernen(daten: dict):
     beschreibung = str(daten.get("beschreibung") or "").strip()[:800]
+    auftrag = str(daten.get("auftrag") or "")[:40]
+    verbessern = str(daten.get("verbessern") or "").strip()
     if not beschreibung:
         return
     vorhanden = verzeichnis()
+    if re.fullmatch(r"[a-z][a-z0-9_]{1,40}", verbessern) and (SKILLS / f"{verbessern}.py").is_file():
+        alt = (SKILLS / f"{verbessern}.py").read_text()[:12000]
+        plan = kg.frage_json(
+            f"Verbessere die Fähigkeit {verbessern}: {beschreibung}\n\nBisheriger Quelltext:\n{alt}\n\n{REGELN} "
+            "Übernommen wird die Verbesserung nur, wenn ihr Test danach weiter besteht und MEHR nachweist als vorher "
+            "(zusätzliche aussagekräftige assert für das neue Verhalten). Name und Aufruf bleiben gleich. "
+            '{"code": "…vollständiger neuer Modulquelltext…"}', {})
+        code = str((plan if isinstance(plan, dict) else {}).get("code") or "")
+        einreichen(verbessern, code, beschreibung, f"Fähigkeit {verbessern} verbessert: {beschreibung}",
+                   auftrag=auftrag, ersetzen=True)
+        return
     plan = kg.frage_json(
         f"Schreibe eine neue Fähigkeit als Python-Modul: {beschreibung}\n\n"
-        f"Vorhandene Fähigkeiten (nicht doppeln): {', '.join(f['name'] for f in vorhanden)}\n\n"
-        f"Aufbau:\n{VORLAGE}\nRegeln: benannte Argumente mit Standardwerten, Rückgabe als dict, "
-        "test() mit mindestens zwei aussagekräftigen assert, nur Standardbibliothek. "
-        '{"name": "snake_case_name", "code": "…vollständiger Modulquelltext…"}', {})
-    name, code = str((plan or {}).get("name") or ""), str((plan or {}).get("code") or "")
-    einreichen(name, code, beschreibung, f"Fähigkeit {name}: {beschreibung}")
+        "Vorhandene Fähigkeiten (nicht doppeln – passt eine schon fast, nenne ihren Namen in \"verbessern\" "
+        "statt neu zu schreiben):\n" + "\n".join(f"- {f['name']}: {f['beschreibung'][:90]}" for f in vorhanden[-80:]) +
+        f"\n\nAufbau:\n{VORLAGE}\n{REGELN} "
+        '{"name": "snake_case_name", "code": "…vollständiger Modulquelltext…", "verbessern": ""}', {})
+    plan = plan if isinstance(plan, dict) else {}
+    ziel = str(plan.get("verbessern") or "").strip()
+    if ziel and not daten.get("_umgeleitet") and re.fullmatch(r"[a-z][a-z0-9_]{1,40}", ziel) \
+            and (SKILLS / f"{ziel}.py").is_file():
+        lernen({**daten, "verbessern": ziel, "_umgeleitet": True})
+        return
+    name, code = str(plan.get("name") or ""), str(plan.get("code") or "")
+    if (gleich := doppelt(name, code, vorhanden)):
+        lifespace.events.publish("faehigkeit.abgelehnt", {
+            "name": name, "auftrag": auftrag, "beschreibung": beschreibung,
+            "grund": f"fast gleich wie die vorhandene Fähigkeit {gleich} – nutze sie oder verbessere sie "
+                     f"(faehigkeit_lernen mit verbessern: {gleich})"})
+        kg.zaehle("faehigkeiten", "doppelt")
+        return
+    einreichen(name, code, beschreibung, f"Fähigkeit {name}: {beschreibung}", auftrag=auftrag)
 
 
-def einreichen(name: str, code: str, beschreibung: str, aenderung: str, herkunft: str = "") -> bool:
-    """Neue Fähigkeit über die Selbstoptimierung (Test, Messwert, ggf. Freigabe) übernehmen."""
-    if not re.fullmatch(r"[a-z][a-z0-9_]{1,40}", name) or (SKILLS / f"{name}.py").exists():
-        lifespace.events.publish("faehigkeit.abgelehnt", {"name": name, "beschreibung": beschreibung,
+def einreichen(name: str, code: str, beschreibung: str, aenderung: str, herkunft: str = "", auftrag: str = "",
+               ersetzen: bool = False) -> bool:
+    """Neue (oder mit ``ersetzen`` verbesserte) Fähigkeit über die Selbstoptimierung (Test, Messwert, ggf.
+    Freigabe) übernehmen."""
+    kennung = {"auftrag": auftrag} if auftrag else {}
+    if not re.fullmatch(r"[a-z][a-z0-9_]{1,40}", name) or (SKILLS / f"{name}.py").exists() != ersetzen:
+        lifespace.events.publish("faehigkeit.abgelehnt", {"name": name, "beschreibung": beschreibung, **kennung,
                                                           "grund": "ungültiger oder schon vergebener Name"})
         return False
     try:
         ast.parse(code)
     except SyntaxError as exc:
-        lifespace.events.publish("faehigkeit.abgelehnt", {"name": name, "grund": f"Syntaxfehler: {exc.msg}"})
+        lifespace.events.publish("faehigkeit.abgelehnt", {"name": name, **kennung, "grund": f"Syntaxfehler: {exc.msg}"})
         return False
     erg = lifespace.self.propose_change({f"skills/{name}.py": code}, beschreibung=aenderung)
     if erg["status"].startswith("angenommen"):
         verzeichnis()
-        lifespace.events.publish("faehigkeit.gelernt", {"name": name, "beschreibung": beschreibung,
+        if ersetzen:
+            lifespace.memory.set(f"bilanz:{name}", {})      # die verbesserte Fassung beginnt ohne Fehlerbilanz
+        lifespace.events.publish("faehigkeit.gelernt", {"name": name, "beschreibung": beschreibung, **kennung,
+                                                        **({"verbessert": True} if ersetzen else {}),
                                                         **({"herkunft": herkunft} if herkunft else {})})
-        kg.zaehle("faehigkeiten", "uebernommen" if herkunft else "gelernt")
+        kg.zaehle("faehigkeiten", "uebernommen" if herkunft else ("verbessert" if ersetzen else "gelernt"))
         return True
-    lifespace.events.publish("faehigkeit.abgelehnt", {"name": name, "grund": erg.get("grund")})
+    lifespace.events.publish("faehigkeit.abgelehnt", {"name": name, **kennung, "grund": erg.get("grund")})
     kg.zaehle("faehigkeiten", "abgelehnt")
     return False
 

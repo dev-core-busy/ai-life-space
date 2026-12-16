@@ -1,5 +1,12 @@
 """Neugier – automatisches Curriculum (Voyager), Interessantheit (OMNI), Lernfortschritt (MAGELLAN).
 
+Vorhaben zuerst (0.11.35): Live entstanden Dutzende loser Kleinziele am Tag, fast alle zum selben Thema, aber kaum
+neues Können. Deshalb plant ``neugier`` jetzt VORHABEN – etwas, das ich danach kann und vorführen kann, in einem
+Gebiet, in dem ich noch nichts kann – und zerlegt sie in Meilensteine, die als gewöhnliche Ziele laufen
+(``kognition.vorhaben_*``). Ein zu oft gescheiterter Meilenstein wird umgeplant, sonst das Vorhaben aufgegeben.
+Lose Lernziele gibt es nur noch nebenbei (Erkundung).
+
+Lose Lernziele:
 1. Nur wenn kaum offene Ziele existieren und nicht gerade Ruhezeit ist.
 2. Das LLM schlägt Kandidaten vor (Kontext: Selbstbild, Fähigkeiten, Einsichten, bisherige Ziele,
    Misserfolge) – mit Kategorie und geschätzter Erfolgschance.
@@ -67,14 +74,148 @@ def neu_genug(text: str, archiv: list[dict]) -> bool:
     a = set(kg.stichwoerter(text, 12))
     for z in archiv:
         b = set(kg.stichwoerter(z.get("text", ""), 12))
-        if a and b and len(a & b) / len(a | b) > 0.5:
+        if a and b and len(a & b) / len(a | b) > 0.4:
             return False
     return True
+
+
+# ----------------------------------------------------------------------------------------------- Vorhaben
+LOSE_ZIELE_ANTEIL = 0.25     # neben einem laufenden Vorhaben nur gelegentlich ein loses Lernziel (Erkundung)
+VORHABEN_ANLEITUNG = """Plane ein VORHABEN: etwas, das ich danach KANN und vorführen kann und das ich vorher nicht konnte –
+eine spürbare neue Fähigkeit in der Welt, kein Wissenshäppchen und keine Feinjustierung meiner Gesprächsweise.
+Beispiele für die Größenordnung: ein Brettspiel regelkonform spielen und gegen einen Zufallsspieler gewinnen; aktuelle
+Wetter-, Nachrichten- oder Fahrplandaten abrufen und zusammenfassen; ein PDF oder eine Tabelle aus dem Netz auswerten;
+mit der Kamera Gegenstände zählen; eine Melodie über den Lautsprecher abspielen; einen Dienst als eigenes Skript
+dauerhaft betreiben; ein nützliches Werkzeug für meinen Menschen bauen.
+Mir steht alles offen, was der Controller zulässt: Internet (außer gesperrten Seiten), Python-Pakete installieren,
+das LLM, Kamera, Mikrofon, Lautsprecher, Fähigkeiten (Python-Funktionen, die auch lifespace.web/llm nutzen dürfen),
+eigene dauerhafte Skripte. Erfinde keine Beschränkungen, die der Controller nicht setzt.
+Zerlege das Vorhaben in 3–6 Meilensteine. Jeder Meilenstein ist in einer Arbeitsrunde von bis zu {schritte}
+Werkzeugschritten machbar (suchen, lesen, Paket installieren, Fähigkeit lernen/ausführen, Skript anlegen …), baut auf
+dem vorigen auf und hat ein von außen prüfbares Erfolgskriterium (eine echte Ausführung mit echtem Ergebnis, kein
+selbst ausgedachter Test). Der letzte Meilenstein ist die Vorführung mit echter Eingabe."""
+# Vorhaben über die eigene Verwaltung haben kein Ergebnis in der Welt (wie bei den losen Zielen, aber ohne das
+# Muster für Bezeichner: Vorhaben nennen oft Paket- oder Funktionsnamen wie python_chess)
+VORHABEN_SELBSTBEZUG = re.compile(
+    r"\bziel:[0-9a-f]{6,}|session_id|payload|warteschlange|controller|brier|kalibrier|gewissheit|metrik|"
+    r"überraschungsrate|latenz|antwortlänge|pausenrhythmus", re.IGNORECASE)
+
+
+def vorhaben_kontext() -> str:
+    alle = kg.vorhaben(None, 40)
+    koennen = [k for k in (kg.selbst("koennen", []) or []) if isinstance(k, dict)]
+    faehigkeiten = [f for f in (kg.selbst("faehigkeiten", []) or []) if isinstance(f, dict)]
+    juengste = [z for z in kg.ziele(None, 30) if isinstance(z.get("text"), str)]
+    return ("Was ich nachweislich schon kann:\n" + ("\n".join(f"- {k.get('text')}" for k in koennen[-15:]) or "- noch nichts")
+            + "\nFrühere Vorhaben:\n" + ("\n".join(f"- [{v.get('status')}] {v['text']}" for v in alle[-15:]) or "- keine")
+            + f"\nVorhandene Fähigkeiten ({len(faehigkeiten)}): "
+            + ", ".join(str(f.get("name", "")) for f in faehigkeiten[-60:])
+            + "\nMeine jüngsten Ziele (diese Themen sind ausgereizt – wähle ein ANDERES Gebiet):\n"
+            + "\n".join(f"- {z['text'][:140]}" for z in juengste[-15:]))
+
+
+def vorhaben_neu_genug(text: str) -> bool:
+    """Nicht dasselbe Vorhaben noch einmal und nicht das Thema der jüngsten Ziele."""
+    vergleich = [v["text"] for v in kg.vorhaben(None, 40)] + [z.get("text", "") for z in kg.ziele(None, 30)]
+    a = set(kg.stichwoerter(text, 12))
+    for t in vergleich:
+        b = set(kg.stichwoerter(str(t), 12))
+        if a and b and len(a & b) / len(a | b) > 0.4:
+            return False
+    return True
+
+
+def vorhaben_planen(antrieb: dict) -> str | None:
+    schritte = max_schritte()
+    vorschlaege = kg.frage_json(
+        f"{kg.KERN}\n\n{kg.vorgaben_block()}\n\n{vorhaben_kontext()}\nInnerer Zustand: {antrieb.get('bedarf')}\n\n"
+        f"{VORHABEN_ANLEITUNG.format(schritte=schritte)}\n\nSchlage 3 Vorhaben aus VERSCHIEDENEN Gebieten vor und schätze "
+        "ehrlich, wie nützlich (für meinen Menschen oder für mein weiteres Lernen, 0–1) und wie machbar (0–1) jedes ist. "
+        'Format: [{"text": "…", "gebiet": "…", "warum": "…", "nachweis": "wie ich es am Ende vorführe", '
+        '"nutzen": 0.7, "machbar": 0.6, "meilensteine": [{"text": "…", "erfolgskriterium": "…"}]}]', [])
+    if not isinstance(vorschlaege, list):
+        return None
+    def zahl(v, feld):
+        try:
+            return max(0.0, min(1.0, float(v.get(feld, 0.5))))
+        except (TypeError, ValueError):
+            return 0.5
+    kandidaten = []
+    for v in vorschlaege:
+        if not (isinstance(v, dict) and isinstance(v.get("text"), str) and v["text"].strip()):
+            continue
+        if VORHABEN_SELBSTBEZUG.search(v["text"]):
+            kg.zaehle("neugier", "vorhaben_selbstbezug")
+        elif len(kg.meilensteine_aus(v.get("meilensteine"))) < 3:
+            kg.zaehle("neugier", "vorhaben_ohne_plan")
+        elif not vorhaben_neu_genug(v["text"]):
+            kg.zaehle("neugier", "vorhaben_nicht_neu")
+        elif zahl(v, "machbar") >= 0.2:
+            kandidaten.append(v)
+    if not kandidaten:
+        return None
+    wahl = (random.choice(kandidaten) if random.random() < 0.2
+            else max(kandidaten, key=lambda v: zahl(v, "nutzen") * (0.5 + zahl(v, "machbar")) + random.random() * 0.1))
+    key = kg.vorhaben_anlegen(wahl["text"], wahl["meilensteine"], warum=str(wahl.get("warum") or ""),
+                              nachweis=str(wahl.get("nachweis") or ""), gebiet=str(wahl.get("gebiet") or ""))
+    if key:
+        kg.merke(f"Neues Vorhaben: {wahl['text']} – {str(wahl.get('warum') or '')[:300]}", typ="ziel", quelle="neugier",
+                 wichtigkeit=8)
+        lifespace.events.publish("vorhaben.neu", {"key": key, "text": wahl["text"]})
+        print(f"Neues Vorhaben: {wahl['text']}", flush=True)
+    return key
+
+
+def umplanen(v: dict):
+    """Ein Meilenstein ist zu oft gescheitert: die restlichen Meilensteine neu planen – oder aufgeben."""
+    if int(v.get("umplanungen") or 0) >= kg.UMPLANUNGEN_MAX:
+        kg.vorhaben_umplanen(v["key"], [], "zu oft umgeplant")
+    else:
+        stand = "\n".join(f"{i + 1}. [{m.get('status')}] {m['text']} – {str(m.get('ergebnis') or '')[:400]}"
+                          for i, m in enumerate(v["meilensteine"]))
+        neu = kg.frage_json(
+            f"Mein Vorhaben: {v['text']}\nVorzuführen: {v.get('nachweis', '')}\n\nStand der Meilensteine:\n{stand}\n\n"
+            "Ein Meilenstein ist mehrfach gescheitert. Plane die NICHT erreichten Meilensteine neu: einen anderen Weg "
+            "(andere Quelle, ein Paket installieren, eine Fähigkeit lernen, kleiner schneiden). Ist das Vorhaben "
+            "wirklich nicht erreichbar, gib eine leere Liste und den Grund. "
+            f'Jeder Meilenstein in bis zu {max_schritte()} Werkzeugschritten machbar. '
+            '{"meilensteine": [{"text": "…", "erfolgskriterium": "…"}], "grund": "…"}', None)
+        if not isinstance(neu, dict):
+            return                                       # LLM gerade nicht verfügbar: beim nächsten Lauf
+        if kg.vorhaben_umplanen(v["key"], neu.get("meilensteine"), str(neu.get("grund") or "")):
+            kg.merke(f"Vorhaben '{v['text']}' umgeplant: {str(neu.get('grund') or '')[:300]}", typ="ziel",
+                     quelle="neugier", wichtigkeit=6)
+            return
+    kg.merke(f"Vorhaben '{v['text']}' aufgegeben. Lehre: {str(v['meilensteine'][-1].get('ergebnis') or '')[:400]}",
+             typ="ziel", quelle="neugier", wichtigkeit=7)
+    lifespace.events.publish("reflexion.anstoss", {"grund": "vorhaben_aufgegeben", "key": v["key"]})
+
+
+def vorhaben_voranbringen(antrieb: dict) -> bool:
+    """Laufende Vorhaben fortsetzen (ohne LLM), blockierte umplanen, bei Bedarf ein neues planen.
+    Gibt True zurück, wenn ein Vorhaben läuft."""
+    aktiv = kg.vorhaben("aktiv")
+    for v in aktiv:
+        if any(m.get("status") == "blockiert" for m in v["meilensteine"]):
+            umplanen(v)
+            continue
+        if (zkey := kg.vorhaben_weiter(v["key"])):
+            z = lifespace.memory.get(zkey, {}, geteilt=True) or {}
+            lifespace.events.publish("ziel.neu", {"key": zkey, "text": z.get("text", ""), "kategorie": "vorhaben"})
+    aktiv = kg.vorhaben("aktiv")
+    if not aktiv and (key := vorhaben_planen(antrieb)):
+        if (zkey := kg.vorhaben_weiter(key)):
+            z = lifespace.memory.get(zkey, {}, geteilt=True) or {}
+            lifespace.events.publish("ziel.neu", {"key": zkey, "text": z.get("text", ""), "kategorie": "vorhaben"})
+        aktiv = kg.vorhaben("aktiv")
+    return bool(aktiv)
 
 
 def main():
     antrieb = kg.selbst("antrieb", {}) or {}
     if (antrieb.get("bedarf") or {}).get("ruhe", 0) >= 0.5:
+        return
+    if vorhaben_voranbringen(antrieb) and random.random() >= LOSE_ZIELE_ANTEIL:
         return
     if sum(len(kg.ziele(s, 10)) for s in ("offen", "unterbrochen", "in_arbeit")) >= 2:
         return
@@ -101,15 +242,14 @@ def main():
                (f"\nAnregung aus meinem Gedankenstrom: {anregung}" if anregung else ""))
     schritte_max = max_schritte()
     vorschlaege = kg.frage_json(
-        f"{kg.KERN}\n\n{kontext}\n\nSchlage 5 neue, konkrete Lernziele vor, die mich in Richtung eines "
-        "selbstständigen, verständigen Gesprächspartners weiterbringen und die ich mit meinen Werkzeugen "
-        "(Websuche, Webseiten lesen, Gedächtnis, Fähigkeiten als Python-Funktionen lernen, eigene "
-        "dauerhafte Skripte entwickeln) in wenigen "
-        "Schritten erreichen kann. Jedes Ziel braucht ein konkretes, von außen prüfbares Erfolgskriterium "
-        f"und muss in höchstens {schritte_max} Werkzeugschritten (je ein Suchen, Lesen, Merken …) erreichbar "
-        "sein – keine Projekte mit mehreren Teilaufgaben. Ziele über die eigene interne Verwaltung (Warteschlangen, IDs, "
-        "Puffer, Validierung) sind ausgeschlossen – es geht um die Welt, Menschen, Wissen und echtes "
-        "Können. Mische Kategorien: wissen, faehigkeit, selbsterkenntnis, sozial. "
+        f"{kg.KERN}\n\n{kontext}\n\nSchlage 5 neue, konkrete Lernziele aus VERSCHIEDENEN Gebieten vor – Neues "
+        "über die Welt, die Menschen und echtes Können, nicht schon wieder das Thema meiner jüngsten Ziele. Mir steht "
+        "alles offen, was der Controller zulässt (Internet, Pakete installieren, LLM, Kamera, Mikrofon, Lautsprecher, "
+        "Fähigkeiten mit Netzzugriff, eigene dauerhafte Skripte). Jedes Ziel braucht ein konkretes, von außen "
+        f"prüfbares Erfolgskriterium und muss in einer Arbeitsrunde von höchstens {schritte_max} Werkzeugschritten "
+        "erreichbar sein (Größeres plane ich als Vorhaben). Ziele über die eigene interne Verwaltung (Warteschlangen, "
+        "IDs, Puffer, Validierung) haben kein Ergebnis in der Welt. Mische Kategorien: wissen, faehigkeit, "
+        "selbsterkenntnis, sozial. "
         "Schätze ehrlich die Erfolgschance (0–1). "
         'Format: [{"text": "…", "kategorie": "wissen", "warum": "…", "chance": 0.6, '
         '"erfolgskriterium": "woran ich erkenne, dass es erreicht ist", "schritte": 3}]', [])

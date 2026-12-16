@@ -20,6 +20,7 @@ def vorbereiten(monkeypatch, episoden, vorher=None):
     monkeypatch.setattr(a.kg, "jetzt", lambda: JETZT)
     monkeypatch.setattr(a.kg, "letzte_episoden", lambda n=20, seit=0.0: episoden)
     monkeypatch.setattr(a.kg, "ziele", lambda *a, **k: [])
+    monkeypatch.setattr(a.kg, "vorhaben", lambda *a, **k: [])
     monkeypatch.setattr(a.kg, "selbst", lambda feld, standard=None: selbst.get(feld, standard))
     monkeypatch.setattr(a.kg, "setze_selbst", lambda feld, wert: selbst.__setitem__(feld, wert))
     monkeypatch.setattr(a.lifespace.llm, "verbrauch",

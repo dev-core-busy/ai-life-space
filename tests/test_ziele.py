@@ -51,6 +51,8 @@ def geist_vorbereiten(monkeypatch, plaene, max_schritte=2):
         return next(it, standard)
     monkeypatch.setattr(g.kg, "frage_json", frage_json)
     monkeypatch.setattr(g.kg, "eingeschaltet", lambda dienst: True)
+    monkeypatch.setattr(g.kg, "llm_fehler", "")
+    monkeypatch.setattr(g.kg, "ziel_pruefen", lambda *a, **k: (True, "belegt"))
     monkeypatch.setattr(g, "werkzeug", lambda aktion, eingabe: aufrufe.append(aktion) or f"ok:{aktion}")
     k = {"daten": {"key": "ziel:t1"}}
     st = {"max_schritte": max_schritte}
