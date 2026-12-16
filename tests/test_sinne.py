@@ -550,11 +550,11 @@ def test_zuordnung_legt_erst_nach_mehreren_funden_an_und_erkennt_wieder(anw):
 
 
 def test_zuordnung_mehrdeutiges_wird_nicht_angelegt(anw):
-    zu = anw.Zuordnung({"p1": {"name": "Andreas", "merkmale": [vektor(1, 0)]}})
-    zwischen = vektor(1, 2.2)            # Ähnlichkeit ≈ 0,41 → noch Andreas, wird als neue Probe gelernt
+    zu = anw.Zuordnung({"p1": {"name": "Nutzer", "merkmale": [vektor(1, 0)]}})
+    zwischen = vektor(1, 2.2)            # Ähnlichkeit ≈ 0,41 → noch Nutzer, wird als neue Probe gelernt
     assert zu.zuordnen([gesicht(zwischen)], 1) == (["p1"], [])
     assert len(zu.personen["p1"]["merkmale"]) == 2
-    zu = anw.Zuordnung({"p1": {"name": "Andreas", "merkmale": [vektor(1, 0)]}})
+    zu = anw.Zuordnung({"p1": {"name": "Nutzer", "merkmale": [vektor(1, 0)]}})
     unklar = vektor(1, 3)                # ≈ 0,32 → mehrdeutig
     for t in range(10):
         assert zu.zuordnen([gesicht(unklar)], 2 + t) == ([], [])
@@ -597,10 +597,10 @@ def geist(monkeypatch):
 def test_gespraech_aktiv_bei_einer_person_oder_kuerzlich_gesprochen(geist):
     g = geist
     assert not g.gespraech_aktiv()
-    g._speicher["anwesenheit"] = {"anwesend": True, "koerper": 1, "personen": [{"id": "p1", "name": "Andreas"}],
+    g._speicher["anwesenheit"] = {"anwesend": True, "koerper": 1, "personen": [{"id": "p1", "name": "Nutzer"}],
                                   "aktualisiert": time.time()}
-    assert g.gespraech_aktiv() and g.wer_spricht() == "Andreas"
-    assert "Andreas seit" in g.kamera_kontext()
+    assert g.gespraech_aktiv() and g.wer_spricht() == "Nutzer"
+    assert "Nutzer seit" in g.kamera_kontext()
     g._speicher["anwesenheit"]["koerper"] = 2                    # zwei Menschen: reden vielleicht miteinander
     assert not g.gespraech_aktiv()
     g._speicher["anwesenheit"]["aktualisiert"] = time.time() - 120   # veraltet
@@ -612,7 +612,7 @@ def test_gespraech_aktiv_bei_einer_person_oder_kuerzlich_gesprochen(geist):
 def test_mit_weckwort_zaehlt_nur_gesagtes_mit_weckwort(geist):
     """Radio im Hintergrund, Mensch allein vor der Kamera, gerade gesprochen: trotzdem kein Gespräch ohne Weckwort."""
     g = geist
-    g._speicher["anwesenheit"] = {"anwesend": True, "koerper": 1, "personen": [{"id": "p1", "name": "Andreas"}],
+    g._speicher["anwesenheit"] = {"anwesend": True, "koerper": 1, "personen": [{"id": "p1", "name": "Nutzer"}],
                                   "aktualisiert": time.time()}
     g.stimme["zuletzt"] = time.time()
     g.einlassen({"topic": "mikrofon.transkript", "data": {"text": "Untertitelung des ZDF für funk, 2017",
