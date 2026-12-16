@@ -245,8 +245,12 @@ def vorgaben_block() -> str:
     vs = vorgaben()[-VORGABEN_IM_KONTEXT:]
     if not vs:
         return ""
+    # Vorgaben regeln das WIE. Ein Auftrag darunter ist ein eigenes Ziel (Geist: vorgaben_auftraege) – live hatte
+    # „lerne Go …“ als „halte dich immer daran“ jedes andere Ziel in Go-Programmierung umgelenkt, die dann scheiterten.
     return ("VORGABEN DEINES MENSCHEN (dauerhaft gültig – halte dich immer daran, soweit sie den Grundsätzen oben "
-            "nicht widersprechen; er soll sie nicht wiederholen müssen):\n" + "\n".join(f"- {v['text']}" for v in vs))
+            "nicht widersprechen; er soll sie nicht wiederholen müssen). Sie regeln, WIE du handelst. Ein Auftrag "
+            "darunter („lerne …“, „bau …“) ist eine eigene Aufgabe mit eigenem Ziel – verfolge ihn nicht nebenbei in "
+            "Antworten oder Zielen, die von etwas anderem handeln:\n" + "\n".join(f"- {v['text']}" for v in vs))
 
 
 def vorgabe_melden(text: str, nachricht: str, ersetzt: str = "") -> dict | None:

@@ -173,7 +173,10 @@ def test_gespraech_fuer_die_pruefung():
               _eintrag(t + 4, "dialog.antwort", "Testlauf", von="pruefstand", an="pruefstand"),
               _eintrag(t + 6, "dialog.antwort", "Gern.", von="geist", an="mensch", kanal="sprache", auf="Spielst du Go?",
                        auf_ts=t + 5),
-              _eintrag(t + 7, "dialog.antwort", "x" * 2000, von="geist", an="mensch")]
+              _eintrag(t + 7, "dialog.antwort", "x" * 2000, von="geist", an="mensch"),
+              _eintrag(t + 8, "dialog.antwort", "(Ich kann gerade nicht denken: Token-Limit pro hour erreicht (400000))",
+                       von="geist", an="mensch"),
+              _eintrag(t + 9, "dialog.antwort", "egal", von="geist", an="mensch", stoerung=True)]
     g = vg.gespraech(dialog)
     assert [(n["nr"], n["wer"], n["text"][:14]) for n in g] == [
         (1, "Mensch", "Hallo"), (2, "Geist", "Hi!"), (3, "Mensch", "Spielst du Go?"), (4, "Geist", "Gern."),
@@ -200,14 +203,16 @@ def test_erfuellungsstand(vs):
               _eintrag(t0 + 20, "dialog.antwort", "I am fine.", von="geist", an="mensch"),
               _eintrag(t0 + 30, "dialog.eingabe", "Und jetzt?"),
               _eintrag(t0 + 40, "dialog.antwort", "Gut, danke.", von="geist", an="mensch")]
-    llm = FakeLLM('Ergebnis: {"bewertungen": [{"id": "%s", "erfuellung": 50, "begruendung": "In [2] auf Englisch."},'
-                  ' {"id": "%s", "erfuellung": null, "begruendung": ""}, {"id": "%s", "erfuellung": 0}]}'
+    llm = FakeLLM('Ergebnis: {"bewertungen": [{"id": "%s", "betroffen": [2, 4], "verstoesse": [2], '
+                  '"begruendung": "In [2] auf Englisch."}, {"id": "%s", "betroffen": [], "verstoesse": [], '
+                  '"begruendung": "Kein Bezug, also 0 %%."}, {"id": "%s", "betroffen": [2], "verstoesse": [2]}]}'
                   % (a["id"], b["id"], c["id"]))
     r = asyncio.run(vs.bewerten(llm, dialog))
     assert r == {"bewertet": 2, "kandidaten": 2}
     assert f'id "{a["id"]}" (gilt ab Nachricht 1)' in llm.prompts[0] and c["id"] not in llm.prompts[0]
     ea = vs.store.mem_get(SHARED, vg.PREFIX + a["id"])["erfuellung"]
     assert ea["prozent"] == 50 and ea["begruendung"] == "In [2] auf Englisch." and ea["antworten"] == 2
+    assert ea["betroffen"] == 2 and ea["verstoesse"] == [2]
     eb = vs.store.mem_get(SHARED, vg.PREFIX + b["id"])["erfuellung"]
     assert eb["prozent"] is None and "keine passende Situation" in eb["begruendung"]
     assert "erfuellung" not in vs.store.mem_get(SHARED, vg.PREFIX + c["id"])
@@ -219,7 +224,8 @@ def test_erfuellungsstand(vs):
     assert "keine neuen Antworten" in asyncio.run(vs.bewerten(llm, dialog))["grund"] and len(llm.prompts) == 1
 
     # von Hand: jederzeit; „keine Situation“ lässt die letzte echte Bewertung stehen
-    llm.antworten.append('{"bewertungen": [{"id": "%s", "erfuellung": null, "begruendung": "nichts"}]}' % a["id"])
+    llm.antworten.append('{"bewertungen": [{"id": "%s", "betroffen": [], "verstoesse": [], "begruendung": "nichts"}]}'
+                         % a["id"])
     assert asyncio.run(vs.bewerten(llm, dialog, erzwingen=True))["kandidaten"] == 2
     assert vs.store.mem_get(SHARED, vg.PREFIX + a["id"])["erfuellung"]["prozent"] == 50
 
@@ -243,3 +249,32 @@ def test_pruefung_von_hand_ueber_admin(ext):
     finally:
         ctl.vorgaben.entfernen(v["id"])
         ctl.store.mem_delete(SHARED, f"archiv:vorgabe:{v['id']}")
+
+
+def test_bewertung_zaehlt_nur_belegte_verstoesse(vs):
+    """Live: Vorgabe „lerne Go zu spielen …“ bekam 0 %, weil Begrüßung, Token-Limit-Meldung und eine Verbund-Bitte nicht
+    von Go handelten. Antworten zu anderen Themen sind kein Verstoß; geschätzte Prozent ohne Belege zählen nicht."""
+    t0 = time.time() - 600
+    v = vs.anlegen("lerne GO zu spielen ohne das LLM zum Spielen zu verwenden", quelle="oberflaeche")
+    vs.store.mem_set(SHARED, vg.PREFIX + v["id"], {**vs.store.mem_get(SHARED, vg.PREFIX + v["id"]), "gilt_seit": t0})
+    dialog = [_eintrag(t0 + 10, "dialog.antwort", "Hallo Andreas, schön, dass du da bist.", von="geist", an="mensch"),
+              _eintrag(t0 + 20, "dialog.eingabe", "Hör auf mit der Bildanalyse"),
+              _eintrag(t0 + 30, "dialog.antwort", "(Ich kann gerade nicht denken: Token-Limit pro hour erreicht (400000))",
+                       von="geist", an="mensch"),
+              _eintrag(t0 + 40, "dialog.eingabe", "Frag ARIS, woran es arbeitet"),
+              _eintrag(t0 + 50, "dialog.antwort", "Anfrage an ARIS gesendet.", von="geist", an="mensch")]
+    assert "Token-Limit" not in "".join(n["text"] for n in vg.gespraech(dialog))
+    # nur geschätzte Prozent (altes Format) → keine Zahl
+    llm = FakeLLM('{"bewertungen": [{"id": "%s", "erfuellung": 0, "begruendung": "ignoriert"}]}' % v["id"])
+    asyncio.run(vs.bewerten(llm, dialog, erzwingen=True))
+    assert "erfuellung" not in vs.store.mem_get(SHARED, vg.PREFIX + v["id"])
+    # Nummern, die keine Geist-Antworten sind (Mensch, erfunden), zählen nicht → keine passende Situation
+    llm.antworten.append('{"bewertungen": [{"id": "%s", "betroffen": [2, 99], "verstoesse": [2, 99]}]}' % v["id"])
+    asyncio.run(vs.bewerten(llm, dialog, erzwingen=True))
+    e = vs.store.mem_get(SHARED, vg.PREFIX + v["id"])["erfuellung"]
+    assert e["prozent"] is None and e["antworten"] == 2
+    # Verstoß nur, wenn er auch betroffen ist
+    llm.antworten.append('{"bewertungen": [{"id": "%s", "betroffen": [4], "verstoesse": [1]}]}' % v["id"])
+    asyncio.run(vs.bewerten(llm, dialog, erzwingen=True))
+    e = vs.store.mem_get(SHARED, vg.PREFIX + v["id"])["erfuellung"]
+    assert e["prozent"] == 100 and e["verstoesse"] == [] and e["begruendung"] == "Eingehalten."

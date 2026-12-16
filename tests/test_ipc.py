@@ -39,11 +39,20 @@ def test_errors(client):
 
 
 def test_rate_limit(client):
-    for _ in range(5):
+    """Hintergrund nur bis HINTERGRUND_ANTEIL (4 von 5); der Rest gehört Antworten an einen anwesenden Menschen."""
+    for _ in range(4):
         lifespace.llm.ask("x")
     with pytest.raises(LifespaceError) as e:
         lifespace.llm.ask("x")
-    assert e.value.code == protocol.RATE_LIMITED
+    assert e.value.code == protocol.RATE_LIMITED and "reserviert" in e.value.message
+    with lifespace.llm.vorrang(), pytest.raises(LifespaceError):     # niemand da: kein Vorrang
+        lifespace.llm.ask("x")
+    client.controller.approvals.kontakt()                          # Mensch schreibt
+    with lifespace.llm.vorrang():
+        assert lifespace.llm.ask("x") == "Echo: x"
+        with pytest.raises(LifespaceError) as e:                    # auch die Reserve ist endlich
+            lifespace.llm.ask("x")
+    assert "reserviert" not in e.value.message
 
 
 def test_audit_via_admin(client):

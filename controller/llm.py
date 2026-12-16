@@ -74,6 +74,12 @@ def is_unsupported_param_error(text: str) -> bool:
 
 
 # --------------------------------------------------------------------------- Limits
+# Hintergrundarbeit darf die Limits nur bis zu diesem Anteil ausschöpfen; der Rest bleibt für Aufrufe mit Vorrang
+# (ein Mensch wartet auf eine Antwort). Live: 786 Abbrüche „Token-Limit pro hour erreicht“ in drei Tagen, viele davon
+# als Antwort an den Menschen („Ich kann gerade nicht denken“), weil Gedankenstrom & Co. das Stundenbudget aufbrauchten.
+HINTERGRUND_ANTEIL = 0.8
+
+
 class RateLimiter:
     WINDOWS = {"minute": 60, "hour": 3600, "day": 86400}
 
@@ -94,23 +100,26 @@ class RateLimiter:
             out[name] = {"requests": len(recent), "tokens": sum(recent)}
         return out
 
-    def check(self):
+    def check(self, vorrang: bool = False):
+        """Ohne ``vorrang`` gilt nur ``HINTERGRUND_ANTEIL`` der Limits – der Rest ist für den Menschen reserviert."""
         usage = self.usage()
+        anteil = 1.0 if vorrang else HINTERGRUND_ANTEIL
+        zusatz = "" if vorrang else f" – Rest für Gespräche reserviert (Hintergrund bis {round(anteil * 100)} %)"
         for name in self.WINDOWS:
             req_limit = getattr(self.limits, f"requests_per_{name}")
             tok_limit = getattr(self.limits, f"tokens_per_{name}")
-            if req_limit and usage[name]["requests"] >= req_limit:
-                raise RateLimitExceeded(f"Request-Limit pro {name} erreicht ({req_limit})")
-            if tok_limit and usage[name]["tokens"] >= tok_limit:
-                raise RateLimitExceeded(f"Token-Limit pro {name} erreicht ({tok_limit})")
+            if req_limit and usage[name]["requests"] >= req_limit * anteil:
+                raise RateLimitExceeded(f"Request-Limit pro {name} erreicht ({req_limit}){zusatz}")
+            if tok_limit and usage[name]["tokens"] >= tok_limit * anteil:
+                raise RateLimitExceeded(f"Token-Limit pro {name} erreicht ({tok_limit}){zusatz}")
 
     def record(self, tokens: int):
         self._events.append([time.time(), tokens])
 
-    def reservieren(self) -> list:
+    def reservieren(self, vorrang: bool = False) -> list:
         """Prüfen UND sofort verbuchen (Tokens werden nach dem Aufruf nachgetragen): gleichzeitige
         Aufrufe können die Limits so nicht gemeinsam überschreiten."""
-        self.check()
+        self.check(vorrang)
         eintrag = [time.time(), 0]
         self._events.append(eintrag)
         return eintrag
@@ -713,20 +722,22 @@ class LLMService:
             return [self.fallback, self.default]
         return [self.default, self.fallback]
 
-    async def chat(self, messages, tools=None, max_tokens=None, on_delta: OnDelta = None) -> dict:
+    async def chat(self, messages, tools=None, max_tokens=None, on_delta: OnDelta = None, *,
+                   vorrang: bool = False) -> dict:
+        """``vorrang``: ein Mensch wartet auf das Ergebnis – darf die für Gespräche reservierten Limits nutzen."""
         if not self.cfg.aktiv:
             raise LLMError("Das LLM ist abgeschaltet (Schalter in der Kopfzeile der Oberfläche)")
         messages = validate_messages(messages)
         tools = validate_tools(tools)
         self.laufend += 1
         try:
-            return await self._chat(messages, tools, max_tokens, on_delta)
+            return await self._chat(messages, tools, max_tokens, on_delta, vorrang)
         finally:
             self.laufend -= 1
             self.letzte_nutzung = time.time()
 
-    async def _chat(self, messages, tools, max_tokens, on_delta) -> dict:
-        reservierung = self.limiter.reservieren()
+    async def _chat(self, messages, tools, max_tokens, on_delta, vorrang: bool = False) -> dict:
+        reservierung = self.limiter.reservieren(vorrang)
         state = {"streamed": False}
         order = self._order()
         last_exc: LLMError | None = None

@@ -11,6 +11,7 @@
   ``geist_wissen``, ``wissen_uebernehmen``) – Grenzen für Runden und Nachrichten setzt der Controller.
 """
 
+import hashlib
 import json
 import queue
 import re
@@ -337,6 +338,12 @@ def formulieren(text: str, person: str, getan: list[str], kontext: str, st: dict
 
 
 def dialog(k: dict, st: dict):
+    """Ein Mensch wartet: alle LLM-Aufrufe der Antwort mit Vorrang (Reserve der Limits)."""
+    with lifespace.llm.vorrang():
+        return _dialog(k, st)
+
+
+def _dialog(k: dict, st: dict):
     text = k["inhalt"].strip()
     if not text or k["daten"].get("freigabe_antwort"):    # „ja“/„nein“ auf eine Freigabe erledigt der Controller
         return
@@ -371,7 +378,8 @@ def dialog(k: dict, st: dict):
         # Im Gespräch zählt jede Sekunde: Antwort schon formulieren, während geprüft wird, ob vorher etwas zu tun
         # ist. Meist ist nichts zu tun – dann steht sie sofort; sonst wird sie verworfen und neu geschrieben.
         with ThreadPoolExecutor(1) as nebenher:
-            entwurf = nebenher.submit(formulieren, text, person, [], kontext, st, bild, verlauf, True)
+            entwurf = nebenher.submit(lifespace.llm.mit_vorrang(formulieren), text, person, [], kontext, st, bild,
+                                      verlauf, True)
             getan = handeln_sicher(text, person, verlauf, "\n".join(filter(None, [vor_kamera, lw_kontext])), 2)
             antwort, msgs, kontext_fertig = entwurf.result()
         if getan:
@@ -405,7 +413,8 @@ def dialog(k: dict, st: dict):
             kg.zaehle("dialog", "grenze_umgewandelt")
     anteil = kg.anteil_geist(antwort, eigenes, text)
     antwort_senden({"text": antwort, "an": person, "auf": text, "anteil_geist": anteil, "auf_ts": k.get("eingang"),
-                    **({"kanal": "sprache"} if gesprochen else {})})
+                    **({"kanal": "sprache"} if gesprochen else {}),
+                    **({"stoerung": True} if antwort.startswith("(Ich kann gerade nicht denken") else {})})
     if gesprochen:
         sprechen(antwort)
     gemalt = "".join(f"\n[Leinwand „{g['titel']}“ gezeichnet, id {g['id']}]" for g in gezeichnet)
@@ -758,13 +767,26 @@ WERKZEUGE = """Werkzeuge (genau eines je Schritt):
 Nichts vorschnell für unmöglich erklären: Fehlt ein Weg, lerne eine Fähigkeit oder lege ein Skript an."""
 
 
+URL_RE = re.compile(r"https?://[^\s'\"<>()\]}]+")
+
+
+def url_aus(eingabe) -> str:
+    """Die Adresse aus einer Werkzeugeingabe – das LLM schickt oft {"url": …, "frage": …} statt der nackten URL
+    (live: „Nur http und https erlaubt: {'url': 'https://arxiv.org/…'}“)."""
+    if isinstance(eingabe, dict):
+        eingabe = next((eingabe[k] for k in ("url", "adresse", "link", "seite") if isinstance(eingabe.get(k), str)), "")
+    text = str(eingabe or "").strip()
+    m = URL_RE.search(text)
+    return m.group(0) if m and not text.startswith(("http://", "https://")) else text
+
+
 def werkzeug(aktion: str, eingabe) -> str:
     try:
         if aktion == "suchen":
             treffer = lifespace.web.search(str(eingabe), anzahl=5)
             return "\n".join(f"- {t['titel']}: {t['url']} – {t['auszug'][:200]}" for t in treffer) or "keine Treffer"
         if aktion == "lesen":
-            seite = lifespace.web.fetch(str(eingabe))
+            seite = lifespace.web.fetch(url_aus(eingabe))
             return f"{seite.get('titel', '')}\n{(seite.get('text') or '')[:3000]}"
         if aktion == "erinnern":
             return "\n".join(f"- {e['text'][:300]}" for e in kg.erinnere(str(eingabe), 5)) or "nichts gefunden"
@@ -1454,6 +1476,7 @@ def ziel_verfolgen(k: dict, st: dict):
             eingang.put({"topic": "ziel.neu", "data": {"key": key, "text": z.get("text", "")}})
             return
         prompt = (f"{kg.kontextblock(ziel_text, 3)}\n\nZIEL: {ziel_text}\n"
+                  "Bleib bei genau diesem Ziel – andere Aufträge haben ihre eigenen Ziele.\n"
                   + (f"Gesprächszusammenhang, aus dem das Ziel stammt:\n{kontext[:KONTEXT_ZEICHEN]}\n" if kontext else "")
                   + (f"Erfolgskriterium: {str(z['erfolgskriterium'])[:300]}\n" if z.get("erfolgskriterium") else "")
                   + f"\n{WERKZEUGE}\n" + (f"{vw}\n" if (vw := verbund_werkzeuge()) else "")
@@ -1622,6 +1645,47 @@ def wiederaufnahme(n: int = WIEDERAUFNAHME) -> list[dict]:
     return wartend[:n]
 
 
+VORGABEN_PRUEFEN_JE_RUNDE = 3
+
+
+def vorgaben_auftraege():
+    """Ein Auftrag unter den Vorgaben des Menschen („lerne …“, „bau …“) wird ein eigenes Ziel (Quelle Mensch) –
+    sonst verfolgt ihn jedes andere Ziel nebenbei. Jede Vorgabe (je Text) wird genau einmal geprüft."""
+    geprueft = lifespace.memory.get("vorgaben:geprueft", {}) or {}
+    geprueft = geprueft if isinstance(geprueft, dict) else {}
+    neu = 0
+    for v in kg.vorgaben():
+        marke = f"{v['id']}:{hashlib.sha1(v['text'].encode()).hexdigest()[:12]}"
+        if marke in geprueft:
+            continue
+        if neu >= VORGABEN_PRUEFEN_JE_RUNDE:
+            break
+        neu += 1
+        erg = kg.frage_json(
+            f"Vorgabe deines Menschen: „{v['text']}“\n\nIst das (auch) ein AUFTRAG – etwas, das du tun, lernen, "
+            "bauen oder herausfinden sollst und das einmal erledigt sein kann? Oder nur eine Regel dafür, WIE du dich "
+            "verhältst (z. B. „antworte auf Deutsch“, „sei direkt“)? Bei einem Auftrag formuliere ihn als Ziel: konkret, "
+            "prüfbar, mit Erfolgskriterium – inhaltlich genau so, wie der Mensch es will (Einschränkungen übernehmen).\n"
+            'JSON: {"auftrag": true|false, "ziel": "…", "erfolgskriterium": "…"}', None)
+        if not isinstance(erg, dict):
+            break                                       # LLM gerade nicht verfügbar: später erneut
+        geprueft[marke] = kg.jetzt()
+        ziel = str(erg.get("ziel") or "").strip()
+        if wahr(erg.get("auftrag")) and len(ziel) >= 8:
+            key = kg.ziel_anlegen(ziel[:1000], "allgemein", quelle="mensch")
+            if key:
+                z = lifespace.memory.get(key, {}, geteilt=True) or {}
+                z.update({"vorgabe": v["id"], "auftrag": v["text"],
+                          **({"erfolgskriterium": str(erg["erfolgskriterium"])[:300]}
+                             if erg.get("erfolgskriterium") else {})})
+                lifespace.memory.set(key, z, geteilt=True)
+                eingang.put({"topic": "ziel.neu", "data": {"key": key, "text": z.get("text", "")}})
+                kg.merke(f"Aus der Vorgabe meines Menschen „{v['text']}“ wurde ein eigenes Ziel: {ziel}", typ="ziel",
+                         quelle="mensch", wichtigkeit=7)
+    if neu:
+        lifespace.memory.set("vorgaben:geprueft", dict(list(geprueft.items())[-500:]))
+
+
 def neuversuche():
     """Gescheiterte Ziele erneut angehen, wenn sich seitdem etwas geändert hat (Regeln und Grenzen in
     ``kognition.neuversuch_faellig``/``neuversuch_starten``)."""
@@ -1654,6 +1718,7 @@ def main():
         try:
             if time.time() >= naechste_zielrunde:      # offene (auch zurückgestellte) Ziele erneut einreihen
                 neuversuche()
+                vorgaben_auftraege()
                 for z in wiederaufnahme():
                     eingang.put({"topic": "ziel.neu", "data": {"key": z["key"], "text": z.get("text", "")}})
                 naechste_zielrunde = time.time() + 600

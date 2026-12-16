@@ -48,6 +48,17 @@ def test_rate_limiter():
         rl2.check()
 
 
+def test_rate_limiter_reserve_fuer_gespraeche():
+    rl = RateLimiter(LLMLimits(tokens_per_hour=1000))
+    rl.record(850)
+    with pytest.raises(RateLimitExceeded, match="reserviert"):
+        rl.check()
+    rl.check(vorrang=True)
+    rl.reservieren(vorrang=True)[1] = 200
+    with pytest.raises(RateLimitExceeded):
+        rl.check(vorrang=True)
+
+
 def test_fake_stream_matches_content():
     svc = LLMService(LLMConfig(provider="fake"))
     parts = []

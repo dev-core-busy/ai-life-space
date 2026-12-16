@@ -895,9 +895,12 @@ class Controller:
         async def on_delta(text: str):
             await ctx.notify("llm.delta", {"text": text})
 
+        # Vorrang (Reserve der Limits) nur, solange ein Mensch in Reichweite ist – sonst könnte jedes Skript ihn
+        # beanspruchen und die Reserve wäre wieder vom Hintergrund aufgebraucht.
+        vorrang = bool(params.get("vorrang")) and self.approvals.anwesend()
         try:
             result = await self.llm.chat(params.get("messages"), params.get("tools"),
-                                         params.get("max_tokens"), on_delta if stream else None)
+                                         params.get("max_tokens"), on_delta if stream else None, vorrang=vorrang)
         except ValueError as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
         except RateLimitExceeded as exc:

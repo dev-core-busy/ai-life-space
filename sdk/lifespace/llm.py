@@ -20,14 +20,43 @@ Antwort::
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import queue
+import threading
 from typing import Iterator
 
 from .client import default_client
 
+_lokal = threading.local()
+
+
+@contextlib.contextmanager
+def vorrang():
+    """Alle LLM-Aufrufe in diesem Block (in diesem Thread) dienen einer Antwort an einen wartenden Menschen: Sie
+    dürfen die für Gespräche reservierten Limits nutzen. Der Controller gewährt das nur, solange ein Mensch in
+    Reichweite ist (Chat, Sprache oder Kamera)."""
+    alt = getattr(_lokal, "an", False)
+    _lokal.an = True
+    try:
+        yield
+    finally:
+        _lokal.an = alt
+
+
+def mit_vorrang(f):
+    """``f`` mit Vorrang ausführen – für Arbeit, die in einem anderen Thread weiterläuft (Thread-Pools)."""
+    @functools.wraps(f)
+    def huelle(*a, **k):
+        with vorrang():
+            return f(*a, **k)
+    return huelle
+
 
 def _params(messages, tools, max_tokens, stream):
     params: dict = {"messages": messages, "stream": stream}
+    if getattr(_lokal, "an", False):
+        params["vorrang"] = True
     if tools:
         params["tools"] = tools
     if max_tokens:

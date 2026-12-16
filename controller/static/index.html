@@ -2513,7 +2513,9 @@ function erfuellung(e) {
   if (typeof e.prozent !== "number") return `<span class="muted" title="${esc(geprueft)}">noch keine passende Situation</span>`;
   const p = Math.round(Math.max(0, Math.min(100, e.prozent)));
   const grund = p < 100 && e.begruendung ? `<div class="begruendung">${langText(e.begruendung, 140)}</div>` : "";
-  const basis = typeof e.antworten === "number" ? ` anhand von ${e.antworten} Antwort${e.antworten === 1 ? "" : "en"}` : "";
+  const basis = typeof e.betroffen === "number"
+    ? ` – ${e.betroffen} betroffene Antwort${e.betroffen === 1 ? "" : "en"} von ${e.antworten}`
+    : typeof e.antworten === "number" ? ` anhand von ${e.antworten} Antwort${e.antworten === 1 ? "" : "en"}` : "";
   return `<div class="erfuellung-zahl" title="${esc(geprueft + basis)}">${p} %</div>
     <div class="fortschritt-bahn" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p}" aria-label="Erfüllungsstand"><div style="width:${p}%"></div></div>${grund}`;
 }

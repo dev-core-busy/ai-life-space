@@ -16,7 +16,7 @@ from collections import deque
 from typing import Awaitable, Callable
 
 TOPIC_RE = re.compile(r"^[A-Za-z0-9_\-]+(\.[A-Za-z0-9_\-]+)*$")
-PATTERN_RE = re.compile(r"^[A-Za-z0-9_\-.*?]+$")
+PATTERN_RE = re.compile(r"^[A-Za-z0-9_\-.*?#]+$")   # „#“ wie bei MQTT/AMQP: steht für beliebig viel (= „*“)
 MAX_DATA = 256 * 1024
 
 
@@ -32,12 +32,17 @@ def check_topic(topic) -> str:
 
 def check_pattern(pattern) -> str:
     if not isinstance(pattern, str) or not PATTERN_RE.match(pattern) or len(pattern) > 200:
-        raise EventError(f"Ungültiges Abo-Muster: {pattern!r}")
+        raise EventError(f"Ungültiges Abo-Muster: {pattern!r} (erlaubt: a-z, 0-9, _, -, Punkte und die Platzhalter "
+                         "* ? #, z. B. „sensor.*“)")
     return pattern
 
 
 def matches(pattern: str, topic: str) -> bool:
-    return fnmatch.fnmatchcase(topic, pattern)
+    # „a.#“ (MQTT/AMQP) schließt wie dort auch „a“ selbst ein; selbst geschriebene Skripte nutzen diese Schreibweise
+    # (live: 228 Abstürze eines Skripts mit „sentiment.#“, als das Muster noch ungültig war)
+    if pattern.endswith(".#") and topic == pattern[:-2]:
+        return True
+    return fnmatch.fnmatchcase(topic, pattern.replace("#", "*"))
 
 
 class EventBus:
