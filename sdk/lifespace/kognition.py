@@ -318,12 +318,55 @@ def eigene_ziele_pro_tag() -> int:
 
 
 def eingeschaltet(dienst: str) -> bool:
-    """Hat der Mensch „llm“ bzw. „internet“ eingeschaltet (Schalter in der Kopfzeile)? Was nur an einem
+    """Hat der Mensch „llm“, „internet“ bzw. „verbund“ eingeschaltet (Schalter in der Kopfzeile)? Was nur an einem
     abgeschalteten Dienst scheitert, ist kein Misserfolg."""
     try:
         return bool(default_client().call("geist.grenzen").get(f"{dienst}_an", True))
     except Exception:  # noqa: BLE001 – älterer Controller oder keine Verbindung
         return True
+
+
+def identitaet() -> dict:
+    """Name dieser Installation und erlaubte Partner im Verbund (vom Controller, ``geist.grenzen``)."""
+    try:
+        g = default_client().call("geist.grenzen")
+    except Exception:  # noqa: BLE001 – älterer Controller oder keine Verbindung
+        return {"name": "", "verbund_an": False, "partner": []}
+    partner = g.get("partner") if isinstance(g.get("partner"), list) else []
+    return {"name": str(g.get("name") or ""), "verbund_an": bool(g.get("verbund_an")),
+            "partner": [str(p) for p in partner if isinstance(p, str)]}
+
+
+def identitaet_block(ident: dict | None = None) -> str:
+    ident = ident if isinstance(ident, dict) else identitaet()
+    teile = []
+    if ident.get("name"):
+        teile.append(f"Dein Name ist {ident['name']} – so heißt diese Installation; mit diesem Namen sprechen dich "
+                     "Menschen und andere Geister an.")
+    if ident.get("verbund_an") and ident.get("partner"):
+        teile.append("Du bist mit anderen Geistern verbunden: " + ", ".join(ident["partner"]) + ". Das sind eigenständige "
+                     "KI-Systeme wie du auf anderen Installationen – keine Menschen. Du kannst sie fragen, dich mit ihnen "
+                     "austauschen und ihre Einsichten und Fähigkeiten ansehen; Fremdes übernimmst du nur geprüft, und "
+                     "Persönliches über Menschen gibst du nicht weiter.")
+    return " ".join(teile)
+
+
+EINSICHT_FREMD_STIMMEN = 1     # übernommene Einsichten zählen anfangs weniger als eigene (2)
+
+
+def einsicht_uebernehmen(text: str, partner: str) -> str | None:
+    """Einsicht eines anderen Geistes als eigene speichern – mit Herkunft und schwächer gewichtet; nichts doppelt."""
+    text = str(text or "").strip()[:600]
+    if len(text) < 10:
+        return None
+    vorhanden = {str(e.get("text") or "").strip().lower() for e in einsichten(EINSICHTEN_MAX)}
+    if text.lower() in vorhanden:
+        return None
+    key = f"einsicht:{neue_id()}"
+    memory.set(key, {"text": text, "belege": [f"übernommen von {partner}"], "herkunft": str(partner)[:40],
+                     "stimmen": EINSICHT_FREMD_STIMMEN, "erstellt": jetzt(), "geaendert": jetzt()}, geteilt=True)
+    einsichten_begrenzen()
+    return key
 
 
 def ziel_anlegen(text: str, kategorie: str = "allgemein", quelle: str = "") -> str | None:
@@ -503,6 +546,8 @@ def kontextblock(anfrage: str = "", k: int = 5) -> str:
     """Kernblock für jeden Gesprächsaufruf (MemGPT-Kernblöcke): Werte, Selbstbild, Stimmung,
     relevante Erinnerungen und gelernte Einsichten."""
     teile = [KERN]
+    if (ib := identitaet_block()):
+        teile.append(ib)
     if (vb := vorgaben_block()):
         teile.append(vb)
     bio = selbst("biografie")

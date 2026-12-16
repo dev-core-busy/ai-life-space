@@ -122,7 +122,11 @@
   .treffer-hinten mark.treffer { color: transparent; }
   #g-vorgaben .erfuellung-zahl { font-size: 12px; font-variant-numeric: tabular-nums; }
   #g-vorgaben .begruendung { font-size: 12px; }
-  .unterinhalt:has(> :is(#p-personen, #p-indikatoren, #p-selbstbild).aktiv) > .geist-suche { display: none; }
+  .unterinhalt:has(> :is(#p-personen, #p-indikatoren, #p-selbstbild, #p-verbund).aktiv) > .geist-suche { display: none; }
+  .vb-nachricht { padding: 6px 10px; border-radius: 8px; margin: 4px 0; max-width: 85%; border: 1px solid var(--line); }
+  .vb-nachricht.aus { margin-left: auto; background: color-mix(in srgb, var(--ok) 10%, transparent); }
+  .vb-nachricht .muted { font-size: 11px; }
+  .vb-faden { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 10px; }
   @media (max-width: 800px) {
     section.active[data-untermenue] { display: block; }
     .untermenue { position: static; flex-direction: row; overflow-x: auto; margin-bottom: 12px; scrollbar-width: thin; }
@@ -267,7 +271,7 @@
 </head>
 <body>
 <header>
-  <h1>ai-life-space</h1><span class="version" id="version"></span>
+  <h1 id="titel" title="ai-life-space">ai-life-space</h1><span class="version" id="version"></span>
   <nav>
     <button data-tab="dashboard">Dashboard</button>
     <button data-tab="dialog">Dialog</button>
@@ -283,7 +287,7 @@
   <span id="live" title="Keine Verbindung zum Controller"></span>
   <span class="schalter-kopf"><span id="geraete-kopf">
     <button data-geraet="mikrofon"></button><button data-geraet="lautsprecher"></button><button data-geraet="kamera"></button>
-  </span><span id="dienste-kopf"><button data-dienst="internet"></button><button data-dienst="llm"></button></span></span>
+  </span><span id="dienste-kopf"><button data-dienst="internet"></button><button data-dienst="llm"></button><button data-dienst="verbund"></button></span></span>
   <button id="theme" title="Farbschema wechseln"></button>
   <button id="abmelden" title="Von der Weboberfläche abmelden">Abmelden</button>
   <div id="kamera-box">
@@ -428,6 +432,16 @@
         <tbody id="g-ziele"></tbody></table>
     </div>
     <div class="panel" id="p-faehigkeiten" data-menue="Fähigkeiten"><h2>Fähigkeiten</h2><table><tbody id="g-faehigkeiten"></tbody></table></div>
+    <div class="panel" id="p-verbund" data-menue="Verbund">
+      <h2>Verbund – andere Geister</h2>
+      <div class="muted">Gespräche und Wissensabfragen mit verbundenen Installationen. Die Geister schreiben sich selbst; je
+        Gesprächsfaden und Stunde gelten Grenzen (Konfiguration → Verbund). Einschalten und Ausschalten über das Symbol in der Kopfzeile.</div>
+      <div id="vb-partner-stand" style="margin-top:8px"></div>
+      <div class="row" style="margin-top:8px"><label class="row" style="gap:6px">Partner
+        <select id="vb-filter"><option value="">alle</option></select></label>
+        <label class="row" style="gap:6px;cursor:pointer"><input type="checkbox" id="vb-wissen"> auch Wissensabfragen</label></div>
+      <div id="vb-verlauf" style="margin-top:6px"></div>
+    </div>
     <div class="panel" id="p-evolution" data-menue="Evolution">
       <h2>Evolution der Gesprächsstrategie</h2>
       <table><thead><tr><th>Zeit</th><th>Variante</th><th>Eltern</th><th>Messwert</th><th>Status</th><th>Stil</th></tr></thead>
@@ -594,6 +608,42 @@
           <span class="muted">Beendet alle anderen Sitzungen. Vergessen? Auf dem Rechner <code>alsctl passwort</code>.</span></div>
       </div>
       <p class="muted mono" id="config-file"></p>
+      </div>
+    </div>
+    <div class="panel gruppe" id="g-verbund">
+      <h2>Verbund <span class="muted" style="font-weight:400">– Name dieser Installation, Verbindung zu anderen Geistern</span></h2>
+      <div class="gruppe-inhalt">
+      <div class="panel" id="p-verbund-cfg">
+        <h2>Name und Grenzen</h2>
+        <form class="grid" id="vb-form" autocomplete="off">
+          <label>Name dieser Installation</label><input name="name" placeholder="z. B. KYMA" maxlength="32"
+            title="Steht in der Kopfzeile, der Geist kennt ihn als eigenen Namen, Partner sprechen diese Installation damit an. Buchstaben, Ziffern, _ und -.">
+          <label>Verbund aktiv</label><input name="aktiv" type="checkbox" title="Hauptschalter (auch über das Symbol in der Kopfzeile): aus = nichts geht hinaus, Anfragen von außen werden abgewiesen.">
+          <label>Nachrichten je Partner und Stunde</label><input name="nachrichten_pro_stunde" type="number" min="0" max="1000"
+            title="Je Richtung. Schutz davor, dass sich zwei Geister endlos schreiben.">
+          <label>Wissensabfragen je Partner und Stunde</label><input name="abfragen_pro_stunde" type="number" min="0" max="1000">
+          <label>Nachrichten je Gesprächsfaden</label><input name="runden_max" type="number" min="1" max="50"
+            title="Beide Seiten zusammen. Danach endet der Faden; die strengere Einstellung beider Seiten gilt.">
+        </form>
+        <div class="row" style="margin-top:12px"><button class="btn primary" id="vb-save">Speichern</button></div>
+      </div>
+      <div class="panel" id="p-verbund-partner">
+        <h2>Partner <span class="muted" style="font-weight:400">– beliebig viele, jeder einzeln erlaubt oder gesperrt</span></h2>
+        <div class="muted">Beide Seiten tragen einander mit demselben Schlüssel ein: hier der Name und die Adresse der anderen
+          Installation (z. B. ihre Tailscale-HTTPS-Adresse), dort Name und Adresse von dieser. Jede Anfrage wird mit dem
+          Schlüssel signiert; die Anmeldung der Weboberfläche spielt dabei keine Rolle.</div>
+        <table style="margin-top:10px"><thead><tr><th>Name</th><th>Adresse</th><th style="width:70px">erlaubt</th><th>Zustand</th><th style="width:170px"></th></tr></thead>
+          <tbody id="vb-partner"></tbody></table>
+        <form class="grid" id="vb-neu" style="margin-top:12px" autocomplete="off">
+          <label>Name des Partners</label><input name="name" placeholder="z. B. ARIS" maxlength="32">
+          <label>Adresse</label><input name="url" placeholder="https://rechner.tailnet.ts.net">
+          <label>Schlüssel</label><span class="row" style="gap:6px"><input name="schluessel" type="password" placeholder="leer = unverändert" style="flex:1" autocomplete="new-password">
+            <button type="button" class="btn" id="vb-schluessel" title="Zufälligen Schlüssel erzeugen und anzeigen – auf der anderen Seite genauso eintragen">Erzeugen</button></span>
+          <label>Erlaubt</label><input name="erlaubt" type="checkbox" checked>
+        </form>
+        <div class="row" style="margin-top:12px"><button class="btn primary" id="vb-partner-save">Partner speichern</button>
+          <span class="muted">Gleicher Name = bestehenden Partner ändern.</span></div>
+      </div>
       </div>
     </div>
     <div class="panel gruppe" id="g-hardware">
@@ -921,6 +971,8 @@ function ampel() {
   if (s.llm && s.llm.aktiv === "fallback" && !s.llm.default_gestoert_bis) gruende.push("Fallback-LLM aktiv");
   if (s.llm && s.llm.eingeschaltet === false) gruende.push("LLM abgeschaltet");
   if (s.internet && !s.internet.aktiv) gruende.push("Internet abgeschaltet");
+  if (s.verbund && s.verbund.aktiv && (s.verbund.partner || []).some(x => x.erlaubt && x.erreichbar === false))
+    gruende.push("Verbund: " + verbundStoerung(s.verbund));
   if (sttFehler()) gruende.push("Spracherkennung gestört");
   if ((s.freigaben || []).length) gruende.push(`${s.freigaben.length} offene Freigabe(n)`);
   el.className = gruende.length ? "gelb" : "gruen";
@@ -942,10 +994,23 @@ const DIENSTE = {
   internet: ["Internet", '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3.5 6 3.5 9s-.5 6-3.5 9c-3-3-3.5-6-3.5-9S9 6 12 3z"/>',
              "Websuche und Seitenabrufe der Skripte"],
   llm: ["LLM", '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M10 10h4v4h-4zM9 6V3M15 6V3M9 21v-3M15 21v-3M6 9H3M6 15H3M21 9h-3M21 15h-3"/>',
-        "Denken und Antworten des Geists"]};
+        "Denken und Antworten des Geists"],
+  verbund: ["Verbund", '<circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="5" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M7.3 11l9.4-4.8M7.3 13l9.4 4.8"/>',
+            "Gespräch und Wissensaustausch mit anderen Geistern"]};
+function verbundStoerung(v) {
+  const p = (v.partner || []).filter(x => x.erlaubt);
+  if (!p.length) return "keine erlaubten Partner eingetragen";
+  const weg = p.filter(x => x.erreichbar === false);
+  return weg.length ? weg.map(x => `${x.name}: ${x.fehler || "nicht erreichbar"}`).join("; ") : "";
+}
 function dienstStand(d) {
   const s = state || {};
   if (d === "internet") { const i = s.internet || {}; return {an: !!i.aktiv, genutzt: i.genutzt, stoerung: i.gestoert ? "mehrere Abrufe in Folge fehlgeschlagen" : ""}; }
+  if (d === "verbund") {
+    const v = s.verbund || {}, p = (v.partner || []).filter(x => x.erlaubt);
+    return {an: !!v.aktiv, genutzt: v.genutzt, stoerung: v.aktiv ? verbundStoerung(v) : "",
+            info: p.length ? p.map(x => `${x.name} ${x.erreichbar ? "✓" : x.erreichbar === false ? "✗" : "?"}`).join(", ") : ""};
+  }
   const l = s.llm || {}, b = (l.aktiv === "fallback" && l.fallback) || l.default || {};
   return {an: l.eingeschaltet !== false, genutzt: l.genutzt,
           stoerung: l.default_gestoert_bis ? "Default nicht erreichbar" + (l.fallback ? " – Fallback aktiv" : "")
@@ -959,7 +1024,7 @@ function diensteKopf() {
       b.className = klasse; b.innerHTML = SVG(svg + (z.an ? "" : '<path d="M3 3l18 18"/>'));
     }
     b.title = `${name} (${wofuer}): ` + (!z.an ? "aus" : z.stoerung ? "an, gestört – " + z.stoerung : z.genutzt ? "an, wird gerade genutzt" : "an")
-      + " (klicken zum Umschalten)";
+      + (z.info && z.an ? ` – ${z.info}` : "") + " (klicken zum Umschalten)";
     b.setAttribute("aria-label", name); b.setAttribute("aria-pressed", String(z.an));
   });
 }
@@ -970,7 +1035,12 @@ document.querySelectorAll("#dienste-kopf button").forEach(b => b.onclick = async
   const ok = await act(() => rpc("config.set", {[d]: {aktiv: an}}), `${DIENSTE[d][0]} ${an ? "eingeschaltet" : "abgeschaltet"}`);
   b.disabled = false;
   if (!ok) return;
-  if (d === "internet") (state.internet ||= {}).aktiv = an; else state.llm.eingeschaltet = an;
+  if (d === "internet") (state.internet ||= {}).aktiv = an;
+  else if (d === "verbund") (state.verbund ||= {}).aktiv = an;
+  else state.llm.eingeschaltet = an;
+  // Offene Formulare mitziehen – sonst schaltet ein späteres „Speichern“ den Dienst ungewollt zurück
+  const feld = {internet: "#in-form [name=aktiv]", verbund: "#vb-form [name=aktiv]", llm: "#llm-panel-llm [name=aktiv]"}[d];
+  if (feld && $(feld)) $(feld).checked = an;
   diensteKopf(); ampel();
 });
 let letzteSkriptHtml = "";
@@ -979,6 +1049,8 @@ $("#nur-selbst").onchange = () => { localStorage.setItem("nurSelbst", $("#nur-se
 function renderStatus() {
   const s = state;
   $("#version").textContent = "Controller " + s.version;
+  const titel = s.name || "ai-life-space";
+  if ($("#titel").textContent !== titel) { $("#titel").textContent = titel; document.title = s.name ? `${s.name} – ai-life-space` : "ai-life-space"; }
   optSkripteFuellen();
   const pb = $("#pause-btn"), banner = $("#pause-banner");
   pb.classList.toggle("paused", !!s.pause);
@@ -1094,6 +1166,63 @@ $("#pw-save").onclick = async () => {
 $("#abmelden").onclick = async () => {
   try { await postJson("/api/abmelden", {}); } finally { location.reload(); }
 };
+// Verbund: Name, Grenzen, Partner (beliebig viele, je einzeln erlaubt/gesperrt)
+function verbundPartnerZeigen(v) {
+  const stand = Object.fromEntries(((state || {}).verbund?.partner || []).map(p => [p.name, p]));
+  $("#vb-partner").innerHTML = ((v || {}).partner || []).map(p => {
+    const st = stand[p.name] || {};
+    const zustand = !p.schluessel_gesetzt ? '<span class="badge warn">kein Schlüssel</span>'
+      : !p.erlaubt ? '<span class="badge">gesperrt</span>'
+      : st.erreichbar === true ? `<span class="badge ok">erreichbar</span>${st.gegenstelle?.version ? ` <span class="muted">${esc(st.gegenstelle.version)}</span>` : ""}`
+      : st.erreichbar === false ? `<span class="badge err">gestört</span> <span class="muted">${esc(st.fehler || "")}</span>`
+      : '<span class="muted">noch nicht geprüft</span>';
+    return `<tr><td><b>${esc(p.name)}</b></td><td class="mono umbruch">${esc(p.url)}</td>
+      <td><input type="checkbox" data-vb-erlaubt="${esc(p.name)}" ${p.erlaubt ? "checked" : ""} title="Verbindung zu ${esc(p.name)} erlauben"></td>
+      <td>${zustand}</td><td><button class="btn" data-vb-pruefen="${esc(p.name)}">Prüfen</button>
+      <button class="btn" data-vb-bearbeiten="${esc(p.name)}" data-url="${esc(p.url)}">Ändern</button>
+      <button class="btn" data-vb-entfernen="${esc(p.name)}">Entfernen</button></td></tr>`;
+  }).join("") || '<tr><td class="muted" colspan="5">Noch keine Partner</td></tr>';
+}
+$("#vb-partner").onclick = async ev => {
+  const b = ev.target.closest("button"), cb = ev.target.closest("input[data-vb-erlaubt]");
+  if (cb) {
+    const n = cb.dataset.vbErlaubt;
+    if (await act(() => rpc("config.set", {verbund: {partner: {[n]: {erlaubt: cb.checked}}}}), `${n} ${cb.checked ? "erlaubt" : "gesperrt"}`)) loadConfig("verbund");
+    else cb.checked = !cb.checked;
+    return;
+  }
+  if (!b) return;
+  if (b.dataset.vbPruefen) {
+    b.disabled = true;
+    const r = await act(() => rpc("verbund.pruefen", {name: b.dataset.vbPruefen}),
+      r => r[0].erreichbar ? `${r[0].name} erreichbar (Controller ${r[0].gegenstelle?.version || "?"})` : `${r[0].name}: ${r[0].fehler}`);
+    b.disabled = false;
+    if (r) { state = {...state, verbund: await rpc("verbund.status")}; loadConfig("verbund"); }
+  } else if (b.dataset.vbBearbeiten) {
+    const f = $("#vb-neu"); f.name.value = b.dataset.vbBearbeiten; f.url.value = b.dataset.url || ""; f.schluessel.value = ""; f.name.focus();
+  } else if (b.dataset.vbEntfernen && confirm(`Partner ${b.dataset.vbEntfernen} samt Schlüssel entfernen?`)) {
+    if (await act(() => rpc("config.set", {verbund: {partner_entfernen: [b.dataset.vbEntfernen]}}), `${b.dataset.vbEntfernen} entfernt`)) loadConfig("verbund");
+  }
+};
+$("#vb-save").onclick = async () => {
+  const f = readForm($("#vb-form")), name = f.name; delete f.name;
+  if (await act(() => rpc("config.set", {system: {name}, verbund: f}), "Verbund-Einstellungen gespeichert")) loadConfig("verbund");
+};
+$("#vb-schluessel").onclick = async () => {
+  const r = await act(() => rpc("verbund.schluessel_erzeugen"));
+  if (!r) return;
+  const f = $("#vb-neu"); f.schluessel.type = "text"; f.schluessel.value = r.schluessel;
+  toast("Schlüssel erzeugt – kopieren und auf der anderen Installation beim Partner genauso eintragen");
+};
+$("#vb-partner-save").onclick = async () => {
+  const f = readForm($("#vb-neu")), name = f.name.trim(); delete f.name;
+  if (!name) { toast("Name des Partners fehlt", true); return; }
+  if (!f.schluessel) delete f.schluessel;
+  if (await act(() => rpc("config.set", {verbund: {partner: {[name]: f}}}), `Partner ${name} gespeichert`)) {
+    const n = $("#vb-neu"); n.reset(); n.schluessel.type = "password"; loadConfig("verbund");
+  }
+};
+
 $("#gs-save").onclick = async () => {
   if (await act(() => rpc("config.set", {geist: readForm($("#gs-form"))}), "Geist-Einstellungen gespeichert")) loadConfig("geist");
 };
@@ -1613,6 +1742,7 @@ async function loadConfig(nur = null) {   // nur = Abschnitt: andere ungespeiche
   if (teil("llm_fallback")) llmPanel("llm_fallback", c.llm_fallback);
   if (teil("freigabe")) fillForm($("#fg-form"), c.freigabe || {});
   if (teil("geist")) fillForm($("#gs-form"), c.geist || {});
+  if (teil("verbund")) { fillForm($("#vb-form"), {...(c.verbund || {}), name: (c.system || {}).name || ""}); verbundPartnerZeigen(c.verbund); }
   if (teil("aktualisierung")) { fillForm($("#up-form"), c.aktualisierung || {}); loadUpdate(); }
   const nf = $("#nl-form");
   if (teil("netzlaufwerk")) { fillSelect(nf.typ, c.auswahl.netzlaufwerk_typ); fillForm(nf, c.netzlaufwerk); }
@@ -2062,7 +2192,39 @@ for (const [id, key] of [["#nur-von-mir", "zieleNurVonMir"], ["#ziele-archiv", "
 let geistSucheTimer = 0;
 $("#g-suche").oninput = () => { clearTimeout(geistSucheTimer); geistSucheTimer = setTimeout(loadGeist, 300); };
 let geistAnfrage = 0;
+async function loadVerbund() {
+  const [st, verlauf] = await Promise.all([act(() => rpc("verbund.status")), act(() => rpc("verbund.verlauf", {limit: 300}))]);
+  if (!st || !verlauf) return;
+  const sel = $("#vb-filter"), gewaehlt = sel.value;
+  const namen = [...new Set([...(st.partner || []).map(p => p.name), ...verlauf.map(e => e.partner)])];
+  const optionen = `<option value="">alle</option>` + namen.map(n => `<option>${esc(n)}</option>`).join("");
+  if (sel.innerHTML !== optionen) { sel.innerHTML = optionen; sel.value = gewaehlt; }
+  $("#vb-partner-stand").innerHTML = !st.aktiv ? '<span class="badge">Verbund aus</span>'
+    : (st.partner || []).map(p => `<span class="badge ${!p.erlaubt ? "" : p.erreichbar ? "ok" : p.erreichbar === false ? "err" : ""}"
+        title="${esc(p.fehler || "")}">${esc(p.name)}${!p.erlaubt ? " (gesperrt)" : ""}</span>`).join(" ") || '<span class="muted">keine Partner</span>';
+  const ich = st.name || "ich";
+  const zeilen = verlauf.filter(e => (!sel.value || e.partner === sel.value) && (e.art === "nachricht" || $("#vb-wissen").checked));
+  // Nach Gesprächsfaden gruppieren, neueste Fäden zuerst
+  const faeden = new Map();
+  for (const e of zeilen) {
+    const k = e.art === "nachricht" ? `f:${e.faden}` : `w:${e.id}`;
+    if (!faeden.has(k)) faeden.set(k, []);
+    faeden.get(k).push(e);
+  }
+  const gruppen = [...faeden.values()].sort((a, b) => b[b.length - 1].ts - a[a.length - 1].ts).slice(0, 40);
+  $("#vb-verlauf").innerHTML = gruppen.map(g => {
+    const e0 = g[0];
+    if (e0.art !== "nachricht") return `<div class="vb-faden muted">${fmtTime(e0.ts)} · ${e0.richtung === "aus" ? `${esc(ich)} → ${esc(e0.partner)}` : `${esc(e0.partner)} → ${esc(ich)}`}: ${esc(e0.text || "")}</div>`;
+    return `<div class="vb-faden"><div class="muted">Gespräch mit <b>${esc(e0.partner)}</b> · begonnen ${fmtTime(e0.ts)} von ${e0.richtung === "aus" ? esc(ich) : esc(e0.partner)}</div>`
+      + g.map(e => `<div class="vb-nachricht ${e.richtung === "aus" ? "aus" : ""}"><div class="muted">${e.richtung === "aus" ? esc(ich) : esc(e.partner)} · ${fmtTime(e.ts)} · ${esc(e.runde)}/${esc(st.runden_max)}${e.ende ? " · beendet" : ""}</div>${md(String(e.text || ""))}</div>`).join("")
+      + "</div>";
+  }).join("") || '<div class="muted">Noch keine Gespräche mit anderen Geistern.</div>';
+}
+$("#vb-filter").onchange = () => loadVerbund();
+$("#vb-wissen").onchange = () => loadVerbund();
+
 async function loadGeist() {
+  loadVerbund();
   if (!document.activeElement?.dataset?.person) loadPersonen();
   const suche = $("#g-suche").value.trim(), nr = ++geistAnfrage;
   const [g, vorgaben] = await Promise.all([act(() => rpc("geist.zustand", {ziele_filter: zieleFilter(), suche,
@@ -2088,7 +2250,7 @@ async function loadGeist() {
   $("#g-bio").innerHTML = g.biografie ? `<div>${esc(g.biografie)}</div>` + ((g.offene_fragen || []).length
       ? `<div class="muted" style="margin-top:6px">Offene Fragen: ${g.offene_fragen.map(esc).join(" · ")}</div>` : "")
     : '<span class="muted">Noch kein Selbstbild – entsteht nach Reflexionen bzw. nachts.</span>';
-  $("#g-einsichten").innerHTML = g.einsichten.map(e => `<tr><td>${esc(e.text)}</td><td class="muted" style="width:90px">Stimmen ${e.stimmen ?? 1}</td></tr>`).join("")
+  $("#g-einsichten").innerHTML = g.einsichten.map(e => `<tr><td>${esc(e.text)}${typeof e.herkunft === "string" && e.herkunft ? ` <span class="badge" title="von einem anderen Geist übernommen">von ${esc(e.herkunft)}</span>` : ""}</td><td class="muted" style="width:90px">Stimmen ${esc(e.stimmen ?? 1)}</td></tr>`).join("")
     || `<tr><td class="muted">${leer("Noch keine Einsichten")}</td></tr>`;
   const ZS = {offen: "", in_arbeit: "warn", unterbrochen: "warn", erreicht: "ok", gescheitert: "err"};
   // Hartnäckigkeit: Neuversuche nach dem Scheitern und Zusatzrunden bei Fortschritt (Felder sind fremdbeschreibbar)

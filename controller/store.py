@@ -72,6 +72,16 @@ CREATE TABLE IF NOT EXISTS leinwand_nachricht (
     nachricht TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS leinwand_nachricht_lw ON leinwand_nachricht (leinwand, seq);
+CREATE TABLE IF NOT EXISTS verbund (
+    nr INTEGER PRIMARY KEY,
+    id TEXT NOT NULL,
+    ts REAL NOT NULL,
+    richtung TEXT NOT NULL,
+    partner TEXT NOT NULL,
+    art TEXT NOT NULL,
+    daten TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS verbund_id ON verbund (id);
 """
 SHARED = "_geteilt"
 MAX_VALUE = 1024 * 1024
@@ -302,6 +312,37 @@ class Store:
                 wartend = offen.get(text) if text else None
                 out.append(((wartend.pop(0) if wartend else e["ts"], 1, nr), e))
         return [e for _, e in sorted(out, key=lambda x: x[0])]
+
+    # -- Verbund: Nachrichten und Wissensabfragen zwischen Installationen (controller/verbund.py) --------------
+    VERBUND_MAX = 2000
+
+    def verbund_add(self, eintrag: dict):
+        daten = {k: v for k, v in eintrag.items() if k not in ("id", "ts", "richtung", "partner", "art")}
+        with self._lock:
+            self._db.execute("INSERT OR IGNORE INTO verbund (id, ts, richtung, partner, art, daten) VALUES (?,?,?,?,?,?)",
+                             (eintrag["id"], eintrag.get("ts") or time.time(), eintrag["richtung"], eintrag["partner"],
+                              eintrag.get("art") or "nachricht", json.dumps(daten, ensure_ascii=False, default=str)))
+            self._db.execute("DELETE FROM verbund WHERE nr <= (SELECT MAX(nr) FROM verbund) - ?", (self.VERBUND_MAX,))
+
+    @staticmethod
+    def _verbund_zeile(z) -> dict:
+        nr, vid, ts, richtung, partner, art, daten = z
+        return {**json.loads(daten), "nr": nr, "id": vid, "ts": ts, "richtung": richtung, "partner": partner, "art": art}
+
+    def verbund_nachricht(self, vid: str) -> dict | None:
+        rows = self._q("SELECT nr, id, ts, richtung, partner, art, daten FROM verbund WHERE id = ?", (str(vid),))
+        return self._verbund_zeile(rows[0]) if rows else None
+
+    def verbund_verlauf(self, partner: str = "", limit: int = 200, faden: str = "") -> list[dict]:
+        sql, args = "SELECT nr, id, ts, richtung, partner, art, daten FROM verbund WHERE 1=1", []
+        if partner:
+            sql += " AND lower(partner) = lower(?)"
+            args.append(partner)
+        if faden:
+            sql += " AND json_extract(daten, '$.faden') = ?"
+            args.append(faden)
+        rows = self._q(sql + " ORDER BY nr DESC LIMIT ?", (*args, max(1, min(int(limit), self.VERBUND_MAX))))
+        return [self._verbund_zeile(z) for z in reversed(rows)]
 
     # -- Leinwände: vom Geist gezeichnete, interaktive Darstellungen im Chat (controller/leinwand.py) -------
     LEINWAND_MAX = 300                    # älteste fallen mitsamt Nachrichten weg

@@ -15,6 +15,7 @@ from .tts import TTSConfig
 from .vision import VisionConfig
 from .internet import InternetConfig
 from .mount import MountConfig
+from .verbund import VerbundConfig, gueltiger_name, verbund_from_raw
 
 
 @dataclass
@@ -135,6 +136,11 @@ class GeistConfig:
             raise ValueError("eigene_ziele_pro_tag muss zwischen 0 und 200 liegen")
 
 
+def system_name(value) -> str:
+    """Name dieser Installation ([system] name, z. B. „KYMA“) – leer = ohne Namen."""
+    return gueltiger_name(value, "Name der Installation") if str(value or "").strip() else ""
+
+
 @dataclass
 class WebConfig:
     host: str = "127.0.0.1"
@@ -159,6 +165,8 @@ class Config:
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
     aktualisierung: AktualisierungConfig = field(default_factory=AktualisierungConfig)
     geist: GeistConfig = field(default_factory=GeistConfig)
+    name: str = ""                    # [system] name: Name dieser Installation (Titel, Geist, Verbund)
+    verbund: VerbundConfig = field(default_factory=VerbundConfig)
     web: WebConfig = field(default_factory=WebConfig)
     config_path: Path = HOME / "config" / "controller.toml"
     secrets_path: Path = HOME / "config" / "secrets.toml"
@@ -274,6 +282,8 @@ def load(config_path: Path | None = None, secrets_path: Path | None = None) -> C
         freigabe=FreigabeConfig.aus_raw(raw.get("freigabe", {})),
         aktualisierung=AktualisierungConfig(**raw.get("aktualisierung", {})),
         geist=GeistConfig(**{k: v for k, v in raw.get("geist", {}).items() if k in GEIST_FIELDS}),
+        name=system_name((raw.get("system") or {}).get("name")),
+        verbund=verbund_from_raw(raw.get("verbund", {}), secrets.get("verbund", {})),
         sandbox=SandboxConfig(**{"benutzer": os.environ.get("LIFESPACE_SANDBOX_BENUTZER", ""),
                                  **raw.get("sandbox", {})}),
         web=WebConfig(host=os.environ.get("LIFESPACE_WEB_HOST", web.get("host", "127.0.0.1")),

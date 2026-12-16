@@ -16,6 +16,7 @@ from .config import (GEIST_FIELDS, PROVIDERS, REASONING_EFFORT_VALUES, GeistConf
                      valid_temperature)
 from .modelle import STIMMEN, WHISPER
 from .mount import TYPES, MountConfig
+from .verbund import VERBUND_FIELDS, gueltiger_name
 
 LLM_FIELDS = ("provider", "model", "api_url", "system_prompt", "reasoning_effort", "temperature",
               "prompt_tool_calling", "max_tokens", "timeout", "cert_file", "cert_check_hostname",
@@ -118,6 +119,10 @@ def current(cfg) -> dict:
         "freigabe": {k: getattr(cfg.freigabe, k) for k in FREIGABE_FIELDS},
         "aktualisierung": {k: getattr(cfg.aktualisierung, k) for k in UPDATE_FIELDS},
         "geist": {k: getattr(cfg.geist, k) for k in GEIST_FIELDS},
+        "system": {"name": cfg.name},
+        "verbund": {**{k: getattr(cfg.verbund, k) for k in VERBUND_FIELDS},
+                    "partner": [{"name": n, "url": p.url, "erlaubt": p.erlaubt, "schluessel_gesetzt": bool(p.schluessel)}
+                                for n, p in sorted(cfg.verbund.partner.items(), key=lambda x: x[0].lower())]},
         "internet": {**{k: getattr(cfg.internet, k) for k in INTERNET_FIELDS},
                      "suche_key_gesetzt": bool(cfg.internet.suche_key)},
         "auswahl": {"provider": list(PROVIDERS), "reasoning_effort": list(REASONING_EFFORT_VALUES),
@@ -216,6 +221,16 @@ def save(cfg, update: dict) -> tuple:
     if u_gs or "geist" in raw:
         raw["geist"] = {**raw.get("geist", {}), **{k: u_gs[k] for k in GEIST_FIELDS if k in u_gs}}
 
+    u_sys = update.get("system") or {}
+    if "name" in u_sys:
+        raw["system"] = {**raw.get("system", {}), "name": str(u_sys["name"] or "").strip()}
+    verbund_raw, sec_verbund = _merge_verbund(raw.get("verbund", {}), secrets.get("verbund", {}),
+                                              update.get("verbund") or {})
+    if verbund_raw:
+        raw["verbund"] = verbund_raw
+    if sec_verbund.get("schluessel") or "verbund" in secrets:
+        secrets["verbund"] = sec_verbund
+
     # Erst prüfen (wirft ValueError), dann schreiben.
     from .approvals import FreigabeConfig
     from .config import hardware_from_raw, internet_from_raw
@@ -230,6 +245,12 @@ def save(cfg, update: dict) -> tuple:
     new_llm = llm_from_raw(raw.get("llm", {}), secrets.get("llm", {}))
     new_fb = llm_from_raw(raw["llm_fallback"], secrets.get("llm_fallback", {})) if raw.get("llm_fallback") else None
     new_nl = MountConfig(**nl_raw, **{k: v for k, v in sec_nl.items() if k in MOUNT_SECRETS})
+    from .config import system_name
+    from .verbund import verbund_from_raw
+    new_name = system_name((raw.get("system") or {}).get("name"))
+    new_verbund = verbund_from_raw(raw.get("verbund", {}), secrets.get("verbund", {}))
+    if new_name and any(n.lower() == new_name.lower() for n in new_verbund.partner):
+        raise ValueError(f"Ein Partner darf nicht so heißen wie diese Installation ({new_name})")
 
     raw["netzlaufwerk"] = nl_raw
     secrets["netzlaufwerk"] = sec_nl
@@ -239,4 +260,45 @@ def save(cfg, update: dict) -> tuple:
         secrets["internet"] = sec_inet
     _write(cfg.config_path, raw, "# Lokal, gitignored – NIE committen. Geschrieben vom Controller.", 0o600)
     _write(cfg.secrets_path, secrets, "# Lokal, gitignored – NIE committen.", 0o600)
-    return new_llm, new_fb, new_nl, new_inet, new_hw, new_fg, new_up, new_gs
+    return new_llm, new_fb, new_nl, new_inet, new_hw, new_fg, new_up, new_gs, new_name, new_verbund
+
+
+def _merge_verbund(section: dict, sec: dict, update: dict) -> tuple[dict, dict]:
+    """``update``: Felder aus VERBUND_FIELDS, ``partner`` {NAME: {url, erlaubt, schluessel}} (leerer Schlüssel =
+    unverändert) und ``partner_entfernen`` [NAME, …]."""
+    section = {k: (dict(v) if isinstance(v, dict) else v) for k, v in (section or {}).items()}
+    partner = {n: dict(p) for n, p in (section.pop("partner", None) or {}).items() if isinstance(p, dict)}
+    sec = dict(sec or {})
+    schluessel = dict(sec.get("schluessel") or {})
+    for k in VERBUND_FIELDS:
+        if k in update:
+            section[k] = update[k]
+
+    def vorhanden(name: str) -> str | None:
+        return next((n for n in partner if n.lower() == name.lower()), None)
+
+    for name in update.get("partner_entfernen") or []:
+        if (alt := vorhanden(str(name))):
+            partner.pop(alt)
+            schluessel.pop(alt, None)
+    neu = update.get("partner") or {}
+    if not isinstance(neu, dict):
+        raise ValueError("partner muss ein Objekt {NAME: {...}} sein")
+    for name, werte in neu.items():
+        name = gueltiger_name(name, "Partnername")
+        werte = werte if isinstance(werte, dict) else {}
+        alt = vorhanden(name)
+        eintrag = partner.pop(alt, {}) if alt else {}
+        if alt and alt != name:
+            schluessel[name] = schluessel.pop(alt, "")
+        for k in ("url", "erlaubt"):
+            if k in werte:
+                eintrag[k] = werte[k]
+        eintrag.setdefault("erlaubt", True)
+        partner[name] = eintrag
+        if str(werte.get("schluessel") or "").strip():
+            schluessel[name] = str(werte["schluessel"]).strip()
+    if partner:
+        section["partner"] = partner
+    sec["schluessel"] = {n: v for n, v in schluessel.items() if n in partner and v}
+    return section, sec

@@ -35,6 +35,7 @@ from .packages import PackageError, Packages
 from .sandbox import SandboxError, SandboxManager
 from .store import SHARED, Store, StoreError
 from .updater import RESTART_EXIT_CODE, UpdateError, Updater
+from .verbund import FAEHIGKEIT_MUSTER, CODE_MAX, Verbund, VerbundFehler, schluessel_erzeugen
 from . import vorgaben as vorgaben_mod
 from .vorgaben import VorgabeFehler, Vorgaben, geschuetzt as vorgabe_geschuetzt
 from .vision import VisionFehler
@@ -90,6 +91,8 @@ class Controller:
         self.admin = RpcServer(cfg.admin_socket, self.admin_methods, mode=0o600,
                                audit=lambda *a: self.audit.ipc("admin", *a[1:]))
         self.anmeldung = Anmeldung(cfg.data_dir)
+        self.verbund = Verbund(cfg, self.store, lambda t, d: self.events.publish(t, d, von="controller"),
+                               wissen=self._verbund_wissen, ist_pausiert=lambda: bool(self.pause), version=__version__)
         self.web_enabled = web
         self._web_server = None
         self._tasks: list[asyncio.Task] = []
@@ -121,6 +124,7 @@ class Controller:
         self._tasks.append(asyncio.create_task(self._dauerbetrieb(), name="dauerbetrieb"))
         self._tasks.append(asyncio.create_task(self._messreihen(), name="messreihen"))
         self._tasks.append(asyncio.create_task(self._vorgaben_pruefen(), name="vorgaben-pruefen"))
+        self._tasks.append(asyncio.create_task(self.verbund.pruefschleife(), name="verbund"))
         self.internet.load_lists()
         if not self.pause:
             await self.hardware.start()
@@ -143,6 +147,7 @@ class Controller:
         await self.ipc.close()
         await self.admin.close()
         await self.llm.close()
+        await self.verbund.aclose()
         self.audit.close()
         self.store.close()
         await self.internet.aclose()
@@ -494,11 +499,14 @@ class Controller:
             "leinwand.erstellen": self._lw_erstellen,
             "leinwand.senden": self._lw_senden,
             "leinwand.lesen": self._lw_lesen,
+            "verbund.status": self._vb_status,
+            "verbund.senden": self._vb_senden,
+            "verbund.wissen": self._vb_wissen,
         }
 
     # Schnittstellen-Nutzung (Live-Anzeige je Skript)
     IFACES = {"llm": "LLM", "web": "Internet", "kamera": "Kamera", "mikrofon": "Mikrofon",
-              "stt": "STT", "lautsprecher": "Lautsprecher", "vision": "Bildanalyse"}
+              "stt": "STT", "lautsprecher": "Lautsprecher", "vision": "Bildanalyse", "verbund": "Verbund"}
 
     def _audit_ipc(self, script, method, status, duration_ms, detail=None):
         self.audit.ipc(script, method, status, duration_ms, detail)
@@ -794,7 +802,9 @@ class Controller:
 
     async def _geist_grenzen(self, ctx, params):
         return {"eigene_ziele_pro_tag": self.cfg.geist.eigene_ziele_pro_tag,
-                "llm_an": self.cfg.llm.aktiv, "internet_an": self.cfg.internet.aktiv}
+                "llm_an": self.cfg.llm.aktiv, "internet_an": self.cfg.internet.aktiv,
+                "name": self.cfg.name, "verbund_an": self.cfg.verbund.aktiv,
+                "partner": [n for n, p in self.cfg.verbund.partner.items() if p.erlaubt]}
 
     async def _geist_vorgabe_melden(self, ctx, params):
         try:
@@ -805,6 +815,59 @@ class Controller:
         if v.get("neu"):
             await self.events.publish("vorgabe.neu", {"id": v["id"], "text": v["text"]}, von="controller")
         return v
+
+    # Verbund (andere Installationen, controller/verbund.py)
+    @staticmethod
+    def _vb_fehler(exc: VerbundFehler) -> RpcError:
+        return RpcError(protocol.CONTROLLER_ERROR, str(exc), {"status": exc.status})
+
+    async def _vb_status(self, ctx, params):
+        st = self.verbund.status()
+        return {**st, "partner": [{k: p[k] for k in ("name", "erlaubt", "erreichbar", "fehler", "kontakt")}
+                                  for p in st["partner"]]}
+
+    async def _vb_senden(self, ctx, params):
+        try:
+            return await self.verbund.senden(str(params.get("an") or ""), params.get("text"),
+                                             antwort_auf=params.get("antwort_auf") or None, ende=bool(params.get("ende")),
+                                             von=(ctx.script or "").split("@")[0])
+        except VerbundFehler as exc:
+            raise self._vb_fehler(exc) from exc
+
+    async def _vb_wissen(self, ctx, params):
+        try:
+            return await self.verbund.wissen_holen(str(params.get("von") or ""), str(params.get("art") or "einsichten"),
+                                                   str(params.get("suche") or ""), str(params.get("name") or ""))
+        except VerbundFehler as exc:
+            raise self._vb_fehler(exc) from exc
+
+    def _verbund_wissen(self, art: str, daten: dict) -> dict:
+        """Antwort auf eine Wissensabfrage eines Partners – nur Einsichten und Fähigkeiten, nichts über Menschen."""
+        suche = [w for w in str(daten.get("suche") or "").lower().split() if len(w) > 2]
+        if art == "einsichten":
+            liste = []
+            for k in self.store.mem_keys(SHARED, "einsicht:"):
+                e = self.store.mem_get(SHARED, k)
+                if not isinstance(e, dict) or not isinstance(e.get("text"), str) or not isinstance(e.get("stimmen", 1), int):
+                    continue
+                if e.get("stimmen", 1) <= 0 or (suche and not any(w in e["text"].lower() for w in suche)):
+                    continue
+                liste.append({"text": e["text"][:600], "stimmen": e.get("stimmen", 1)})
+            liste.sort(key=lambda e: -e["stimmen"])
+            return {"liste": liste[:20]}
+        faehigkeiten = self.store.mem_get(SHARED, "selbst:faehigkeiten", [])
+        faehigkeiten = [f for f in faehigkeiten if isinstance(f, dict) and isinstance(f.get("name"), str)] \
+            if isinstance(faehigkeiten, list) else []
+        if art == "faehigkeiten":
+            treffer = [{"name": f["name"][:41], "beschreibung": str(f.get("beschreibung") or "")[:200]} for f in faehigkeiten
+                       if not suche or any(w in (f["name"] + " " + str(f.get("beschreibung") or "")).lower() for w in suche)]
+            return {"liste": treffer[:50]}
+        name = str(daten.get("name") or "")
+        datei = self.cfg.life_space_dir / "faehigkeiten" / "skills" / f"{name}.py"
+        if not FAEHIGKEIT_MUSTER.match(name) or not datei.is_file() or datei.stat().st_size > CODE_MAX:
+            return {"name": name, "code": ""}
+        beschreibung = next((str(f.get("beschreibung") or "") for f in faehigkeiten if f["name"] == name), "")
+        return {"name": name, "beschreibung": beschreibung[:200], "code": datei.read_text(errors="replace")}
 
     async def _self_retire(self, ctx, params):
         try:
@@ -937,7 +1000,29 @@ class Controller:
             "personen.loeschen": self._a_person_loeschen,
             "stt.transkribieren": self._hw_stt,
             "stt.zertifikat_holen": self._a_stt_cert,
+            "verbund.status": self._a_vb_status,
+            "verbund.verlauf": self._a_vb_verlauf,
+            "verbund.pruefen": self._a_vb_pruefen,
+            "verbund.schluessel_erzeugen": self._a_vb_schluessel,
         }
+
+    async def _a_vb_status(self, ctx, params):
+        return self.verbund.status()
+
+    async def _a_vb_verlauf(self, ctx, params):
+        try:
+            limit = int(params.get("limit") or 200)
+        except (TypeError, ValueError):
+            limit = 200
+        return self.store.verbund_verlauf(str(params.get("partner") or ""), limit, str(params.get("faden") or ""))
+
+    async def _a_vb_pruefen(self, ctx, params):
+        namen = [str(params["name"])] if params.get("name") else list(self.cfg.verbund.partner)
+        return [await self.verbund.pruefen(n) for n in namen]
+
+    async def _a_vb_schluessel(self, ctx, params):
+        """Neuer zufälliger Schlüssel (64 Hex-Zeichen) – auf beiden Seiten beim jeweiligen Partner eintragen."""
+        return {"schluessel": schluessel_erzeugen()}
 
     async def _a_stt_cert(self, ctx, params):
         """Zertifikat des STT-Servers holen; gespeichert wird erst mit bestätigtem Fingerabdruck."""
@@ -1092,7 +1177,8 @@ class Controller:
 
     WEB_ABFRAGEN = frozenset({"controller.status", "events.recent", "script.logs", "geist.zustand", "geist.vorgaben", "dashboard.daten",
                               "dialog.verlauf", "freigabe.offen", "update.status", "audit.tail", "llm.verbrauch",
-                              "leinwand.laden", "leinwand.nachrichten", "leinwand.zustand", "mikrofon.weckwort_pruefen"})
+                              "leinwand.laden", "leinwand.nachrichten", "leinwand.zustand", "mikrofon.weckwort_pruefen",
+                              "verbund.status", "verbund.verlauf"})
 
     async def call_admin(self, method: str, params: dict | None = None):
         """Direkter Aufruf (Weboberfläche) mit Audit."""
@@ -1134,6 +1220,8 @@ class Controller:
             "skripte_gesperrt": self._start_block(),
             "hardware": self.hardware.status(),
             "gespraech": self._gespraechsstand(),
+            "name": self.cfg.name,
+            "verbund": self.verbund.status(),
             "freigaben": self.approvals.pending(),
             "freigabe_aktiv": self.cfg.freigabe.aktiv,
             "scripts": self._scripts_view(),
@@ -1653,7 +1741,8 @@ class Controller:
 
     async def _a_config_set(self, ctx, params):
         try:
-            new_llm, new_fb, new_nl, new_inet, new_hw, new_fg, new_up, new_gs = settings.save(self.cfg, params)
+            (new_llm, new_fb, new_nl, new_inet, new_hw, new_fg, new_up, new_gs, new_name,
+             new_verbund) = settings.save(self.cfg, params)
         except (ValueError, TypeError) as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
         if (new_llm, new_fb) != (self.cfg.llm, self.cfg.llm_fallback):
@@ -1683,6 +1772,8 @@ class Controller:
         self.cfg.freigabe = new_fg
         self.approvals.cfg = new_fg
         self.cfg.geist = new_gs
+        self.cfg.name = new_name
+        self.cfg.verbund = new_verbund
         self.cfg.hardware = new_hw
         await self.hardware.reconfigure(new_hw)
         self.cfg.netzlaufwerk = new_nl

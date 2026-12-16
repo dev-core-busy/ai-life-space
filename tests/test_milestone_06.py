@@ -66,7 +66,7 @@ def test_alte_einstellung_ohne_ablauf_wird_ignoriert(make_config, tmp_path):
     fg = FreigabeConfig.aus_raw({"aktiv": True, "selbstaenderung_ohne_ablauf": False})
     am = ApprovalManager(fg)
     assert am.ohne_ablauf("selbstaenderung") and not am.ohne_ablauf("neue_domain")
-    *_, new_fg, _, _ = settings.save(cfg, {"freigabe": {"timeout_s": 120}})
+    new_fg = settings.save(cfg, {"freigabe": {"timeout_s": 120}})[5]
     assert new_fg.aktiv and new_fg.timeout_s == 120
     assert "ohne_ablauf" not in cfg.config_path.read_text()
     assert "selbstaenderung_ohne_ablauf" not in settings.current(cfg)["freigabe"]

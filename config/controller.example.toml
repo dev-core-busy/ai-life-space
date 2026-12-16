@@ -148,6 +148,21 @@ schluessel = "config/update_deploy.key"
 known_hosts = "config/github_known_hosts"
 tests = true              # Tests des neuen Stands vor dem Umschalten
 
+[system]
+# Name dieser Installation (Kopfzeile, Name des Geists, Absender im Verbund). Leer = ohne Namen.
+name = ""
+
+[verbund]
+# Gespräch und Wissensaustausch mit anderen Installationen (Symbol in der Kopfzeile schaltet ihn ein/aus).
+aktiv = false
+nachrichten_pro_stunde = 20   # je Partner und Richtung
+abfragen_pro_stunde = 60      # Wissensabfragen je Partner und Richtung
+runden_max = 6                # Nachrichten je Gesprächsfaden (beide Seiten zusammen)
+# Beliebig viele Partner; Schlüssel in secrets.toml [verbund.schluessel] – auf beiden Seiten derselbe.
+# [verbund.partner.ARIS]
+# url = "https://rechner.tailnet.ts.net"
+# erlaubt = true
+
 [geist]
 eigene_ziele_pro_tag = 10   # selbst gesetzte Ziele je Tag (Schutz vor Rückkopplung; Ziele vom Menschen zählen nicht)
 

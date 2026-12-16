@@ -5,6 +5,8 @@ Dienst, der dauerhaft läuft:
 * ``faehigkeit.lernen`` {beschreibung} → das LLM schreibt eine Fähigkeit samt Test; übernommen
   wird sie nur über ``propose_change``: der Controller prüft mit test.py (gesperrt), ob die Zahl
   bestandener Fähigkeiten steigt. Ergebnis: ``faehigkeit.gelernt`` bzw. ``faehigkeit.abgelehnt``.
+* ``faehigkeit.uebernehmen`` {name, code, beschreibung, herkunft} → Fähigkeit eines anderen Geistes (Verbund):
+  derselbe Weg wie beim Lernen – Syntax, Test in der Probe-Sandbox, ggf. Freigabe durch den Menschen.
 Die Liste der Fähigkeiten steht für andere Module unter ``selbst:faehigkeiten``.
 
 Kaputte Fähigkeiten werden abgeschaltet: nach ``FEHLER_MAX`` Fehlern bzw. ``LEER_MAX`` leeren Ergebnissen
@@ -152,22 +154,46 @@ def lernen(daten: dict):
         "test() mit mindestens zwei aussagekräftigen assert, nur Standardbibliothek. "
         '{"name": "snake_case_name", "code": "…vollständiger Modulquelltext…"}', {})
     name, code = str((plan or {}).get("name") or ""), str((plan or {}).get("code") or "")
+    einreichen(name, code, beschreibung, f"Fähigkeit {name}: {beschreibung}")
+
+
+def einreichen(name: str, code: str, beschreibung: str, aenderung: str, herkunft: str = "") -> bool:
+    """Neue Fähigkeit über die Selbstoptimierung (Test, Messwert, ggf. Freigabe) übernehmen."""
     if not re.fullmatch(r"[a-z][a-z0-9_]{1,40}", name) or (SKILLS / f"{name}.py").exists():
-        lifespace.events.publish("faehigkeit.abgelehnt", {"beschreibung": beschreibung, "grund": "ungültiger Name"})
-        return
+        lifespace.events.publish("faehigkeit.abgelehnt", {"name": name, "beschreibung": beschreibung,
+                                                          "grund": "ungültiger oder schon vergebener Name"})
+        return False
     try:
         ast.parse(code)
     except SyntaxError as exc:
         lifespace.events.publish("faehigkeit.abgelehnt", {"name": name, "grund": f"Syntaxfehler: {exc.msg}"})
-        return
-    erg = lifespace.self.propose_change({f"skills/{name}.py": code}, beschreibung=f"Fähigkeit {name}: {beschreibung}")
+        return False
+    erg = lifespace.self.propose_change({f"skills/{name}.py": code}, beschreibung=aenderung)
     if erg["status"].startswith("angenommen"):
         verzeichnis()
-        lifespace.events.publish("faehigkeit.gelernt", {"name": name, "beschreibung": beschreibung})
-        kg.zaehle("faehigkeiten", "gelernt")
-    else:
-        lifespace.events.publish("faehigkeit.abgelehnt", {"name": name, "grund": erg.get("grund")})
-        kg.zaehle("faehigkeiten", "abgelehnt")
+        lifespace.events.publish("faehigkeit.gelernt", {"name": name, "beschreibung": beschreibung,
+                                                        **({"herkunft": herkunft} if herkunft else {})})
+        kg.zaehle("faehigkeiten", "uebernommen" if herkunft else "gelernt")
+        return True
+    lifespace.events.publish("faehigkeit.abgelehnt", {"name": name, "grund": erg.get("grund")})
+    kg.zaehle("faehigkeiten", "abgelehnt")
+    return False
+
+
+CODE_MAX = 64 * 1024
+
+
+def uebernehmen(daten: dict):
+    """Fähigkeit eines anderen Geistes (Verbund) – wird geprüft wie eine selbst gelernte."""
+    name, code = str(daten.get("name") or ""), str(daten.get("code") or "")
+    herkunft = str(daten.get("herkunft") or "anderer Geist")[:40]
+    beschreibung = str(daten.get("beschreibung") or "")[:300]
+    if not code.strip() or len(code) > CODE_MAX:
+        lifespace.events.publish("faehigkeit.abgelehnt", {"name": name, "grund": "kein oder zu großer Quelltext"})
+        return
+    if einreichen(name, code, beschreibung, f"Fähigkeit {name} von {herkunft} übernommen: {beschreibung}", herkunft):
+        kg.merke(f"Fähigkeit {name} von {herkunft} übernommen: {beschreibung}", typ="lernen", quelle=herkunft,
+                 wichtigkeit=6)
 
 
 def main():
@@ -176,6 +202,7 @@ def main():
     lernauftraege: queue.Queue = queue.Queue()
     lifespace.events.subscribe("faehigkeit.ausfuehren", lambda ev: auftraege.put(daten_von(ev)))
     lifespace.events.subscribe("faehigkeit.lernen", lambda ev: lernauftraege.put(daten_von(ev)))
+    lifespace.events.subscribe("faehigkeit.uebernehmen", lambda ev: lernauftraege.put({**daten_von(ev), "_uebernahme": True}))
 
     def arbeite(q: queue.Queue, fn, art: str):
         while True:
@@ -186,7 +213,8 @@ def main():
                 print(f"Fehler bei {art}: {exc}", flush=True)
 
     # Lernen (Selbstoptimierung mit Test und ggf. Freigabe, Minuten) blockiert das Ausführen nicht
-    threading.Thread(target=arbeite, args=(lernauftraege, lernen, "lernen"), daemon=True).start()
+    threading.Thread(target=arbeite, args=(lernauftraege, lambda d: uebernehmen(d) if d.get("_uebernahme") else lernen(d),
+                                           "lernen"), daemon=True).start()
     print(f"Fähigkeiten bereit: {[f['name'] for f in kg.selbst('faehigkeiten', [])]}", flush=True)
     arbeite(auftraege, ausfuehren, "ausfuehren")
 

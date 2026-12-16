@@ -1,0 +1,32 @@
+"""Verbund – Gespräch und Wissensaustausch mit anderen Geistern (andere ai-life-space-Installationen).
+
+    lifespace.verbund.status()                        # {"aktiv", "name", "partner": [{"name", "erlaubt", "erreichbar"}]}
+    lifespace.verbund.senden("ARIS", "Was hast du heute gelernt?")
+    lifespace.verbund.senden("ARIS", "Danke!", antwort_auf=nachricht_id, ende=True)
+    lifespace.verbund.wissen("ARIS", "einsichten", suche="Sprache")   # {"liste": [{"text", "stimmen"}]}
+    lifespace.verbund.wissen("ARIS", "faehigkeit", name="tage_zwischen")  # {"name", "beschreibung", "code"}
+
+Eingehende Nachrichten kommen als Ereignis ``verbund.nachricht`` vom Controller (``von == "controller"``):
+``{"id", "von", "text", "faden", "runde", "antwort_auf", "ende", "runden_max"}``. Wer antwortet, gibt
+``antwort_auf=id`` an – Faden und Runde setzt der Controller. Ein Faden endet nach ``runden_max`` Nachrichten
+oder mit ``ende=True``; je Partner gelten Stundengrenzen. Abgeschaltet (Kopfzeile) oder gesperrt → ``LifespaceError``.
+"""
+
+from __future__ import annotations
+
+from .client import default_client
+
+
+def status() -> dict:
+    return default_client().call("verbund.status")
+
+
+def senden(an: str, text: str, antwort_auf: str | None = None, ende: bool = False) -> dict:
+    """Liefert ``{"id", "faden", "runde", "ende", "an"}``."""
+    return default_client().call("verbund.senden", {"an": an, "text": text, "antwort_auf": antwort_auf, "ende": ende},
+                                 60)
+
+
+def wissen(von: str, art: str = "einsichten", suche: str = "", name: str = "") -> dict:
+    """art: ``einsichten`` | ``faehigkeiten`` | ``faehigkeit`` (mit ``name``: Quelltext)."""
+    return default_client().call("verbund.wissen", {"von": von, "art": art, "suche": suche, "name": name}, 60)

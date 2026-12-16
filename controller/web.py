@@ -5,6 +5,8 @@
 * ``WS /api/live``     – schickt alle 2 s den Controller-Status (Live-Monitoring)
 * ``WS /api/geraet``   – dieser Browser als Kamera, Mikrofon, Lautsprecher (``hardware.BrowserGeraete``)
 * ``GET /api/leinwand/<id>`` – vom Geist gezeichnete Leinwand, isoliert (``controller/leinwand.py``)
+* ``POST /api/verbund`` – andere Installationen (Partner); ohne Sitzung, aber jede Anfrage signiert
+  (``controller/verbund.py``)
 
 Alles außer der Anmeldeseite und ``/api/anmeldung*`` verlangt eine Sitzung (``controller/anmeldung.py``).
 Ohne Sitzung liefert ``GET /`` die Anmeldeseite (Status 200 – die Supervisor-Prüfung bleibt gültig).
@@ -18,7 +20,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from lifespace import protocol
 
@@ -26,11 +28,12 @@ from . import leinwand
 from .anmeldung import SITZUNG_S
 from .hardware import HardwareError
 from .ipc import RpcError
+from .verbund import BODY_MAX as VERBUND_BODY_MAX, PFAD as VERBUND_PFAD
 
 STATIC = Path(__file__).parent / "static"
 LIVE_INTERVAL = 2.0
 COOKIE = "als_sitzung"
-OFFEN = {"/", "/api/anmeldung", "/api/anmelden", "/api/abmelden", "/api/einrichten"}
+OFFEN = {"/", "/api/anmeldung", "/api/anmelden", "/api/abmelden", "/api/einrichten", VERBUND_PFAD}
 # Darf nur lokal (alsctl) bzw. über /api/passwort mit altem Passwort geändert werden:
 NUR_ADMIN_SOCKET = {"anmeldung.passwort_setzen", "anmeldung.status"}
 FEHLER_PAUSE_S = 1.0
@@ -164,6 +167,20 @@ def create_app(controller) -> FastAPI:
         return HTMLResponse(leinwand.dokument(info["html"]), headers={
             "Content-Security-Policy": leinwand.csp(), "X-Content-Type-Options": "nosniff",
             "Referrer-Policy": "no-referrer", "Cache-Control": "no-cache"})
+
+    @app.post(VERBUND_PFAD)
+    async def verbund(request: Request):
+        """Anfrage einer anderen Installation – geprüft wird die Signatur, nicht die Anmeldung."""
+        inhalt = b""
+        async for teil in request.stream():
+            inhalt += teil
+            if len(inhalt) > VERBUND_BODY_MAX:
+                return JSONResponse({"error": "Anfrage zu groß"}, 413)
+        status, daten, kopf = await controller.verbund.eingang(request.headers, inhalt)
+        roh = kopf.pop("_inhalt", None)
+        if roh is None:
+            return JSONResponse(daten, status, headers=kopf)
+        return Response(roh, status, headers=kopf, media_type="application/json")
 
     @app.post("/api/rpc")
     async def rpc(request: Request):

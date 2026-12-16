@@ -89,6 +89,18 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Fähigkeiten (gesucht wird im Controller über alle Einträge, nicht nur die angezeigten). Ziele lassen sich auf die
   eigenen Aufträge („nur von mir“) einschränken und um archivierte erweitern. Wird aus einer Bitte im Chat ein Ziel,
   nimmt es den Gesprächszusammenhang mit; der Geist formuliert daraus einmal den eigentlichen Auftrag („Gemeint: …“).
+- **Name und Verbund (0.11.25):** Jede Installation kann einen Namen tragen (Konfiguration → Verbund, z. B. „KYMA“). Er
+  steht in der Kopfzeile, und der Geist kennt ihn als eigenen Namen. Über den **Verbund** sprechen beliebig viele
+  Installationen miteinander: Jeder Partner wird mit Name, HTTPS-Adresse (etwa der Tailscale-Adresse) und einem
+  gemeinsamen Schlüssel eingetragen und lässt sich einzeln erlauben oder sperren. Das Verbund-Symbol in der Kopfzeile
+  schaltet alles ein und aus. Die Geister schreiben sich gegenseitig (Werkzeug `geist_fragen`, Antworten auf
+  `verbund.nachricht`), sehen Einsichten und Fähigkeiten des anderen an (`geist_wissen`) und übernehmen sie nur geprüft
+  (`wissen_uebernehmen`): Eine Einsicht prüft der Geist erst und speichert sie dann schwächer gewichtet mit Herkunft; eine
+  Fähigkeit läuft durch Test und ggf. Freigabe wie eine selbst gelernte. Über Menschen wird nichts weitergegeben.
+  Jede Anfrage an `POST /api/verbund` ist mit HMAC-SHA256 signiert (Zeit, Einmalwert, Absender, Empfänger, Inhalt), die
+  Antwort ebenso. Gegen Endlosgespräche zweier LLMs gelten je Gesprächsfaden höchstens 6 Nachrichten und je Partner
+  20 Nachrichten bzw. 60 Wissensabfragen pro Stunde (einstellbar); Faden und Runde setzt der Controller. Verlauf:
+  Seite „Geist“ → Verbund. Skripte: `lifespace.verbund`.
 - **Hartnäckigkeit bei Zielen (0.11.11):** Ein Ziel bekommt drei Runden; bringt die letzte messbar Neues,
   gibt es bis zu zwei Zusatzrunden. Wartende Ziele kommen reihum dran (am längsten nicht bearbeitete zuerst).
   Ein gescheitertes Ziel wird höchstens zweimal neu versucht – frühestens nach 24 h und nur, wenn sich seitdem
@@ -122,8 +134,8 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Geräte des Docker-Systems ganz, `browser_vorrang` nur solange der Browser verbunden ist. Kamera und
   Mikrofon gibt der Browser nur über HTTPS frei (z. B. `tailscale serve --bg --https=443 http://127.0.0.1:8080`).
   Interne TLS-Dienste werden über einen eigenen Zertifikatsanker (nur genau dieses Zertifikat) angebunden.
-- **Schalter in der Kopfzeile (0.11.5):** Mikrofon, Lautsprecher und Kamera dieses Browsers sowie Internet und
-  LLM für das ganze System (grün = an, gelb = gestört, pulsierend = wird gerade genutzt). Bei eingeschalteter
+- **Schalter in der Kopfzeile (0.11.5):** Mikrofon, Lautsprecher und Kamera dieses Browsers sowie Internet,
+  LLM und Verbund für das ganze System (grün = an, gelb = gestört, pulsierend = wird gerade genutzt). Bei eingeschalteter
   Kamera zeigt jede Seite oben rechts das Livebild mit Pegeln für Mikrofon und Lautsprecher. Ist das LLM
   abgeschaltet, warten offene Ziele, statt zu scheitern.
 - **Nachricht sprechen (0.11.6):** Mikrofonsymbol neben „Senden“ im Dialog – die Aufnahme endet bei einer Sprechpause,
