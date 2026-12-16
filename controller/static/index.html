@@ -111,6 +111,17 @@
   .geist-suche input { flex: 1; }
   #g-vorgaben textarea { width: 100%; resize: vertical; min-height: 2.2em; font: inherit; }
   #g-vorgaben tr.aus textarea { opacity: .55; }
+  #g-vorgaben .fortschritt-bahn { margin: 3px 0 4px; }
+  /* Suchtreffer auf der Geist-Seite; in Textfeldern liegt die Markierung in einer Ebene hinter dem Text */
+  mark.treffer { background: color-mix(in srgb, var(--warn) 40%, transparent); color: inherit; border-radius: 2px; }
+  .treffer-feld { position: relative; }
+  .treffer-feld textarea { position: relative; background: transparent; line-height: 1.4; }
+  .treffer-hinten { position: absolute; inset: 0; padding: 5px 8px; border: 1px solid transparent; border-radius: 6px;
+                    background: var(--panel); color: transparent; line-height: 1.4; white-space: pre-wrap; overflow-wrap: break-word;
+                    overflow: hidden; pointer-events: none; }
+  .treffer-hinten mark.treffer { color: transparent; }
+  #g-vorgaben .erfuellung-zahl { font-size: 12px; font-variant-numeric: tabular-nums; }
+  #g-vorgaben .begruendung { font-size: 12px; }
   .unterinhalt:has(> :is(#p-personen, #p-indikatoren, #p-selbstbild).aktiv) > .geist-suche { display: none; }
   @media (max-width: 800px) {
     section.active[data-untermenue] { display: block; }
@@ -391,10 +402,13 @@
       <h2>Vorgaben</h2>
       <div class="muted">Dauerhafte Anweisungen von dir, wie sich der Geist verhalten soll. Sie stehen in jedem Gespräch und bei
         jedem Ziel im Kontext und fallen nie heraus. Im Gespräch erkannte Vorgaben übernimmt der Controller nur, wenn sie sich
-        auf eine Nachricht von dir stützen – der Geist meldet sie dann im Chat. Text ändern: hineinklicken und Feld verlassen.</div>
+        auf eine Nachricht von dir stützen – der Geist meldet sie dann im Chat. Text ändern: hineinklicken und Feld verlassen.
+        Den <b>Erfüllungsstand</b> prüft der Controller selbst (nicht der Geist) anhand der letzten Antworten im Gespräch –
+        höchstens alle 30 Minuten und nur, wenn neue Antworten da sind.</div>
       <div class="row" style="margin-top:10px"><input id="g-vorgabe" placeholder="Neue Vorgabe, z. B. „Frag nicht mehrfach nach meinem Namen“" style="flex:1">
-        <button class="btn primary" id="g-vorgabe-send">Hinzufügen</button></div>
-      <table style="margin-top:10px"><thead><tr><th>Vorgabe</th><th style="width:150px">Herkunft</th><th style="width:60px">aktiv</th><th style="width:90px"></th></tr></thead>
+        <button class="btn primary" id="g-vorgabe-send">Hinzufügen</button>
+        <button class="btn" id="g-vorgaben-pruefen" title="Erfüllungsstand jetzt vom LLM prüfen lassen (kostet Tokens)">Jetzt prüfen</button></div>
+      <table style="margin-top:10px"><thead><tr><th>Vorgabe</th><th style="width:200px">Erfüllung</th><th style="width:130px">Herkunft</th><th style="width:50px">aktiv</th><th style="width:90px"></th></tr></thead>
         <tbody id="g-vorgaben"></tbody></table>
     </div>
     <div class="panel" id="p-ziele" data-menue="Ziele">
@@ -2096,6 +2110,7 @@ async function loadGeist() {
   $("#g-evo").innerHTML = g.evolution.map(e => `<tr><td>${fmtTime(e.erstellt)}</td><td class="mono">${esc(e.key.split(":").pop())}</td>
     <td class="mono">${esc(e.eltern || "–")}</td><td>${esc(e.messwert ?? "–")}</td><td>${esc(e.status || (e.aktiv ? "aktiv" : ""))}</td>
     <td>${esc(String(e.strategie?.stil || "").slice(0, 160))}</td></tr>`).join("") || `<tr><td colspan="6" class="muted">${leer("Noch keine Evolution – läuft nachts")}</td></tr>`;
+  for (const t of document.querySelectorAll("#geist .unterinhalt tbody")) trefferMarkieren(t, suche);
 }
 $("#g-pruefen").onclick = async () => {
   if (await act(() => rpc("events.publish", {topic: "pruefstand.start", data: {}}), "Prüfstand gestartet – dauert bis zu 4 Minuten")) {
@@ -2211,18 +2226,65 @@ $("#chat").addEventListener("click", async ev => {
     loadChat();
   }
 });
+// Suchtreffer hervorheben – wie die Suche im Controller: Teiltext, Groß-/Kleinschreibung egal
+const sucheRegex = suche => new RegExp("(" + suche.replace(/[.*+?^$|{}()[\]\\]/g, "\\$&") + ")", "gi");
+function markiertHtml(text, suche) {               // für die Ebene hinter Textfeldern
+  return String(text ?? "").split(sucheRegex(suche)).map((t, i) => i % 2 ? `<mark class="treffer">${esc(t)}</mark>` : esc(t)).join("");
+}
+function trefferMarkieren(wurzel, suche) {         // nur Textknoten anfassen, nie HTML zusammensetzen
+  for (const m of wurzel.querySelectorAll("mark.treffer")) if (!m.closest(".treffer-hinten")) m.replaceWith(...m.childNodes);
+  wurzel.normalize();
+  if (!suche) return;
+  const re = sucheRegex(suche), knoten = [];
+  const lauf = document.createTreeWalker(wurzel, NodeFilter.SHOW_TEXT, {acceptNode: n =>
+    n.parentElement?.closest("textarea, script, style, .treffer-hinten") ? NodeFilter.FILTER_REJECT
+      : (re.lastIndex = 0, re.test(n.nodeValue)) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP});
+  while (lauf.nextNode()) knoten.push(lauf.currentNode);
+  for (const n of knoten) {
+    const frag = document.createDocumentFragment();
+    n.nodeValue.split(re).forEach((t, i) => {
+      if (i % 2 === 0) { if (t) frag.append(t); return; }
+      const m = document.createElement("mark"); m.className = "treffer"; m.textContent = t; frag.append(m);
+    });
+    n.replaceWith(frag);
+  }
+  // Treffer nur im verborgenen Teil eines gekürzten Textes: aufklappen, damit man ihn sieht
+  for (const d of wurzel.querySelectorAll("details.lang:not([open])"))
+    if (d.querySelector(":scope > div mark.treffer") && !d.querySelector("summary mark.treffer")) d.open = true;
+}
+$("#g-vorgaben").addEventListener("input", ev => {   // Markierung hinter dem Textfeld beim Tippen mitführen
+  const t = ev.target.closest("textarea[data-vorgabe]"), h = t?.previousElementSibling;
+  if (h?.classList.contains("treffer-hinten")) h.innerHTML = markiertHtml(t.value, $("#g-suche").value.trim());
+});
+$("#g-vorgaben").addEventListener("scroll", ev => {
+  const h = ev.target.previousElementSibling;
+  if (ev.target.matches?.("textarea") && h?.classList.contains("treffer-hinten")) h.scrollTop = ev.target.scrollTop;
+}, true);
+
+// Erfüllungsstand einer Vorgabe: Balken wie beim Fortschritt der Aktualisierung, Begründung nur unter 100 %
+function erfuellung(e) {
+  if (!e || typeof e !== "object") return '<span class="muted" title="Wird geprüft, sobald der Geist nach dem Anlegen im Gespräch geantwortet hat">noch nicht geprüft</span>';
+  const geprueft = typeof e.geprueft === "number" ? `geprüft ${fmtTime(e.geprueft)}` : "";
+  if (typeof e.prozent !== "number") return `<span class="muted" title="${esc(geprueft)}">noch keine passende Situation</span>`;
+  const p = Math.round(Math.max(0, Math.min(100, e.prozent)));
+  const grund = p < 100 && e.begruendung ? `<div class="begruendung">${langText(e.begruendung, 140)}</div>` : "";
+  const basis = typeof e.antworten === "number" ? ` anhand von ${e.antworten} Antwort${e.antworten === 1 ? "" : "en"}` : "";
+  return `<div class="erfuellung-zahl" title="${esc(geprueft + basis)}">${p} %</div>
+    <div class="fortschritt-bahn" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p}" aria-label="Erfüllungsstand"><div style="width:${p}%"></div></div>${grund}`;
+}
 function vorgabenZeigen(liste, suche) {
   const herkunft = v => v.quelle === "gespraech"
     ? `<span class="badge">Gespräch</span>${v.nachricht ? `<div class="muted">${langText(v.nachricht, 60)}</div>` : ""}`
     : '<span class="badge">von Hand</span>';
   $("#g-vorgaben").innerHTML = liste.map(v => `<tr class="${v.aktiv ? "" : "aus"}">
-      <td><textarea data-vorgabe="${esc(v.id)}" rows="1" aria-label="Text der Vorgabe">${esc(v.text)}</textarea>
+      <td>${suche ? `<div class="treffer-feld"><div class="treffer-hinten" aria-hidden="true">${markiertHtml(v.text, suche)}</div>` : ""}<textarea data-vorgabe="${esc(v.id)}" rows="1" aria-label="Text der Vorgabe">${esc(v.text)}</textarea>${suche ? "</div>" : ""}
         ${v.ersetzt_durch ? '<span class="badge" title="Im Gespräch durch eine neuere Vorgabe ersetzt">ersetzt</span>' : ""}
         <div class="muted">seit ${fmtTime(v.erstellt)}</div></td>
+      <td>${erfuellung(v.erfuellung)}</td>
       <td>${herkunft(v)}</td>
       <td><input type="checkbox" data-vorgabe-aktiv="${esc(v.id)}" ${v.aktiv ? "checked" : ""} title="aktiv = steht in jedem Kontext"></td>
       <td><button class="btn" data-vorgabe-weg="${esc(v.id)}" title="Archivieren – nichts wird gelöscht">Entfernen</button></td></tr>`).join("")
-    || `<tr><td colspan="4" class="muted">${suche ? `Keine Treffer für „${esc(suche)}“` : "Noch keine Vorgaben"}</td></tr>`;
+    || `<tr><td colspan="5" class="muted">${suche ? `Keine Treffer für „${esc(suche)}“` : "Noch keine Vorgaben"}</td></tr>`;
 }
 $("#g-vorgaben").addEventListener("change", async ev => {
   const t = ev.target.closest("textarea[data-vorgabe]"), a = ev.target.closest("input[data-vorgabe-aktiv]");
@@ -2240,6 +2302,15 @@ const vorgabeHinzufuegen = async () => {
   if (text && await act(() => rpc("geist.vorgabe_setzen", {text}), "Vorgabe gespeichert")) { $("#g-vorgabe").value = ""; loadGeist(); }
 };
 $("#g-vorgabe-send").onclick = vorgabeHinzufuegen;
+$("#g-vorgaben-pruefen").onclick = async ev => {
+  const b = ev.currentTarget;
+  b.disabled = true; b.textContent = "Prüfe …";
+  try {
+    const r = await act(() => rpc("geist.vorgaben_pruefen"));
+    if (r) toast(r.bewertet ? `${r.bewertet} Vorgabe${r.bewertet === 1 ? "" : "n"} geprüft` : `Nichts geprüft: ${r.grund || "keine verwertbare Antwort des LLM"}`);
+    loadGeist();
+  } finally { b.disabled = false; b.textContent = "Jetzt prüfen"; }
+};
 $("#g-vorgabe").addEventListener("keydown", ev => { if (ev.key === "Enter") vorgabeHinzufuegen(); });
 $("#g-ziel-send").onclick = async () => {
   const text = $("#g-ziel").value.trim();

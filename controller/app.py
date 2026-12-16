@@ -35,6 +35,7 @@ from .packages import PackageError, Packages
 from .sandbox import SandboxError, SandboxManager
 from .store import SHARED, Store, StoreError
 from .updater import RESTART_EXIT_CODE, UpdateError, Updater
+from . import vorgaben as vorgaben_mod
 from .vorgaben import VorgabeFehler, Vorgaben, geschuetzt as vorgabe_geschuetzt
 from .vision import VisionFehler
 
@@ -119,6 +120,7 @@ class Controller:
         self._tasks.append(asyncio.create_task(self.updater.loop(), name="aktualisierung"))
         self._tasks.append(asyncio.create_task(self._dauerbetrieb(), name="dauerbetrieb"))
         self._tasks.append(asyncio.create_task(self._messreihen(), name="messreihen"))
+        self._tasks.append(asyncio.create_task(self._vorgaben_pruefen(), name="vorgaben-pruefen"))
         self.internet.load_lists()
         if not self.pause:
             await self.hardware.start()
@@ -403,6 +405,22 @@ class Controller:
             except Exception:  # noqa: BLE001 – Messung darf den Controller nie stören
                 log.exception("Messreihe")
             await asyncio.sleep(self.MESS_INTERVALL_S)
+
+    async def _vorgaben_pruefen(self):
+        """Erfüllungsstand der Vorgaben – der Controller prüft selbst, damit sich der Geist keine Noten gibt."""
+        while True:
+            await asyncio.sleep(self.MESS_INTERVALL_S)
+            if self.pause or not self.llm.cfg.aktiv:
+                continue
+            try:
+                await self.vorgaben.bewerten(self.llm, self._vorgaben_dialog())
+            except LLMError as exc:
+                log.info("Vorgaben-Prüfung: LLM nicht verfügbar (%s)", exc)
+            except Exception:  # noqa: BLE001 – die Prüfung darf den Controller nie stören
+                log.exception("Vorgaben-Prüfung")
+
+    def _vorgaben_dialog(self) -> list[dict]:
+        return self.store.dialog(vorgaben_mod.BEWERTUNG_NACHRICHTEN * 2 + 20)
 
     async def _dauerbetrieb(self):
         """Hält Dauerläufer (autostart) am Leben – auch nach ausgeschöpften Neustarts."""
@@ -863,6 +881,7 @@ class Controller:
             "geist.vorgaben": self._a_vorgaben,
             "geist.vorgabe_setzen": self._a_vorgabe_setzen,
             "geist.vorgabe_entfernen": self._a_vorgabe_entfernen,
+            "geist.vorgaben_pruefen": self._a_vorgaben_pruefen,
             "freigabe.offen": self._a_fg_pending,
             "freigabe.liste": self._a_fg_list,
             "freigabe.entscheiden": self._a_fg_decide,
@@ -1333,6 +1352,13 @@ class Controller:
                                          aktiv=None if aktiv is None else bool(aktiv))
         except VorgabeFehler as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
+
+    async def _a_vorgaben_pruefen(self, ctx, params):
+        """Erfüllungsstand jetzt prüfen (ohne 30-Minuten-Abstand)."""
+        try:
+            return await self.vorgaben.bewerten(self.llm, self._vorgaben_dialog(), erzwingen=True)
+        except LLMError as exc:
+            raise RpcError(protocol.CONTROLLER_ERROR, f"LLM nicht verfügbar: {exc}") from exc
 
     async def _a_vorgabe_entfernen(self, ctx, params):
         try:

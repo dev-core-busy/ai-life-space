@@ -80,6 +80,11 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   anlegen, ändern, abschalten oder entfernen (archiviert); im Gespräch erkennt der Geist sie selbst und meldet sie im
   Chat. Skripte können Vorgaben nur lesen: Der Controller übernimmt eine erkannte Vorgabe nur, wenn eine Nachricht des
   Menschen aus der letzten Stunde sie belegt (höchstens 10 je Tag, 100 aktive).
+- **Erfüllungsstand der Vorgaben (0.11.24):** Je Vorgabe zeigt ein Balken, wie gut der Geist sie im Gespräch einhält,
+  darunter eine Begründung, wo er abwich (nur unter 100 %). Geprüft wird vom Controller selbst über das LLM, nicht vom
+  Geist: höchstens alle 30 Minuten, nur bei neuen Antworten und nur anhand der Antworten, seit die Vorgabe gilt
+  („Jetzt prüfen“ von Hand jederzeit). Kam keine passende Situation vor, bleibt die letzte Bewertung stehen.
+  Suchtreffer auf der Seite „Geist“ sind farbig markiert, auch in Textfeldern und in eingeklappten Langtexten.
 - **Suche und Aufträge (0.11.23):** Die Seite „Geist“ hat ein Suchfeld für Vorgaben, Ziele, Einsichten, Gedanken und
   Fähigkeiten (gesucht wird im Controller über alle Einträge, nicht nur die angezeigten). Ziele lassen sich auf die
   eigenen Aufträge („nur von mir“) einschränken und um archivierte erweitern. Wird aus einer Bitte im Chat ein Ziel,
