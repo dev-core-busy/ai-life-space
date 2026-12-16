@@ -134,6 +134,46 @@ def test_geist_ziele_filter(ext):
             st.mem_delete(SHARED, k)
 
 
+
+def test_geist_suche_herkunft_und_archiv(ext):
+    """Suche der Geist-Seite: wirkt vor dem Kürzen, durchsucht Auftrag und Gesprächszusammenhang eines Ziels,
+    „nur von mir“ zeigt Ziele des Menschen, archivierte nur auf Wunsch. Fremdbeschreibbare Felder stören nicht."""
+    st, ctl = ext.controller.store, ext.controller
+    marke, jetzt = f"suchtest{time.time_ns()}", time.time()
+    eintraege = {
+        f"ziel:{marke}-alt": {"text": "Lösung entwickeln für die Bitte von mensch: ja, mach das", "status": "gescheitert",
+                              "quelle": "mensch", "erstellt": jetzt - 9e6, "kontext": f"mensch: Lerne {marke} spielen"},
+        f"archiv:ziel:{marke}-arch": {"text": f"{marke} im Archiv", "status": "gescheitert", "quelle": "neugier",
+                                      "erstellt": jetzt},
+        f"einsicht:{marke}": {"text": f"Einsicht über {marke}", "stimmen": "viele"},
+        f"ziel:{marke}-protokoll": {"text": "anderes", "status": "offen", "quelle": "neugier", "erstellt": jetzt,
+                                    "protokoll": [marke]},
+    }
+    for i in range(25):                          # viele neuere Ziele: das gesuchte steht weit hinten
+        eintraege[f"ziel:{marke}-neu{i}"] = {"text": "neueres Ziel", "status": "erreicht", "quelle": "admin" if i == 0 else "strom",
+                                             "erstellt": jetzt + i}
+    for k, v in eintraege.items():
+        st.mem_set(SHARED, k, v)
+    try:
+        g = ext.run(ctl._a_geist(None, {"suche": marke.upper()}))
+        assert [z["key"] for z in g["ziele"]] == [f"ziel:{marke}-alt"]      # nicht im Protokoll, nicht im Archiv
+        assert [e["key"] for e in g["einsichten"]] == [f"einsicht:{marke}"] and g["suche"] == marke
+        mit_archiv = ext.run(ctl._a_geist(None, {"suche": marke, "ziele_archiv": True}))["ziele"]
+        assert {z["key"]: z.get("archiviert", False) for z in mit_archiv} == {
+            f"ziel:{marke}-alt": False, f"archiv:ziel:{marke}-arch": True}
+        mensch = [z["key"] for z in ext.run(ctl._a_geist(None, {"ziele_quelle": "mensch"}))["ziele"]]
+        assert f"ziel:{marke}-neu0" in mensch and f"ziel:{marke}-alt" in mensch
+        assert not any(k.startswith(f"ziel:{marke}-neu") and k != f"ziel:{marke}-neu0" for k in mensch)
+        assert ext.run(ctl._a_geist(None, {"suche": f"{marke}-gibtsnicht"}))["ziele"] == []
+        st.mem_set(SHARED, "selbst:gedankenstrom", ["kaputt", {"gedanke": f"Gedanke zu {marke}"}])
+        g = ext.run(ctl._a_geist(None, {"suche": marke}))
+        assert g["gedankenstrom"] == [{"gedanke": f"Gedanke zu {marke}"}]
+        assert len(ext.run(ctl._a_geist(None, {}))["gedankenstrom"]) == 1      # Nicht-Objekte fallen weg
+    finally:
+        for k in eintraege:
+            st.mem_delete(SHARED, k)
+        st.mem_delete(SHARED, "selbst:gedankenstrom")
+
 def test_sprache_ohne_weckwort_oder_von_einem_skript_entscheidet_keine_freigabe(ext, monkeypatch):
     """Radio im Hintergrund sagt auch mal „Ja.“, und ein Skript darf kein Transkript nachmachen."""
     ctl = ext.controller

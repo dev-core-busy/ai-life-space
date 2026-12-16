@@ -377,3 +377,44 @@ def test_neuversuche_im_geist(monkeypatch):
     offen = sorted(k for (_, k), v in mem.items() if k.startswith("ziel:") and v.get("neuversuche"))
     assert offen == ["ziel:e1", "ziel:e2", "ziel:e3", "ziel:m"]   # neueste eigene bis zur Grenze, Mensch immer
     assert "neue Fähigkeiten: neu" in mem.get("ziel:m", geteilt=True)["neuversuch_kontext"]
+
+
+def test_gespraechskontext_aus_dem_verlauf():
+    g = lade("geist")
+    verlauf = [{"role": "user", "content": "Lerne Go und spiele online"}, {"role": "assistant", "content": "Gern!"},
+               "kaputt", {"role": "user", "content": 7}]
+    assert g.gespraechskontext(verlauf, "nutzer") == "nutzer: Lerne Go und spiele online\nIch: Gern!"
+    assert g.gespraechskontext([], "x") == ""
+
+
+def test_ziel_aus_dem_gespraech_klaert_auftrag_einmal(monkeypatch):
+    """„ja, mach das“ ist ohne Zusammenhang kein lösbares Ziel: Der Zusammenhang geht in jeden Plan, der
+    eigentliche Auftrag wird einmal ausformuliert und in der Rückmeldung genannt."""
+    plaene = [{"auftrag": "Go lernen und online spielen"}, {"aktion": "suchen", "eingabe": "Go Regeln"},
+              {"aktion": "fertig", "eingabe": "Regeln gelernt", "erreicht": True}]
+    g, mem, k, st, prompts, _ = geist_vorbereiten(monkeypatch, plaene)
+    gesendet = []
+    monkeypatch.setattr(g, "antwort_senden", gesendet.append)
+    mem.set("ziel:t1", {"text": "Lösung entwickeln für die Bitte von nutzer: ja, bediene Dich aller Werkzeuge",
+                        "status": "offen", "quelle": "mensch", "erstellt": 1, "fuer": "nutzer",
+                        "anfrage": "ja, bediene Dich aller Werkzeuge", "kontext": "nutzer: Lerne Go"}, geteilt=True)
+    g.ziel_verfolgen(k, st)
+    z = mem.get("ziel:t1", geteilt=True)
+    assert z["status"] == "erreicht" and z["auftrag"] == "Go lernen und online spielen"
+    assert "nutzer: Lerne Go" in prompts[0] and "ja, bediene" in prompts[0]
+    assert all("Gemeint ist: Go lernen" in p and "nutzer: Lerne Go" in p for p in prompts[1:])
+    assert "Go lernen und online spielen" in gesendet[0]["text"]
+
+
+def test_unbrauchbarer_auftrag_wird_nicht_jede_runde_neu_erfragt(monkeypatch):
+    g, mem, k, st, prompts, _ = geist_vorbereiten(monkeypatch, [None], max_schritte=1)
+    mem.set("ziel:t1", {"text": "Lösung entwickeln: ja", "status": "offen", "quelle": "mensch", "erstellt": 1,
+                        "kontext": "mensch: Lerne Go"}, geteilt=True)
+    g.ziel_verfolgen(k, st)
+    z = mem.get("ziel:t1", geteilt=True)
+    assert z["auftrag"] == "" and "Gemeint ist" not in prompts[-1] and "mensch: Lerne Go" in prompts[-1]
+    vorher = len(prompts)
+    z["status"] = "offen"
+    mem.set("ziel:t1", z, geteilt=True)
+    g.ziel_verfolgen(k, st)
+    assert not any("eigentlichen Auftrag" in p for p in prompts[vorher:])

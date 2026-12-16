@@ -75,6 +75,15 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Teil, der Controller die Verbindung zur Welt. Unveränderlich im SDK: Wertekern, Gedächtnis-Aufbau
   (`lifespace.kognition`) und die eingefrorene, deterministische Bewertung (`lifespace.bewertung`).
   Selbständerungen dürfen Test und Bewertungsfelder nicht ändern (Schutz gegen Messwert-Fälschung).
+- **Vorgaben (0.11.23):** Dauerhafte Anweisungen des Menschen, wie sich der Geist verhalten soll (Seite „Geist“ →
+  Vorgaben). Sie stehen in jedem Gespräch und bei jedem Ziel direkt hinter dem Wertekern und fallen nie heraus. Von Hand
+  anlegen, ändern, abschalten oder entfernen (archiviert); im Gespräch erkennt der Geist sie selbst und meldet sie im
+  Chat. Skripte können Vorgaben nur lesen: Der Controller übernimmt eine erkannte Vorgabe nur, wenn eine Nachricht des
+  Menschen aus der letzten Stunde sie belegt (höchstens 10 je Tag, 100 aktive).
+- **Suche und Aufträge (0.11.23):** Die Seite „Geist“ hat ein Suchfeld für Vorgaben, Ziele, Einsichten, Gedanken und
+  Fähigkeiten (gesucht wird im Controller über alle Einträge, nicht nur die angezeigten). Ziele lassen sich auf die
+  eigenen Aufträge („nur von mir“) einschränken und um archivierte erweitern. Wird aus einer Bitte im Chat ein Ziel,
+  nimmt es den Gesprächszusammenhang mit; der Geist formuliert daraus einmal den eigentlichen Auftrag („Gemeint: …“).
 - **Hartnäckigkeit bei Zielen (0.11.11):** Ein Ziel bekommt drei Runden; bringt die letzte messbar Neues,
   gibt es bis zu zwei Zusatzrunden. Wartende Ziele kommen reihum dran (am längsten nicht bearbeitete zuerst).
   Ein gescheitertes Ziel wird höchstens zweimal neu versucht – frühestens nach 24 h und nur, wenn sich seitdem

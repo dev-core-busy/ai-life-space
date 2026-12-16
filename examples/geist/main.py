@@ -306,7 +306,8 @@ def formulieren(text: str, person: str, getan: list[str], kontext: str, st: dict
         kontext += ("\n\nIN DIESEM ZUG WIRKLICH AUSGEFÜHRT (nur darauf stützen):\n" + "\n".join(getan))
     kontext += ("\n\nWICHTIG: Behaupte keine Handlung, die oben nicht steht, und beschreibe kein Bild, das du "
                 "nicht wirklich angesehen hast. Schreibe keine Werkzeugaufrufe oder JSON-Nachrichten in die Antwort "
-                "(etwa leinwand_senden(…)) – ausgeführt ist nur, was oben steht. "
+                "(etwa leinwand_senden(…)) – ausgeführt ist nur, was oben steht. Behaupte auch nicht, eine Anweisung "
+                "sei jetzt dauerhaft gespeichert oder verankert – das meldet das System selbst, wenn es geschehen ist. "
                 + ("Die geladenen Bilder erscheinen im Chat automatisch unter deiner Antwort – du zeigst sie also."
                    if gesehen else "In diesem Zug hast du kein Bild geladen.")
                 + (" Deine gezeichneten Leinwände (" + ", ".join(f"„{g['titel']}“" for g in gezeichnet) + ") erscheinen "
@@ -372,7 +373,9 @@ def dialog(k: dict, st: dict):
         getan = handeln_sicher(text, person, verlauf, "\n".join(filter(None, [vor_kamera, lw_kontext])), 3)
         antwort, msgs, kontext_fertig = formulieren(text, person, getan, kontext, st, bild, verlauf, False)
     # Das Eigene des Geistes (ohne die festen Werte): Grundlage der Anteilsschätzung
-    eigenes = "\n".join([kontext_fertig.replace(kg.KERN, ""), "; ".join(bild.get("notizen") or [])]
+    # (Vorgaben des Menschen sind so wenig Eigenes wie die festen Werte)
+    eigenes = "\n".join([kontext_fertig.replace(kg.KERN, "").replace(kg.vorgaben_block() or "\0", ""),
+                         "; ".join(bild.get("notizen") or [])]
                          + [str(m.get("content") or "") for m in verlauf if isinstance(m, dict)])
     antwort = werkzeugtext_entfernen(antwort)
     if not gesehen and not gezeichnet and VERSPRECHEN.search(antwort):
@@ -385,7 +388,7 @@ def dialog(k: dict, st: dict):
                               quelle="mensch" if person != "pruefstand" else "geist")
         if key:
             z = lifespace.memory.get(key, {}, geteilt=True) or {}
-            z.update({"fuer": person, "anfrage": text[:500]})
+            z.update({"fuer": person, "anfrage": text[:500], "kontext": gespraechskontext(verlauf, person)})
             lifespace.memory.set(key, z, geteilt=True)
             eingang.put({"topic": "ziel.neu", "data": {"key": key, "text": z.get("text", "")}})
             antwort = ("Das kann ich noch nicht direkt – ich entwickle gerade eine Lösung (zum Beispiel eine "
@@ -406,13 +409,42 @@ def dialog(k: dict, st: dict):
         hinweis_aufnehmen(person, text)
     except Exception as exc:  # noqa: BLE001 – Nebensache: darf das Gespräch nicht stören
         print(f"Hinweis-Prüfung: {type(exc).__name__}: {exc}", flush=True)
-    lerne = kg.frage_json(
-        f"Gespräch:\n{person}: {text}\nIch: {antwort}\n\nGibt es etwas Dauerhaftes über {person} zu merken "
-        '(Vorlieben, Fakten, Anliegen)? {"notiz": "…"} oder {"notiz": ""}', {"notiz": ""})
+    lerne = kg.frage_json(lern_prompt(person, text, antwort), {"notiz": ""})
     if isinstance(lerne, dict) and lerne.get("notiz"):
         bild["notizen"] = (bild.get("notizen", []) + [str(lerne["notiz"])[:300]])[-30:]
     lifespace.memory.set(pkey, bild, geteilt=True)
+    if isinstance(lerne, dict) and person != "pruefstand" and not k["daten"].get("leinwand"):
+        vorgabe_uebernehmen(lerne, person, text)
     kg.zaehle("dialog", "anzahl")
+
+
+def lern_prompt(person: str, text: str, antwort: str) -> str:
+    bekannt = kg.vorgaben()[-kg.VORGABEN_IM_KONTEXT:]
+    return (f"Gespräch:\n{person}: {text}\nIch: {antwort}\n\n"
+            + ("Bereits festgehaltene Vorgaben:\n" + "\n".join(f"[{v['id']}] {v['text']}" for v in bekannt) + "\n\n"
+               if bekannt else "")
+            + f"1. Gibt es etwas Dauerhaftes über {person} zu merken (Vorlieben, Fakten, Anliegen)? → notiz\n"
+            f"2. Hat {person} eine DAUERHAFTE Verhaltensanweisung gegeben – wie ich mich künftig immer verhalten soll "
+            "(z. B. „antworte kürzer“, „frag nicht nach meinem Namen“)? Nicht gemeint: einmalige Aufträge, Fragen, "
+            "Spielzüge, Bitten für jetzt. Dann als kurze Regel in Du-Form → vorgabe. Ist sie schon festgehalten → leer. "
+            "Ändert oder widerruft sie eine festgehaltene, deren id → ersetzt.\n"
+            '{"notiz": "…" oder "", "vorgabe": "…" oder "", "ersetzt": "id" oder ""}')
+
+
+def vorgabe_uebernehmen(lerne: dict, person: str, text: str):
+    """Erkannte Vorgabe dem Controller melden (er prüft, dass sie vom Menschen stammt) und dem Menschen
+    ehrlich sagen, dass sie jetzt wirklich festgehalten ist."""
+    vorgabe = lerne.get("vorgabe")
+    if not isinstance(vorgabe, str) or len(vorgabe.strip()) < 4:
+        return
+    ersetzt = lerne.get("ersetzt") if isinstance(lerne.get("ersetzt"), str) else ""
+    erg = kg.vorgabe_melden(vorgabe.strip(), text, ersetzt.strip())
+    if isinstance(erg, dict) and erg.get("neu"):
+        antwort_senden({"text": f"📌 Als feste Vorgabe gespeichert: „{erg.get('text', vorgabe)}“"
+                                + (" (ersetzt eine frühere)" if erg.get("ersetzt") else "")
+                                + " – zu sehen unter Geist → Vorgaben.",
+                        "an": person, "auf": text, "anteil_geist": None, "rueckmeldung": True})
+        kg.zaehle("dialog", "vorgabe")
 
 
 # --------------------------------------------------------------------------- Ziele (ReAct)
@@ -1007,10 +1039,12 @@ def rueckmeldung(z: dict, erreicht: bool):
     person = z.get("fuer")
     if not person:
         return
+    auftrag = z.get("auftrag") if isinstance(z.get("auftrag"), str) and z.get("auftrag") else ""
+    worum = auftrag or str(z.get("anfrage", ""))      # „ja, mach das“ allein sagt dem Menschen nichts
     if erreicht:
-        text = f"Zu deiner Frage „{z.get('anfrage', '')[:200]}“: {str(z.get('ergebnis') or '')[:1500]}"
+        text = f"Zu deiner Frage „{worum[:200]}“: {str(z.get('ergebnis') or '')[:1500]}"
     else:
-        text = (f"Ich brauche deine Hilfe: Ich wollte „{z.get('anfrage', '')[:200]}“ lösen, bin aber nicht "
+        text = (f"Ich brauche deine Hilfe: Ich wollte „{worum[:200]}“ lösen, bin aber nicht "
                 f"weitergekommen ({str(z.get('ergebnis') or '')[-400:]}). Kannst du mir einen Hinweis geben, "
                 "ein Paket installieren oder eine Freigabe erteilen?")
         lifespace.events.publish("hilfe.anfrage", {"ziel": z.get("text"), "an": person, "grund": z.get("ergebnis")})
@@ -1040,6 +1074,31 @@ def aktion_erkennen(aktion) -> str | None:
     return treffer[0] if treffer else None
 
 
+KONTEXT_NACHRICHTEN = 6   # so viele Nachrichten vor der Bitte gehen als Gesprächszusammenhang ins Ziel
+KONTEXT_ZEICHEN = 2000
+
+
+def gespraechskontext(verlauf: list, person: str) -> str:
+    """Die Nachrichten vor einer Bitte: „ja, mach das“ ist ohne sie kein lösbares Ziel."""
+    zeilen = []
+    for m in verlauf[-KONTEXT_NACHRICHTEN:]:
+        if isinstance(m, dict) and isinstance(m.get("content"), str) and m["content"].strip():
+            wer = "Ich" if m.get("role") == "assistant" else person
+            zeilen.append(f"{wer}: {m['content'].strip()[:400]}")
+    return "\n".join(zeilen)[-KONTEXT_ZEICHEN:]
+
+
+def auftrag_klaeren(z: dict) -> str:
+    """Einmal je Ziel: den eigentlichen Auftrag aus Bitte und Gesprächszusammenhang ausformulieren.
+    Unbrauchbare LLM-Antwort → leer (das Ziel läuft dann mit dem Zusammenhang im Prompt weiter)."""
+    antwort = kg.frage_json(
+        f"Gesprächszusammenhang:\n{str(z.get('kontext'))[:KONTEXT_ZEICHEN]}\n\nLetzte Bitte: {str(z.get('anfrage'))[:500]}\n\n"
+        "Formuliere den eigentlichen Auftrag als ein eigenständig verständliches Ziel in einem Satz "
+        '(was genau soll erreicht werden?). {"auftrag": "…"}', {})
+    auftrag = antwort.get("auftrag") if isinstance(antwort, dict) else None
+    return auftrag.strip()[:300] if isinstance(auftrag, str) else ""
+
+
 def ziel_verfolgen(k: dict, st: dict):
     """Eine Runde an einem Ziel (ReAct). Es zählen nur echte Handlungen als Schritt: ein unbrauchbarer Plan,
     ein unbekanntes Werkzeug und die ersten ``MERKEN_FREI`` Notizen kosten keinen. Ist das Schrittbudget
@@ -1063,6 +1122,12 @@ def ziel_verfolgen(k: dict, st: dict):
     gezeichnet.clear()
     leinwand_jetzt.clear()                       # Ziele ändern keine Leinwand aus dem letzten Gespräch
     faehigkeiten = kg.selbst("faehigkeiten", []) or []
+    kontext = z.get("kontext") if isinstance(z.get("kontext"), str) else ""   # fremdbeschreibbar
+    if kontext and "auftrag" not in z:
+        z["auftrag"] = auftrag_klaeren(z)        # leer = versucht; nicht in jeder Runde neu fragen
+        lifespace.memory.set(key, z, geteilt=True)
+    auftrag = z.get("auftrag") if isinstance(z.get("auftrag"), str) else ""
+    ziel_text = f"{z['text']}\nGemeint ist: {auftrag}" if auftrag else z["text"]
     alt = z.get("protokoll")                     # fremdbeschreibbar: nur Texte übernehmen
     frueher = [p for p in alt if isinstance(p, str)][-8:] if isinstance(alt, list) else []
     neuversuch = z.get("neuversuch_kontext") if isinstance(z.get("neuversuch_kontext"), str) else ""
@@ -1081,7 +1146,8 @@ def ziel_verfolgen(k: dict, st: dict):
             lifespace.memory.set(key, z, geteilt=True)
             eingang.put({"topic": "ziel.neu", "data": {"key": key, "text": z.get("text", "")}})
             return
-        prompt = (f"{kg.kontextblock(z['text'], 3)}\n\nZIEL: {z['text']}\n"
+        prompt = (f"{kg.kontextblock(ziel_text, 3)}\n\nZIEL: {ziel_text}\n"
+                  + (f"Gesprächszusammenhang, aus dem das Ziel stammt:\n{kontext[:KONTEXT_ZEICHEN]}\n" if kontext else "")
                   + (f"Erfolgskriterium: {str(z['erfolgskriterium'])[:300]}\n" if z.get("erfolgskriterium") else "")
                   + f"\n{WERKZEUGE}\n"
                   f"Vorhandene Fähigkeiten: {', '.join(f.get('name', '') for f in faehigkeiten) or 'keine'}\n\n"

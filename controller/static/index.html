@@ -107,6 +107,11 @@
                               box-shadow: inset 3px 0 0 var(--accent); }
   .unterinhalt { width: 100%; max-width: 920px; margin: 0 auto; min-width: 0; }
   .unterinhalt > .panel[data-menue]:not(.aktiv) { display: none; }
+  .geist-suche { margin-bottom: 12px; gap: 8px; }
+  .geist-suche input { flex: 1; }
+  #g-vorgaben textarea { width: 100%; resize: vertical; min-height: 2.2em; font: inherit; }
+  #g-vorgaben tr.aus textarea { opacity: .55; }
+  .unterinhalt:has(> :is(#p-personen, #p-indikatoren, #p-selbstbild).aktiv) > .geist-suche { display: none; }
   @media (max-width: 800px) {
     section.active[data-untermenue] { display: block; }
     .untermenue { position: static; flex-direction: row; overflow-x: auto; margin-bottom: 12px; scrollbar-width: thin; }
@@ -358,6 +363,10 @@
   <section id="geist" data-untermenue>
     <div class="untermenue" role="navigation" aria-label="Geist"></div>
     <div class="unterinhalt">
+    <div class="row geist-suche">
+      <input type="search" id="g-suche" placeholder="Suchen in Vorgaben, Zielen, Einsichten, Gedanken, Fähigkeiten …" aria-label="Geist durchsuchen">
+      <span class="muted" id="g-suche-info"></span>
+    </div>
     <div class="panel" id="p-personen" data-menue="Personen">
       <h2>Personen (Kamera)</h2>
       <div class="muted">Gesichter, die das Skript <span class="mono">anwesenheit</span> ohne LLM erkannt hat. Namen vergibst du hier
@@ -378,12 +387,27 @@
     <div class="panel" id="p-strom" data-menue="Gedankenstrom"><h2>Gedankenstrom</h2><table><tbody id="g-strom"></tbody></table></div>
     <div class="panel" id="p-selbstbild" data-menue="Selbstbild"><h2>Selbstbild</h2><div id="g-bio"></div></div>
     <div class="panel" id="p-einsichten" data-menue="Einsichten"><h2>Einsichten</h2><table><tbody id="g-einsichten"></tbody></table></div>
+    <div class="panel" id="p-vorgaben" data-menue="Vorgaben">
+      <h2>Vorgaben</h2>
+      <div class="muted">Dauerhafte Anweisungen von dir, wie sich der Geist verhalten soll. Sie stehen in jedem Gespräch und bei
+        jedem Ziel im Kontext und fallen nie heraus. Im Gespräch erkannte Vorgaben übernimmt der Controller nur, wenn sie sich
+        auf eine Nachricht von dir stützen – der Geist meldet sie dann im Chat. Text ändern: hineinklicken und Feld verlassen.</div>
+      <div class="row" style="margin-top:10px"><input id="g-vorgabe" placeholder="Neue Vorgabe, z. B. „Frag nicht mehrfach nach meinem Namen“" style="flex:1">
+        <button class="btn primary" id="g-vorgabe-send">Hinzufügen</button></div>
+      <table style="margin-top:10px"><thead><tr><th>Vorgabe</th><th style="width:150px">Herkunft</th><th style="width:60px">aktiv</th><th style="width:90px"></th></tr></thead>
+        <tbody id="g-vorgaben"></tbody></table>
+    </div>
     <div class="panel" id="p-ziele" data-menue="Ziele">
       <div class="row"><h2 style="margin:0">Ziele</h2>
         <label class="row" style="margin-left:auto;gap:6px;cursor:pointer" title="Nur Ziele zeigen, die der Geist erreicht hat">
           <input type="checkbox" id="nur-erreicht"> nur erreichte Ziele</label>
         <label class="row" style="gap:6px;cursor:pointer" title="Nur offene, laufende, unterbrochene und gescheiterte Ziele zeigen">
           <input type="checkbox" id="nur-nicht-erreicht"> nur nicht erreichte Ziele</label></div>
+      <div class="row" style="margin-top:6px;gap:14px;justify-content:flex-end">
+        <label class="row" style="gap:6px;cursor:pointer" title="Nur Ziele, die du vorgegeben oder im Gespräch erbeten hast">
+          <input type="checkbox" id="nur-von-mir"> nur von mir</label>
+        <label class="row" style="gap:6px;cursor:pointer" title="Auch Ziele, die beim Aufräumen archiviert wurden (nichts wird gelöscht)">
+          <input type="checkbox" id="ziele-archiv"> auch archivierte</label></div>
       <div class="row" style="margin-top:10px"><input id="g-ziel" placeholder="Ziel vorgeben, z. B. „Finde heraus, was Bubblewrap ist“" style="flex:1">
         <button class="btn primary" id="g-ziel-send">Vorgeben</button></div>
       <table style="margin-top:10px"><thead><tr><th>Zeit</th><th>Ziel</th><th>Kategorie</th><th>Status</th><th>Quelle</th></tr></thead>
@@ -2017,10 +2041,24 @@ $("#nur-erreicht").checked = localStorage.getItem("zieleFilter") === "erreicht";
 $("#nur-nicht-erreicht").checked = localStorage.getItem("zieleFilter") === "nicht_erreicht";
 for (const [id, anderes] of [["#nur-erreicht", "#nur-nicht-erreicht"], ["#nur-nicht-erreicht", "#nur-erreicht"]])
   $(id).onchange = () => { if ($(id).checked) $(anderes).checked = false; localStorage.setItem("zieleFilter", zieleFilter()); loadGeist(); };
+for (const [id, key] of [["#nur-von-mir", "zieleNurVonMir"], ["#ziele-archiv", "zieleArchiv"]]) {
+  $(id).checked = localStorage.getItem(key) === "1";
+  $(id).onchange = () => { localStorage.setItem(key, $(id).checked ? "1" : ""); loadGeist(); };
+}
+let geistSucheTimer = 0;
+$("#g-suche").oninput = () => { clearTimeout(geistSucheTimer); geistSucheTimer = setTimeout(loadGeist, 300); };
+let geistAnfrage = 0;
 async function loadGeist() {
   if (!document.activeElement?.dataset?.person) loadPersonen();
-  const g = await act(() => rpc("geist.zustand", {ziele_filter: zieleFilter()}));
-  if (!g) return;
+  const suche = $("#g-suche").value.trim(), nr = ++geistAnfrage;
+  const [g, vorgaben] = await Promise.all([act(() => rpc("geist.zustand", {ziele_filter: zieleFilter(), suche,
+    ziele_quelle: $("#nur-von-mir").checked ? "mensch" : "", ziele_archiv: $("#ziele-archiv").checked})),
+    act(() => rpc("geist.vorgaben", {suche}))]);
+  if (!g || nr !== geistAnfrage) return;                // beim Tippen: nur die Antwort auf die letzte Suche zeigen
+  if (vorgaben && !$("#g-vorgaben").contains(document.activeElement)) vorgabenZeigen(vorgaben, suche);
+  $("#g-suche-info").textContent = suche ? `Treffer: ${(vorgaben || []).length} Vorgaben · ${g.ziele.length} Ziele · ${g.einsichten.length} Einsichten · `
+    + `${(g.gedankenstrom || []).length} Gedanken · ${(g.faehigkeiten || []).length} Fähigkeiten` : "";
+  const leer = ohne => suche ? `Keine Treffer für „${esc(suche)}“` : ohne;
   const ST = {kausal: "ok", nominell: "warn", fehlt: "err", ausgeschlossen: ""};
   const ind = g.indikatoren;
   $("#g-ind-sum").textContent = ind ? `zuletzt ${fmtTime(ind.zeit)}: kausal ${ind.kausal} · nominell ${ind.nominell} · fehlt ${ind.fehlt} von ${ind.gesamt}${Number(ind.ausgeschlossen) ? ` (prinzipbedingt ausgeschlossen: ${Number(ind.ausgeschlossen)})` : ""}`
@@ -2030,14 +2068,14 @@ async function loadGeist() {
       <td><span class="badge ${ST[e.stufe] || ""}">${esc(e.stufe)}</span></td><td class="muted">${esc(e.beleg)}</td></tr>`).join("") : "";
   $("#g-ws").innerHTML = (g.arbeitsbereich || []).slice().reverse().map(w => `<tr><td style="width:150px">${fmtTime(w.zeit)}</td>
       <td style="width:160px"><span class="badge">${esc(w.typ)}</span> <span class="muted">${esc(w.quelle)}</span></td>
-      <td>${esc(w.inhalt)}</td><td class="muted" style="width:70px">${esc(w.salienz)}</td></tr>`).join("") || '<tr><td class="muted">leer</td></tr>';
+      <td>${esc(w.inhalt)}</td><td class="muted" style="width:70px">${esc(w.salienz)}</td></tr>`).join("") || `<tr><td class="muted">${leer("leer")}</td></tr>`;
   $("#g-strom").innerHTML = (g.gedankenstrom || []).slice().reverse().slice(0, 15).map(t => `<tr><td style="width:150px">${fmtTime(t.zeit)}</td>
-      <td style="width:110px"><span class="badge">${esc(t.art)}</span></td><td>${esc(t.gedanke)}</td></tr>`).join("") || '<tr><td class="muted">noch keine Gedanken</td></tr>';
+      <td style="width:110px"><span class="badge">${esc(t.art)}</span></td><td>${esc(t.gedanke)}</td></tr>`).join("") || `<tr><td class="muted">${leer("noch keine Gedanken")}</td></tr>`;
   $("#g-bio").innerHTML = g.biografie ? `<div>${esc(g.biografie)}</div>` + ((g.offene_fragen || []).length
       ? `<div class="muted" style="margin-top:6px">Offene Fragen: ${g.offene_fragen.map(esc).join(" · ")}</div>` : "")
     : '<span class="muted">Noch kein Selbstbild – entsteht nach Reflexionen bzw. nachts.</span>';
   $("#g-einsichten").innerHTML = g.einsichten.map(e => `<tr><td>${esc(e.text)}</td><td class="muted" style="width:90px">Stimmen ${e.stimmen ?? 1}</td></tr>`).join("")
-    || '<tr><td class="muted">Noch keine Einsichten</td></tr>';
+    || `<tr><td class="muted">${leer("Noch keine Einsichten")}</td></tr>`;
   const ZS = {offen: "", in_arbeit: "warn", unterbrochen: "warn", erreicht: "ok", gescheitert: "err"};
   // Hartnäckigkeit: Neuversuche nach dem Scheitern und Zusatzrunden bei Fortschritt (Felder sind fremdbeschreibbar)
   const zielZusatz = z => {
@@ -2046,14 +2084,18 @@ async function loadGeist() {
     if (bonus > 0) teile.push(`<span class="badge" title="Zusätzliche Runde, weil die letzte messbar Neues brachte (höchstens 2)">+${esc(bonus)} Runde${bonus > 1 ? "n" : ""}</span>`);
     return teile.length ? `<div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">${teile.join("")}</div>` : "";
   };
-  $("#g-ziele").innerHTML = g.ziele.map(z => `<tr><td>${fmtTime(z.erstellt)}</td><td>${esc(z.text)}${z.ergebnis ? `<div class="muted">${esc(String(z.ergebnis).slice(0, 300))}</div>` : ""}</td>
-    <td>${esc(z.kategorie || "")}</td><td><span class="badge ${ZS[z.status] || ""}">${esc(z.status)}</span>${zielZusatz(z)}</td><td>${esc(z.quelle || "")}</td></tr>`).join("")
-    || `<tr><td colspan="5" class="muted">${({erreicht: "Noch keine erreichten Ziele", nicht_erreicht: "Keine nicht erreichten Ziele"})[zieleFilter()] || "Noch keine Ziele"}</td></tr>`;
+  // Ziele aus dem Gespräch: geklärter Auftrag und der Gesprächszusammenhang, aus dem sie stammen
+  const zielHerkunft = z => (typeof z.auftrag === "string" && z.auftrag ? `<div><b>Gemeint:</b> ${esc(z.auftrag)}</div>` : "")
+    + (typeof z.kontext === "string" && z.kontext ? `<div class="muted">Gesprächszusammenhang: ${langText(z.kontext, 120)}</div>` : "");
+  $("#g-ziele").innerHTML = g.ziele.map(z => `<tr><td>${fmtTime(z.erstellt)}</td><td class="umbruch">${esc(z.text)}${zielHerkunft(z)}${z.ergebnis ? `<div class="muted">${esc(String(z.ergebnis).slice(0, 300))}</div>` : ""}</td>
+    <td>${esc(z.kategorie || "")}</td><td><span class="badge ${ZS[z.status] || ""}">${esc(z.status)}</span>${z.archiviert ? ' <span class="badge" title="beim Aufräumen archiviert">archiviert</span>' : ""}${zielZusatz(z)}</td><td>${esc(z.quelle || "")}</td></tr>`).join("")
+    || `<tr><td colspan="5" class="muted">${leer(({erreicht: "Noch keine erreichten Ziele", nicht_erreicht: "Keine nicht erreichten Ziele"})[zieleFilter()]
+      || ($("#nur-von-mir").checked ? "Noch keine Ziele von dir" : "Noch keine Ziele"))}</td></tr>`;
   $("#g-faehigkeiten").innerHTML = (g.faehigkeiten || []).map(f => `<tr><td class="mono" style="width:200px">${esc(f.name)}</td><td>${esc(f.beschreibung)}</td></tr>`).join("")
-    || '<tr><td class="muted">Noch keine Fähigkeiten</td></tr>';
+    || `<tr><td class="muted">${leer("Noch keine Fähigkeiten")}</td></tr>`;
   $("#g-evo").innerHTML = g.evolution.map(e => `<tr><td>${fmtTime(e.erstellt)}</td><td class="mono">${esc(e.key.split(":").pop())}</td>
     <td class="mono">${esc(e.eltern || "–")}</td><td>${esc(e.messwert ?? "–")}</td><td>${esc(e.status || (e.aktiv ? "aktiv" : ""))}</td>
-    <td>${esc(String(e.strategie?.stil || "").slice(0, 160))}</td></tr>`).join("") || '<tr><td colspan="6" class="muted">Noch keine Evolution – läuft nachts</td></tr>';
+    <td>${esc(String(e.strategie?.stil || "").slice(0, 160))}</td></tr>`).join("") || `<tr><td colspan="6" class="muted">${leer("Noch keine Evolution – läuft nachts")}</td></tr>`;
 }
 $("#g-pruefen").onclick = async () => {
   if (await act(() => rpc("events.publish", {topic: "pruefstand.start", data: {}}), "Prüfstand gestartet – dauert bis zu 4 Minuten")) {
@@ -2169,6 +2211,36 @@ $("#chat").addEventListener("click", async ev => {
     loadChat();
   }
 });
+function vorgabenZeigen(liste, suche) {
+  const herkunft = v => v.quelle === "gespraech"
+    ? `<span class="badge">Gespräch</span>${v.nachricht ? `<div class="muted">${langText(v.nachricht, 60)}</div>` : ""}`
+    : '<span class="badge">von Hand</span>';
+  $("#g-vorgaben").innerHTML = liste.map(v => `<tr class="${v.aktiv ? "" : "aus"}">
+      <td><textarea data-vorgabe="${esc(v.id)}" rows="1" aria-label="Text der Vorgabe">${esc(v.text)}</textarea>
+        ${v.ersetzt_durch ? '<span class="badge" title="Im Gespräch durch eine neuere Vorgabe ersetzt">ersetzt</span>' : ""}
+        <div class="muted">seit ${fmtTime(v.erstellt)}</div></td>
+      <td>${herkunft(v)}</td>
+      <td><input type="checkbox" data-vorgabe-aktiv="${esc(v.id)}" ${v.aktiv ? "checked" : ""} title="aktiv = steht in jedem Kontext"></td>
+      <td><button class="btn" data-vorgabe-weg="${esc(v.id)}" title="Archivieren – nichts wird gelöscht">Entfernen</button></td></tr>`).join("")
+    || `<tr><td colspan="4" class="muted">${suche ? `Keine Treffer für „${esc(suche)}“` : "Noch keine Vorgaben"}</td></tr>`;
+}
+$("#g-vorgaben").addEventListener("change", async ev => {
+  const t = ev.target.closest("textarea[data-vorgabe]"), a = ev.target.closest("input[data-vorgabe-aktiv]");
+  if (t && t.value.trim()) await act(() => rpc("geist.vorgabe_setzen", {id: t.dataset.vorgabe, text: t.value.trim()}), "Vorgabe geändert");
+  if (a) await act(() => rpc("geist.vorgabe_setzen", {id: a.dataset.vorgabeAktiv, aktiv: a.checked}), a.checked ? "Vorgabe aktiv" : "Vorgabe abgeschaltet");
+  if (t || a) { document.activeElement?.blur(); loadGeist(); }
+});
+$("#g-vorgaben").addEventListener("click", async ev => {
+  const b = ev.target.closest("[data-vorgabe-weg]");
+  if (b && confirm("Diese Vorgabe entfernen? Sie wird archiviert und gilt nicht mehr.")
+      && await act(() => rpc("geist.vorgabe_entfernen", {id: b.dataset.vorgabeWeg}), "Vorgabe entfernt")) loadGeist();
+});
+const vorgabeHinzufuegen = async () => {
+  const text = $("#g-vorgabe").value.trim();
+  if (text && await act(() => rpc("geist.vorgabe_setzen", {text}), "Vorgabe gespeichert")) { $("#g-vorgabe").value = ""; loadGeist(); }
+};
+$("#g-vorgabe-send").onclick = vorgabeHinzufuegen;
+$("#g-vorgabe").addEventListener("keydown", ev => { if (ev.key === "Enter") vorgabeHinzufuegen(); });
 $("#g-ziel-send").onclick = async () => {
   const text = $("#g-ziel").value.trim();
   if (text && await act(() => rpc("geist.ziel", {text}), "Ziel vorgegeben")) { $("#g-ziel").value = ""; loadGeist(); }

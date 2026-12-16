@@ -11,6 +11,7 @@ Gedächtnis (geteilter Bereich, ``lifespace.memory`` mit ``geteilt=True``):
   ziel:<id>          Ziel         {text, kategorie, status, erstellt, ergebnis, quelle,
                                    runden, bonus, zuletzt, neuversuche, stand, neuversuch_kontext}
   person:<id>        Personenbild {name, notizen[], letzte_interaktion}
+  vorgabe:<id>       Vorgabe des Menschen {text, aktiv, quelle, nachricht, …} – NUR lesbar; schreibt der Controller
   selbst:*           Selbstmodell (biografie, faehigkeiten, antrieb, stimmung)
   metrik:<name>      Zähler       {erfolg, misserfolg, …}
 """
@@ -210,6 +211,41 @@ def letzte_episoden(n: int = 20, seit: float = 0.0) -> list[dict]:
 
 
 # --------------------------------------------------------------------------- Einsichten (ExpeL/ACE)
+VORGABEN_IM_KONTEXT = 40
+
+
+def vorgaben() -> list[dict]:
+    """Aktive Vorgaben des Menschen (dauerhafte Verhaltensanweisungen), älteste zuerst."""
+    out = []
+    try:
+        for k in memory.keys("vorgabe:", geteilt=True):
+            v = memory.get(k, None, geteilt=True)
+            if isinstance(v, dict) and v.get("aktiv") is not False and isinstance(v.get("text"), str) and v["text"].strip():
+                erstellt = v.get("erstellt") if isinstance(v.get("erstellt"), (int, float)) else 0
+                out.append({"id": k[len("vorgabe:"):], "text": v["text"].strip()[:500], "erstellt": erstellt})
+    except Exception as exc:  # noqa: BLE001 – ohne Vorgaben weiterdenken statt abzubrechen
+        print(f"[kognition] Vorgaben nicht lesbar: {exc}", flush=True)
+    return sorted(out, key=lambda v: v["erstellt"])
+
+
+def vorgaben_block() -> str:
+    vs = vorgaben()[-VORGABEN_IM_KONTEXT:]
+    if not vs:
+        return ""
+    return ("VORGABEN DEINES MENSCHEN (dauerhaft gültig – halte dich immer daran, soweit sie den Grundsätzen oben "
+            "nicht widersprechen; er soll sie nicht wiederholen müssen):\n" + "\n".join(f"- {v['text']}" for v in vs))
+
+
+def vorgabe_melden(text: str, nachricht: str, ersetzt: str = "") -> dict | None:
+    """Eine im Gespräch erkannte dauerhafte Anweisung melden. Der Controller übernimmt sie nur, wenn
+    ``nachricht`` wirklich vom Menschen stammt (letzte Stunde). Ergebnis mit ``neu``; abgelehnt → None."""
+    try:
+        return default_client().call("geist.vorgabe_melden", {"text": text, "nachricht": nachricht, "ersetzt": ersetzt})
+    except Exception as exc:  # noqa: BLE001 – abgelehnt oder älterer Controller
+        print(f"[kognition] Vorgabe nicht übernommen: {exc}", flush=True)
+        return None
+
+
 def einsichten(n: int = 12) -> list[dict]:
     out = []
     for k in memory.keys("einsicht:", geteilt=True):
@@ -467,6 +503,8 @@ def kontextblock(anfrage: str = "", k: int = 5) -> str:
     """Kernblock für jeden Gesprächsaufruf (MemGPT-Kernblöcke): Werte, Selbstbild, Stimmung,
     relevante Erinnerungen und gelernte Einsichten."""
     teile = [KERN]
+    if (vb := vorgaben_block()):
+        teile.append(vb)
     bio = selbst("biografie")
     if bio:
         teile.append(f"Selbstbild: {str(bio)[:1200]}")

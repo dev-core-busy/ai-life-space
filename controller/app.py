@@ -35,10 +35,13 @@ from .packages import PackageError, Packages
 from .sandbox import SandboxError, SandboxManager
 from .store import SHARED, Store, StoreError
 from .updater import RESTART_EXIT_CODE, UpdateError, Updater
+from .vorgaben import VorgabeFehler, Vorgaben, geschuetzt as vorgabe_geschuetzt
 from .vision import VisionFehler
 
 log = logging.getLogger("controller")
 MOUNT_CHECK_INTERVAL = 5.0
+# Worin die Suche der Geist-Seite ein Ziel durchsucht (nicht in Protokoll und Stand: die nennen fast alles)
+ZIEL_SUCHFELDER = ("text", "auftrag", "anfrage", "kontext", "ergebnis", "kategorie", "quelle")
 
 
 def _err(exc: Exception, code: int = protocol.CONTROLLER_ERROR) -> RpcError:
@@ -60,6 +63,7 @@ class Controller:
         self.sandbox = SandboxManager(cfg, start_guard=self._start_block)
         self.git = LifeSpaceGit(cfg.git_dir, cfg.life_space_dir)
         self.store = Store(cfg.data_dir / "lifespace.sqlite")
+        self.vorgaben = Vorgaben(self.store)
         self.lernstaende = Lernstaende(self.store, cfg.data_dir / "lernstaende")
         self.approvals = ApprovalManager(cfg.freigabe, publish=lambda t, d: self.events.publish(t, d, von="controller"))
         self.internet = InternetProxy(cfg.internet, cfg.data_dir, self.llm, self.approvals)
@@ -229,12 +233,16 @@ class Controller:
                 self.store.dialog_add(event, self.cfg.data_dir / "dialog-bilder")
             except Exception:  # noqa: BLE001 – der Verlauf darf die Zustellung nie stören
                 log.exception("Gesprächsverlauf speichern")
+        d = event.get("data") if isinstance(event.get("data"), dict) else {}
+        if event["topic"] == "dialog.eingabe" and event.get("von") == "admin" and not d.get("freigabe_antwort"):
+            self.vorgaben.nachricht_merken(str(d.get("text") or ""))     # Chat der Oberfläche bzw. alsctl
         if event["topic"] in ("person.kommt", "person.da") and (event.get("von") or "").split("@")[0] == "anwesenheit":
             self.approvals.kontakt()                     # Mensch vor der Kamera: in Reichweite
         if event["topic"] == "mikrofon.transkript" and self._an_mich_gesprochen(event):
             self.approvals.kontakt()                     # Sprache: Mensch in Reichweite, evtl. Freigabe-Antwort
             mic = self.cfg.hardware.mikrofon
             text = ohne_weckwort(str((event.get("data") or {}).get("text") or ""), mic.weckwort, mic.weckwort_aehnlichkeit)
+            self.vorgaben.nachricht_merken(text)
             if await self.approvals.antwort_aus_text(text, "Sprache"):
                 await self._freigabe_bestaetigt(text)
         if self._start_block():
@@ -454,6 +462,7 @@ class Controller:
             "self.restart": self._self_restart,
             "self.retire": self._self_retire,
             "geist.grenzen": self._geist_grenzen,
+            "geist.vorgabe_melden": self._geist_vorgabe_melden,
             "web.fetch": self._web_fetch,
             "web.search": self._web_search,
             "kamera.foto": self._hw_foto,
@@ -626,11 +635,18 @@ class Controller:
         return await self._mem_call(self.store.mem_get, self._ns(ctx, params), params.get("key"),
                                     params.get("default"))
 
+    def _mem_schreibschutz(self, ctx, params):
+        if self._ns(ctx, params) == SHARED and vorgabe_geschuetzt(params.get("key")):
+            raise RpcError(protocol.CONTROLLER_ERROR, "Vorgaben setzt nur der Mensch – im Gespräch erkannte "
+                           "über geist.vorgabe_melden (kognition.vorgabe_melden)")
+
     async def _mem_set(self, ctx, params):
+        self._mem_schreibschutz(ctx, params)
         await self._mem_call(self.store.mem_set, self._ns(ctx, params), params.get("key"), params.get("value"))
         return {"ok": True}
 
     async def _mem_incr(self, ctx, params):
+        self._mem_schreibschutz(ctx, params)
         try:
             n = int(params.get("n", 1))
             maximum = None if params.get("maximum") is None else int(params["maximum"])
@@ -643,6 +659,7 @@ class Controller:
         return {"wert": await self._mem_call(self.store.mem_incr, self._ns(ctx, params), params.get("key"), n, maximum)}
 
     async def _mem_delete(self, ctx, params):
+        self._mem_schreibschutz(ctx, params)
         return {"geloescht": await self._mem_call(self.store.mem_delete, self._ns(ctx, params), params.get("key"))}
 
     async def _mem_keys(self, ctx, params):
@@ -761,6 +778,16 @@ class Controller:
         return {"eigene_ziele_pro_tag": self.cfg.geist.eigene_ziele_pro_tag,
                 "llm_an": self.cfg.llm.aktiv, "internet_an": self.cfg.internet.aktiv}
 
+    async def _geist_vorgabe_melden(self, ctx, params):
+        try:
+            v = self.vorgaben.melden(params.get("text"), str(params.get("nachricht") or ""), von=ctx.script or "",
+                                     ersetzt=str(params.get("ersetzt") or ""))
+        except VorgabeFehler as exc:
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
+        if v.get("neu"):
+            await self.events.publish("vorgabe.neu", {"id": v["id"], "text": v["text"]}, von="controller")
+        return v
+
     async def _self_retire(self, ctx, params):
         try:
             return await self.optimizer.retire(ctx.script or "", params.get("pfade"), params.get("grund", ""))
@@ -833,6 +860,9 @@ class Controller:
             "dashboard.daten": self._a_dashboard,
             "geist.ziel": self._a_geist_ziel,
             "geist.aufraeumen": self._a_geist_cleanup,
+            "geist.vorgaben": self._a_vorgaben,
+            "geist.vorgabe_setzen": self._a_vorgabe_setzen,
+            "geist.vorgabe_entfernen": self._a_vorgabe_entfernen,
             "freigabe.offen": self._a_fg_pending,
             "freigabe.liste": self._a_fg_list,
             "freigabe.entscheiden": self._a_fg_decide,
@@ -1041,7 +1071,7 @@ class Controller:
         self.store.mem_delete(SHARED, key)
         return {"geloescht": key.split(":", 1)[1]}
 
-    WEB_ABFRAGEN = frozenset({"controller.status", "events.recent", "script.logs", "geist.zustand", "dashboard.daten",
+    WEB_ABFRAGEN = frozenset({"controller.status", "events.recent", "script.logs", "geist.zustand", "geist.vorgaben", "dashboard.daten",
                               "dialog.verlauf", "freigabe.offen", "update.status", "audit.tail", "llm.verbrauch",
                               "leinwand.laden", "leinwand.nachrichten", "leinwand.zustand", "mikrofon.weckwort_pruefen"})
 
@@ -1197,18 +1227,40 @@ class Controller:
                 if isinstance(v, dict):
                     out.append({"key": k, **v})
             return out
-        einsichten = sorted(sammle("einsicht:", 200), key=lambda e: -e.get("stimmen", 1))[:20]
+        # Suche und Filter wirken vor dem Kürzen – sonst fände man nur unter den 20 neuesten Einträgen etwas
+        suche = str(params.get("suche") or "").strip().lower()[:200]
+        n = 50 if suche else 20
+        def passt(eintrag, felder=None) -> bool:
+            if not suche:
+                return True
+            if isinstance(eintrag, dict) and felder:
+                eintrag = [eintrag.get(f) for f in felder]
+            try:
+                return suche in json.dumps(eintrag, ensure_ascii=False, default=str).lower()
+            except (TypeError, ValueError):
+                return False
+        def liste(k):                                    # fremdbeschreibbar: nur Listen von Objekten
+            v = g(k, [])
+            return [x for x in v if isinstance(x, dict) and passt(x)] if isinstance(v, list) else []
+        einsichten = sorted([e for e in sammle("einsicht:", 200) if passt(e, ("text",))],
+                            key=lambda e: -(e.get("stimmen") if isinstance(e.get("stimmen"), (int, float)) else 1))[:n]
         ziele = sammle("ziel:", 500)
-        filter_ = params.get("ziele_filter")             # vor dem Kürzen filtern, nicht nur unter den 20 neuesten
+        if params.get("ziele_archiv"):
+            ziele += [{**z, "archiviert": True} for z in sammle("archiv:ziel:", 2000)]
+        filter_ = params.get("ziele_filter")
         if filter_ in ("erreicht", "nicht_erreicht"):
             ziele = [z for z in ziele if (z.get("status") == "erreicht") == (filter_ == "erreicht")]
-        ziele = sorted(ziele, key=lambda z: -(z.get("erstellt") if isinstance(z.get("erstellt"), (int, float)) else 0))[:20]
-        evo = sorted(sammle("evo:strategie:", 200), key=lambda e: -e.get("erstellt", 0))[:15]
+        if params.get("ziele_quelle") == "mensch":       # Aufträge des Menschen (Chat, „Ziel vorgeben“)
+            ziele = [z for z in ziele if z.get("quelle") in ("mensch", "admin")]
+        ziele = [z for z in ziele if passt(z, ZIEL_SUCHFELDER)]
+        ziele = sorted(ziele, key=lambda z: -(z.get("erstellt") if isinstance(z.get("erstellt"), (int, float)) else 0))[:n]
+        evo = sorted([e for e in sammle("evo:strategie:", 200) if passt(e)],
+                     key=lambda e: -(e.get("erstellt") if isinstance(e.get("erstellt"), (int, float)) else 0))[:15]
         return {"antrieb": g("selbst:antrieb"), "biografie": g("selbst:biografie"),
                 "offene_fragen": g("selbst:offene_fragen"), "bilanz": g("selbst:bilanz"),
-                "kalibrierung": g("selbst:kalibrierung"), "faehigkeiten": g("selbst:faehigkeiten", []),
-                "einsichten": einsichten, "ziele": ziele, "evolution": evo,
-                "arbeitsbereich": g("selbst:arbeitsbereich", []), "gedankenstrom": g("selbst:gedankenstrom", []),
+                "kalibrierung": g("selbst:kalibrierung"), "faehigkeiten": liste("selbst:faehigkeiten"),
+                "einsichten": einsichten, "ziele": ziele, "evolution": evo, "suche": suche,
+                "arbeitsbereich": liste("selbst:arbeitsbereich"), "gedankenstrom": liste("selbst:gedankenstrom"),
                 "aufmerksamkeit": g("selbst:aufmerksamkeit"), "metakognition": g("selbst:metakognition"),
                 "vorhersage": g("selbst:vorhersage"), "indikatoren": g("selbst:indikatoren"),
                 "indikatoren_verlauf": g("selbst:indikatoren_verlauf", []),
@@ -1267,6 +1319,26 @@ class Controller:
                                          "ergebnis": None})
         await self.events.publish("ziel.neu", {"key": key, "text": text}, von="admin")
         return {"key": key}
+
+    async def _a_vorgaben(self, ctx, params):
+        return self.vorgaben.liste(str(params.get("suche") or "")[:200])
+
+    async def _a_vorgabe_setzen(self, ctx, params):
+        """Vorgabe anlegen (ohne ``id``) oder Text bzw. ``aktiv`` ändern."""
+        try:
+            if not params.get("id"):
+                return self.vorgaben.anlegen(params.get("text"), quelle="oberflaeche")
+            aktiv = params.get("aktiv")
+            return self.vorgaben.aendern(str(params["id"]), text=params.get("text"),
+                                         aktiv=None if aktiv is None else bool(aktiv))
+        except VorgabeFehler as exc:
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
+
+    async def _a_vorgabe_entfernen(self, ctx, params):
+        try:
+            return self.vorgaben.entfernen(str(params.get("id") or ""))
+        except VorgabeFehler as exc:
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
 
     async def _a_fg_pending(self, ctx, params):
         return self.approvals.pending()
