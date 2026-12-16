@@ -400,7 +400,7 @@
 
   <!-- Versionierung -->
   <section id="git">
-    <div class="panel">
+    <div class="panel" id="p-offene-aenderungen">
       <h2>Offene Änderungen</h2>
       <table><tbody id="git-status"></tbody></table>
       <div class="row" style="margin-top:10px">
@@ -409,7 +409,7 @@
         <button class="btn" id="diff-open">Änderungen anzeigen</button>
       </div>
     </div>
-    <div class="panel">
+    <div class="panel" id="p-historie">
       <h2>Historie</h2>
       <table><thead><tr><th>Commit</th><th>Datum</th><th>Nachricht</th><th>Umfang</th><th></th></tr></thead>
         <tbody id="git-log"></tbody></table>
@@ -442,7 +442,7 @@
           <button class="btn" id="in-update">Blocklisten jetzt aktualisieren</button></div>
         <div class="muted" id="in-check-res" style="margin-top:8px"></div>
       </div>
-      <div class="panel">
+      <div class="panel" id="p-inet-verlauf">
         <div class="row"><h2 style="margin:0">Verlauf</h2>
           <input id="in-filter" placeholder="Suche in URL/Begründung" style="width:240px;margin-left:auto">
           <select id="in-status" style="width:auto"><option value="">alle</option><option>ERLAUBT</option><option>BLOCKIERT</option><option>FEHLER</option></select>
@@ -451,7 +451,7 @@
           <thead><tr><th>Zeit</th><th>Skript</th><th>URL</th><th>Status</th><th>Quelle</th><th>Begründung</th><th>HTTP</th></tr></thead>
           <tbody id="in-hist"></tbody></table>
       </div>
-      <div class="panel">
+      <div class="panel" id="p-domain-urteile">
         <h2>Domain-Urteile <span class="muted" style="font-weight:400">– KI-Bewertungen und manuelle Festlegungen</span></h2>
         <div class="row"><input id="in-dom" placeholder="domain.example" style="flex:1">
           <button class="btn" onclick="setVerdict($('#in-dom').value, 'erlaubt')">Immer erlauben</button>
@@ -459,7 +459,7 @@
         <table style="margin-top:10px"><thead><tr><th>Domain</th><th>Urteil</th><th>Quelle</th><th>Begründung</th><th>Zeit</th><th></th></tr></thead>
           <tbody id="in-verdicts"></tbody></table>
       </div>
-      <div class="panel">
+      <div class="panel" id="p-inet-einstellungen">
         <h2>Einstellungen</h2>
         <form class="grid" id="in-form" autocomplete="off">
           <label>Internetzugang aktiv</label><input name="aktiv" type="checkbox">
@@ -482,7 +482,7 @@
     <div class="panel gruppe" id="g-system">
       <h2>System <span class="muted" style="font-weight:400">– Netzlaufwerke, Pakete, Aktualisierung, Freigaben, Anmeldung</span></h2>
       <div class="gruppe-inhalt">
-      <div class="panel">
+      <div class="panel" id="p-netzlaufwerke">
         <h2>Netzlaufwerke <span class="muted" style="font-weight:400">– für life-space/</span></h2>
         <form class="grid" id="nl-form" autocomplete="off">
           <label>Aktiv</label><input name="aktiv" type="checkbox">
@@ -501,7 +501,7 @@
         </div>
       </div>
 
-      <div class="panel">
+      <div class="panel" id="p-pakete">
         <h2>Pakete <span class="muted" style="font-weight:400">– Python-Pakete für die Skripte</span></h2>
         <div class="row"><input id="pkg-spec" placeholder="z. B. numpy oder requests>=2" style="flex:1">
           <button class="btn primary" id="pkg-install">Installieren</button></div>
@@ -613,6 +613,14 @@
           <label>Mindestlänge Sprache (ms)</label><input name="min_sprache_ms" type="number">
           <label>Max. Äußerung (s)</label><input name="max_aeusserung_s" type="number">
           <label>Weckwort</label><input name="weckwort" placeholder="z. B. jarvis" title="Gleich klingende Schreibweisen zählen mit (Kyma = Kima). Mehrere Weckwörter mit Komma trennen.">
+          <label>Weckwort-Ähnlichkeit</label>
+          <div><div class="row"><input name="weckwort_aehnlichkeit" type="range" min="0.5" max="1" step="0.05" value="1" style="flex:1"
+              title="Wie ähnlich ein gehörtes Wort dem Weckwort klingen muss"><b id="ww-wert" style="min-width:48px;text-align:right">100 %</b></div>
+            <div class="muted" id="ww-hinweis"></div></div>
+          <label>Weckwort testen</label>
+          <div><div class="row"><input id="ww-text" placeholder="Satz eingeben, z. B. „Kima, wie spät ist es?“" style="flex:1">
+              <button type="button" class="btn" id="ww-pruefen">Prüfen</button></div>
+            <div id="ww-ergebnis" style="margin-top:6px"></div></div>
         </form>
         <div class="row" style="margin-top:12px"><button class="btn primary" data-save="mikrofon">Speichern</button></div>
       </div>
@@ -799,12 +807,14 @@ document.querySelectorAll("nav button[data-tab]").forEach(b => b.onclick = () =>
 
 // Klapp-Container: jedes Panel mit Überschrift; Zustand je Panel im Browser gespeichert
 const foldState = JSON.parse(localStorage.getItem("panelFolds") || "{}");   // Schlüssel -> zugeklappt?
+for (const k of Object.keys(foldState)) if (/:\d+$/.test(k)) delete foldState[k];   // alte, unzuverlässige Positionsschlüssel
 function panelKey(panel) {
+  // Feste ID; sonst Seite + Überschrift – NIE die Position: Container, die ihre Überschrift erst nach dem Laden
+  // bekommen (LLM), verschoben sonst die Nummern, und der Zustand landete beim nächsten Besuch woanders
   if (panel.id) return panel.id;
-  const sec = panel.closest("section");
-  const mitKopf = [...(sec || document).querySelectorAll(".panel")]
-    .filter(p => p.querySelector(":scope > h2, :scope > .row > h2"));   // Freigabe-Karten u. Ä. zählen nicht
-  return `${sec ? sec.id : "x"}:${mitKopf.indexOf(panel)}`;
+  const sec = panel.closest("section"), h2 = panel.querySelector(":scope > h2, :scope > .row > h2");
+  const titel = h2 ? [...h2.childNodes].filter(n => n.nodeType === Node.TEXT_NODE).map(n => n.textContent).join("").trim() : "";
+  return `${sec ? sec.id : "x"}:${titel}`;
 }
 function setCollapsed(panel, c) {
   panel.classList.toggle("collapsed", c);
@@ -1444,7 +1454,7 @@ function readForm(form) {
   const o = {};
   for (const el of form.elements) {
     if (!el.name) continue;
-    o[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
+    o[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" || el.type === "range" ? Number(el.value) : el.value;
   }
   return o;
 }
@@ -2148,7 +2158,42 @@ async function loadHardware() {
     $("#hw-stt-st").textContent = `Anbieter: ${st.stt.anbieter}${st.stt.anbieter === "lokal" ? " · Modell " + st.stt.lokal_modell + (st.stt.lokal_geladen ? " (geladen)" : "") : ""}${st.stt.url ? " · " + st.stt.url : ""}${st.stt.token_gesetzt ? " · Token gesetzt" : ""}${st.stt.letzter_fehler ? " · letzter Fehler: " + st.stt.letzter_fehler : ""}`;
   }
   if (c) document.querySelectorAll("form[data-hw]").forEach(f => fillForm(f, c[f.dataset.hw] || {}));
+  if (c) wwRegler();
 }
+// Weckwort: Ähnlichkeit per Schieberegler, Wirkung sofort am Testsatz sichtbar (Formularwerte, noch ungespeichert)
+const wwForm = () => $('form[data-hw="mikrofon"]');
+function wwErgebnisHtml(r) {
+  if (!r.eingestellt) return '<span class="muted">Kein Weckwort eingestellt – dann gilt jede Äußerung als an den Geist gerichtet.</span>';
+  const proz = Math.round(Number(r.aehnlichkeit) * 100), schwelle = Math.round(Number(r.schwelle) * 100);
+  const bester = r.gehoert ? `ähnlichstes Wort „${esc(r.gehoert)}“ (${proz} %${r.weckwort ? `, zu „${esc(r.weckwort)}“` : ""})` : "kein Wort";
+  return r.erkannt
+    ? `<span class="badge ok">erkannt</span> ${bester} – mindestens ${schwelle} % nötig`
+    : `<span class="badge err">nicht erkannt</span> ${bester} – mindestens ${schwelle} % nötig`;
+}
+let wwTimer = null, wwNr = 0;
+async function wwPruefen() {
+  const text = $("#ww-text").value.trim(), f = wwForm();
+  if (!text) { $("#ww-ergebnis").innerHTML = ""; return; }
+  const nr = ++wwNr;
+  try {
+    const r = await rpc("mikrofon.weckwort_pruefen", {text, weckwort: f.weckwort.value, aehnlichkeit: Number(f.weckwort_aehnlichkeit.value)});
+    if (nr === wwNr) $("#ww-ergebnis").innerHTML = wwErgebnisHtml(r);
+  } catch (e) { if (nr === wwNr) $("#ww-ergebnis").textContent = String(e.message || e); }
+}
+function wwRegler() {
+  const v = Math.round(Number(wwForm().weckwort_aehnlichkeit.value) * 100);
+  $("#ww-wert").textContent = `${v} %`;
+  $("#ww-hinweis").textContent = v >= 100 ? "Nur gleich klingend (Kyma = Kima, Küma) – am sichersten gegen Fehlalarme."
+    : v >= 80 ? "Erkennt auch leicht verhörte Wörter – vereinzelt Fehlalarme (z. B. „Klima“ bei 80 %)."
+    : "Sehr großzügig – auch deutlich andere Wörter wecken den Geist, Radio und Fernseher eingeschlossen.";
+  clearTimeout(wwTimer); wwTimer = setTimeout(wwPruefen, 200);
+}
+wwForm().weckwort_aehnlichkeit.addEventListener("input", wwRegler);
+wwForm().weckwort.addEventListener("input", () => { clearTimeout(wwTimer); wwTimer = setTimeout(wwPruefen, 300); });
+$("#ww-text").addEventListener("input", () => { clearTimeout(wwTimer); wwTimer = setTimeout(wwPruefen, 300); });
+$("#ww-text").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); wwPruefen(); } });
+$("#ww-pruefen").onclick = wwPruefen;
+wwRegler();
 document.querySelectorAll("[data-save]").forEach(b => b.onclick = async () => {
   const sec = b.dataset.save, v = readForm($(`form[data-hw="${sec}"]`));
   if (await act(() => rpc("config.set", {[sec]: v}), "Gespeichert")) loadHardware();
@@ -2159,11 +2204,14 @@ $("#hw-foto").onclick = async () => {
 };
 $("#hw-mic-test").onclick = async () => {
   const b = $("#hw-mic-test"); b.disabled = true; $("#hw-mic-res").textContent = "nehme auf …";
-  const r = await act(() => rpc("mikrofon.test", {sekunden: 3}));
+  const f = wwForm();
+  const r = await act(() => rpc("mikrofon.test", {sekunden: 3, weckwort: f.weckwort.value, aehnlichkeit: Number(f.weckwort_aehnlichkeit.value)}));
   b.disabled = false;
   if (!r) return $("#hw-mic-res").textContent = "";
   const a = $("#hw-audio"); a.src = "data:audio/wav;base64," + r.wav_base64; a.style.display = "block";
-  $("#hw-mic-res").innerHTML = `Pegel ${r.pegel}` + (r.text !== undefined ? ` · erkannt: <b>${esc(r.text || "(nichts)")}</b>` : " · kein STT eingerichtet");
+  $("#hw-mic-res").innerHTML = `Pegel ${r.pegel}` + (r.text !== undefined ? ` · erkannt: <b>${esc(r.text || "(nichts)")}</b>` : " · kein STT eingerichtet")
+    + (r.text && r.weckwort ? `<div style="margin-top:4px">Weckwort: ${wwErgebnisHtml(r.weckwort)}</div>` : "");
+  if (r.text) $("#ww-text").value = r.text;            // gleich mit dem Regler nachjustieren
 };
 $("#hw-stt-cert").onclick = async () => {
   const url = ($("#hw-stt-cert").closest("form")?.url?.value || "").trim();

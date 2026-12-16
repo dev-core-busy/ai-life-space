@@ -160,3 +160,18 @@ def test_skript_darf_nicht_wie_controller_oder_mensch_heissen():
     from controller.manifest import NAME_RE
     assert not any(NAME_RE.match(n) for n in ("controller", "admin", "Controller", "ADMIN"))
     assert all(NAME_RE.match(n) for n in ("controller2", "admin_hilfe", "geist"))
+
+
+def test_weckwort_pruefen_mit_formularwerten(ext, monkeypatch):
+    ctl = ext.controller
+    monkeypatch.setattr(ctl.cfg.hardware.mikrofon, "weckwort", "Kyma")
+    r = ext.run(ctl._a_weckwort_pruefen(None, {"text": "Das Klima ist warm."}))       # gespeicherte Werte: 100 %
+    assert r == {"aehnlichkeit": 0.8, "gehoert": "Klima", "weckwort": "Kyma", "schwelle": 1.0, "eingestellt": True,
+                 "erkannt": False}
+    r = ext.run(ctl._a_weckwort_pruefen(None, {"text": "Das Klima ist warm.", "aehnlichkeit": 0.8}))
+    assert r["erkannt"] and r["schwelle"] == 0.8
+    r = ext.run(ctl._a_weckwort_pruefen(None, {"text": "Hallo Jarvis", "weckwort": "jarwis", "aehnlichkeit": 0.1}))
+    assert r["erkannt"] and r["schwelle"] == 0.5                                     # Formularwert, Untergrenze 50 %
+    assert not ext.run(ctl._a_weckwort_pruefen(None, {"text": "Hallo", "weckwort": ""}))["eingestellt"]
+    with pytest.raises(Exception, match="Zahl"):
+        ext.run(ctl._a_weckwort_pruefen(None, {"text": "x", "aehnlichkeit": "viel"}))

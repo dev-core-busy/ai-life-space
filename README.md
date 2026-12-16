@@ -114,7 +114,9 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   abgeschaltet, warten offene Ziele, statt zu scheitern.
 - **Nachricht sprechen (0.11.6):** Mikrofonsymbol neben „Senden“ im Dialog – die Aufnahme endet bei einer Sprechpause,
   der erkannte Text erscheint im Eingabefeld. Das Weckwort zählt auch in gleich klingender Schreibweise (Kyma = Kima),
-  mehrere Weckwörter mit Komma trennen. Eine gestörte Spracherkennung wird in Kopfzeile und Dialog angezeigt.
+  mehrere Weckwörter mit Komma trennen. Der Schieberegler „Weckwort-Ähnlichkeit“ (Konfiguration → Hardware → Mikrofon,
+  Standard 100 % = nur gleich klingend) lässt auch ähnlich klingende Wörter zu; „Weckwort testen“ zeigt sofort, ob ein
+  Satz das Weckwort enthält und wie ähnlich das beste Wort ist. Eine gestörte Spracherkennung wird in Kopfzeile und Dialog angezeigt.
   Spricht der Geist über diesen Browser, erscheint unter den Pegeln ein Gesicht aus Lichtlinien, das sich mit der Stimme bewegt.
 - **Gespräch im Takt (0.11.7):** An die Spracherkennung geht nur, was eine Stimme enthält (Silero, lokal) – aus Geräuschen
   erfindet Whisper sonst Texte wie „Untertitelung des ZDF“. Mehrere Sätze ergeben eine Antwort, die Sprachausgabe fällt

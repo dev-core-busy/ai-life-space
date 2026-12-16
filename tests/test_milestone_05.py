@@ -15,7 +15,7 @@ import pytest
 import lifespace
 from controller.hardware import (HardwareConfig, HardwareError, KameraConfig, Lautsprecher, LautsprecherConfig,
                                  MikrofonConfig, STT, STTConfig, motion_score, pcm_to_wav, rms, to_pcm,
-                                 ohne_weckwort, weckwort_gefunden, weckwort_noetig)
+                                 ohne_weckwort, weckwort_gefunden, weckwort_noetig, weckwort_treffer)
 from controller.llm import to_anthropic, to_openai
 from lifespace.client import Client, LifespaceError
 
@@ -160,6 +160,39 @@ def test_mehrere_und_mehrteilige_weckwoerter():
     assert weckwort_gefunden("Okay Jarwis, Licht an", "Kyma, jarvis")
     assert weckwort_gefunden("hei, hey Kima!", "Hey Kyma") and not weckwort_gefunden("Kima allein", "Hey Kyma")
     assert not weckwort_gefunden("irgendetwas", "") and not weckwort_gefunden("irgendetwas", " , ")
+
+
+@pytest.mark.parametrize("text, gehoert, aehnlichkeit", [
+    ("Kima, bist du da?", "Kima", 1.0), ("Das Klima ist warm.", "Klima", 0.8), ("Kim aß ein Eis", "Kim", 0.75),
+    ("Prima!", "Prima", 0.6), ("Untertitelung des ZDF für funk, 2017", "für", 0.25), ("Kima-Test", "Kima", 1.0)])
+def test_weckwort_aehnlichkeit(text, gehoert, aehnlichkeit):
+    t = weckwort_treffer(text, "Kyma")
+    assert t["gehoert"] == gehoert and t["aehnlichkeit"] == aehnlichkeit and t["weckwort"] == "Kyma"
+
+
+def test_weckwort_schwelle_regelt_die_erkennung():
+    assert not weckwort_gefunden("Das Klima ist warm.", "Kyma")                    # Standard 100 %: nur gleich klingend
+    assert weckwort_gefunden("Das Klima ist warm.", "Kyma", 0.8)
+    assert weckwort_gefunden("Kim aß ein Eis", "Kyma", 0.75) and not weckwort_gefunden("Kim aß ein Eis", "Kyma", 0.8)
+    assert not weckwort_gefunden("Untertitelung des ZDF für funk, 2017", "Kyma", 0.1)   # unter 50 % zählt nie
+    assert weckwort_gefunden("Er kam nie an.", "Kyma", 0.5)                       # „kam“: genau 50 %
+    assert weckwort_treffer("hei, hey Kima!", "Hey Kyma")["gehoert"] == "hey Kima"
+    assert weckwort_treffer("nichts", "")["aehnlichkeit"] == 0.0
+    assert ohne_weckwort("Klima, ja", "Kyma", 0.8) == "ja" and ohne_weckwort("Klima, ja", "Kyma") == "Klima, ja"
+
+
+def test_weckwort_aehnlichkeit_einstellen(make_config, tmp_path):
+    from controller import settings
+    assert MikrofonConfig().weckwort_aehnlichkeit == 1.0
+    for falsch in (0.3, 1.2, "viel"):
+        with pytest.raises(ValueError, match="weckwort_aehnlichkeit"):
+            MikrofonConfig(weckwort_aehnlichkeit=falsch)
+    cfg = make_config()
+    cfg.config_path, cfg.secrets_path = tmp_path / "controller.toml", tmp_path / "secrets.toml"
+    hw = settings.save(cfg, {"mikrofon": {"weckwort": "Kyma", "weckwort_aehnlichkeit": 0.8}})[4]
+    assert hw.mikrofon.weckwort_aehnlichkeit == 0.8 and "weckwort_aehnlichkeit = 0.8" in cfg.config_path.read_text()
+    with pytest.raises(ValueError):
+        settings.save(cfg, {"mikrofon": {"weckwort_aehnlichkeit": 0.2}})
 
 
 def test_weckwort_noetig_und_entfernen():

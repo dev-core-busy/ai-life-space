@@ -25,7 +25,7 @@ from .cron import parse as parse_cron
 from .events import EventBus, EventError, matches as topic_matches
 from .gitstore import GitError, LifeSpaceGit
 from .lernstand import Lernstaende, LernstandError
-from .hardware import HardwareError, HardwareHub, ohne_weckwort, pcm_to_wav
+from .hardware import HardwareError, HardwareHub, ohne_weckwort, pcm_to_wav, weckwort_gefunden, weckwort_treffer
 from .internet import Blocked, InternetError, InternetProxy
 from .ipc import CallContext, RpcError, RpcServer
 from .llm import LLMError, LLMService, RateLimitExceeded
@@ -233,7 +233,8 @@ class Controller:
             self.approvals.kontakt()                     # Mensch vor der Kamera: in Reichweite
         if event["topic"] == "mikrofon.transkript" and self._an_mich_gesprochen(event):
             self.approvals.kontakt()                     # Sprache: Mensch in Reichweite, evtl. Freigabe-Antwort
-            text = ohne_weckwort(str((event.get("data") or {}).get("text") or ""), self.cfg.hardware.mikrofon.weckwort)
+            mic = self.cfg.hardware.mikrofon
+            text = ohne_weckwort(str((event.get("data") or {}).get("text") or ""), mic.weckwort, mic.weckwort_aehnlichkeit)
             if await self.approvals.antwort_aus_text(text, "Sprache"):
                 await self._freigabe_bestaetigt(text)
         if self._start_block():
@@ -875,6 +876,7 @@ class Controller:
             "hardware.status": self._a_hw_status,
             "kamera.foto": self._hw_foto,
             "mikrofon.test": self._a_mic_test,
+            "mikrofon.weckwort_pruefen": self._a_weckwort_pruefen,
             "lautsprecher.testton": self._a_testtone,
             "lautsprecher.stopp": self._a_speaker_stop,
             "lautsprecher.sagen": self._hw_sagen,
@@ -914,6 +916,22 @@ class Controller:
     async def _a_hw_status(self, ctx, params):
         return self.hardware.status()
 
+    def _weckwort_bewerten(self, text: str, params: dict) -> dict:
+        """Weckwort-Prüfung mit den Werten aus dem Formular (noch ungespeichert) oder der Konfiguration."""
+        mic = self.cfg.hardware.mikrofon
+        weckwort = str(params["weckwort"]) if isinstance(params.get("weckwort"), str) else mic.weckwort
+        try:
+            schwelle = float(params["aehnlichkeit"]) if params.get("aehnlichkeit") is not None else mic.weckwort_aehnlichkeit
+        except (TypeError, ValueError):
+            raise RpcError(protocol.INVALID_PARAMS, "aehnlichkeit muss eine Zahl sein") from None
+        schwelle = min(1.0, max(0.5, schwelle))
+        return {**weckwort_treffer(text, weckwort), "schwelle": schwelle, "eingestellt": bool(weckwort.strip()),
+                "erkannt": weckwort_gefunden(text, weckwort, schwelle)}
+
+    async def _a_weckwort_pruefen(self, ctx, params):
+        """Weckwort-Erkennung an einem Satz ausprobieren (Oberfläche: Konfiguration → Hardware → Mikrofon)."""
+        return self._weckwort_bewerten(str(params.get("text") or "")[:1000], params)
+
     async def _a_mic_test(self, ctx, params):
         try:
             pcm = await self.hardware.mikrofon.record(float(params.get("sekunden") or 3))
@@ -922,6 +940,7 @@ class Controller:
                    "wav_base64": base64.b64encode(pcm_to_wav(pcm)).decode()}
             if self.hardware.cfg.stt.anbieter:
                 out["text"] = await self.hardware.stt.transcribe(pcm_to_wav(pcm))
+                out["weckwort"] = self._weckwort_bewerten(out["text"], params)
             return out
         except HardwareError as exc:
             raise self._hw(exc) from exc
@@ -992,7 +1011,7 @@ class Controller:
 
     WEB_ABFRAGEN = frozenset({"controller.status", "events.recent", "script.logs", "geist.zustand", "dashboard.daten",
                               "dialog.verlauf", "freigabe.offen", "update.status", "audit.tail", "llm.verbrauch",
-                              "leinwand.laden", "leinwand.nachrichten", "leinwand.zustand"})
+                              "leinwand.laden", "leinwand.nachrichten", "leinwand.zustand", "mikrofon.weckwort_pruefen"})
 
     async def call_admin(self, method: str, params: dict | None = None):
         """Direkter Aufruf (Weboberfläche) mit Audit."""

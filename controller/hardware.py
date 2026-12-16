@@ -75,11 +75,18 @@ class MikrofonConfig:
     min_sprache_ms: int = 300
     max_aeusserung_s: int = 30
     weckwort: str = ""
+    weckwort_aehnlichkeit: float = 1.0   # 1.0 = nur gleich klingend; niedriger = großzügiger, mehr Fehlalarme
     browser_vorrang: bool = False  # verbundener Browser ersetzt die Quelle, solange er verbunden ist
 
     def __post_init__(self):
         if self.quelle not in AUDIO_SOURCES:
             raise ValueError(f"mikrofon.quelle muss {', '.join(AUDIO_SOURCES)} sein")
+        try:
+            self.weckwort_aehnlichkeit = round(float(self.weckwort_aehnlichkeit), 3)
+        except (TypeError, ValueError):
+            raise ValueError("mikrofon.weckwort_aehnlichkeit muss eine Zahl sein") from None
+        if not 0.5 <= self.weckwort_aehnlichkeit <= 1.0:
+            raise ValueError("mikrofon.weckwort_aehnlichkeit muss zwischen 0.5 und 1.0 liegen")
 
 
 @dataclass
@@ -180,27 +187,60 @@ def weckwort_noetig(weckwort: str) -> bool:
     return any(w.strip() for w in (weckwort or "").split(","))
 
 
-def ohne_weckwort(text: str, weckwort: str) -> str:
-    """Text ohne das Weckwort (wörtlich oder gleich klingend) und ohne Satzzeichen davor: „Kyma, ja“ → „ja“."""
-    woerter = [w.strip().lower() for w in (weckwort or "").split(",") if w.strip()]
-    klaenge = [_klang(w) for w in woerter]
-    weg = lambda w: w.lower() in woerter or _klang(w) in klaenge      # noqa: E731
+WECKWORT_AEHNLICHKEIT_MIN = 0.5      # darunter wäre fast jedes kurze Wort ein Treffer
+
+
+def _abstand(a: str, b: str) -> int:
+    """Levenshtein-Abstand (Einfügen, Löschen, Ersetzen je 1)."""
+    vorher = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        jetzt = [i]
+        for j, cb in enumerate(b, 1):
+            jetzt.append(min(vorher[j] + 1, jetzt[j - 1] + 1, vorher[j - 1] + (ca != cb)))
+        vorher = jetzt
+    return vorher[-1]
+
+
+def _aehnlichkeit(a: str, b: str) -> float:
+    return 1.0 if a == b else 1.0 - _abstand(a, b) / max(len(a), len(b), 1)
+
+
+def weckwort_treffer(text: str, weckwort: str) -> dict:
+    """Wie ähnlich klingt das Gehörte dem Weckwort? Verglichen wird in vereinfachter Lautschrift (``_klang``), je
+    Weckwort mit gleich vielen aufeinanderfolgenden Wörtern. 1.0 = gleich klingend (Kyma = Kima) oder wörtlich
+    enthalten. Ergebnis: ``{"aehnlichkeit", "gehoert", "weckwort"}`` des besten Treffers."""
+    best = {"aehnlichkeit": 0.0, "gehoert": "", "weckwort": ""}
+    woerter = [(m.group(0), _klang(m.group(0))) for m in re.finditer(r"\w+", text or "")]
+    for wort in (w.strip() for w in (weckwort or "").split(",")):
+        k = _klang(wort)
+        if not wort or not k:
+            continue
+        if wort.lower() in (text or "").lower():
+            return {"aehnlichkeit": 1.0, "gehoert": wort, "weckwort": wort}
+        n = len(wort.split())
+        for i in range(max(0, len(woerter) - n) + 1):
+            teil = woerter[i:i + n]
+            gehoert = " ".join(t for _, kl in teil for t in kl)
+            if not gehoert:
+                continue
+            a = _aehnlichkeit(gehoert, " ".join(k))
+            if a > best["aehnlichkeit"]:
+                best = {"aehnlichkeit": round(a, 3), "gehoert": " ".join(w for w, _ in teil), "weckwort": wort}
+    return best
+
+
+def weckwort_gefunden(text: str, weckwort: str, mindestens: float = 1.0) -> bool:
+    """Kommt das Weckwort vor – wörtlich oder (mindestens so) ähnlich klingend? Mehrere mit Komma trennen."""
+    t = weckwort_treffer(text, weckwort)
+    return bool(t["weckwort"]) and t["aehnlichkeit"] >= max(WECKWORT_AEHNLICHKEIT_MIN, mindestens) - 1e-9
+
+
+def ohne_weckwort(text: str, weckwort: str, mindestens: float = 1.0) -> str:
+    """Text ohne das Weckwort (wörtlich oder ähnlich klingend) und ohne Satzzeichen davor: „Kyma, ja“ → „ja“."""
+    woerter = [w.strip() for w in (weckwort or "").split(",") if w.strip()]
+    weg = lambda w: any(weckwort_gefunden(w, ww, mindestens) for ww in woerter)      # noqa: E731
     rest = re.sub(r"[\w'-]+", lambda m: "" if weg(m.group(0)) else m.group(0), text or "")
     return re.sub(r"^[\W_]+", "", rest).strip()
-
-
-def weckwort_gefunden(text: str, weckwort: str) -> bool:
-    """Kommt das Weckwort vor – wörtlich oder gleich klingend als ganzes Wort? Mehrere mit Komma trennen."""
-    gehoert = _klang(text)
-    for wort in (w.strip() for w in weckwort.split(",")):
-        if not wort:
-            continue
-        if wort.lower() in text.lower():
-            return True
-        k = _klang(wort)
-        if k and any(gehoert[i:i + len(k)] == k for i in range(len(gehoert) - len(k) + 1)):
-            return True
-    return False
 
 
 async def to_pcm(audio: bytes) -> bytes:
@@ -1227,7 +1267,7 @@ class HardwareHub:
             return
         if not text:
             return
-        angesprochen = weckwort_gefunden(text, self.cfg.mikrofon.weckwort)
+        angesprochen = weckwort_gefunden(text, self.cfg.mikrofon.weckwort, self.cfg.mikrofon.weckwort_aehnlichkeit)
         await self._emit("mikrofon.transkript", {"text": text, "angesprochen": angesprochen,
                                                  "weckwort_noetig": weckwort_noetig(self.cfg.mikrofon.weckwort)})
         if angesprochen:
