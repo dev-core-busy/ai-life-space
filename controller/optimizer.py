@@ -65,8 +65,9 @@ def parse_messwert(output: str) -> float | None:
     return None
 
 
-def better(new: float, old: float, richtung: str) -> bool:
-    return new > old if richtung == "hoch" else new < old
+def better(new: float, old: float, richtung: str, abstand: float = 0.0) -> bool:
+    """Besser um mehr als ``abstand`` (Manifest ``messwert_abstand``: gegen Messrauschen)."""
+    return new > old + abstand if richtung == "hoch" else new < old - abstand
 
 
 class Optimizer:
@@ -167,10 +168,11 @@ class Optimizer:
                 if old_mf.test in touched:
                     return self._reject(script, beschreibung, dateien,
                                         f"Die Testdatei {old_mf.test} ist für Selbständerungen gesperrt")
-                if (new_mf.test, new_mf.messwert_richtung, new_mf.test_timeout) != \
-                        (old_mf.test, old_mf.messwert_richtung, old_mf.test_timeout):
+                if (new_mf.test, new_mf.messwert_richtung, new_mf.messwert_abstand, new_mf.test_timeout) != \
+                        (old_mf.test, old_mf.messwert_richtung, old_mf.messwert_abstand, old_mf.test_timeout):
                     return self._reject(script, beschreibung, dateien,
-                                        "test, messwert_richtung und test_timeout im Manifest sind gesperrt")
+                                        "test, messwert_richtung, messwert_abstand und test_timeout im Manifest "
+                                        "sind gesperrt")
                 new_mf = old_mf.__class__(**{**new_mf.as_dict(), "test": old_mf.test})
 
             vorher = nachher = None
@@ -192,10 +194,11 @@ class Optimizer:
                     if rc_old == 0:
                         vorher = parse_messwert(out_old)
                 if vorher is not None and nachher is not None \
-                        and not better(nachher, vorher, new_mf.messwert_richtung):
+                        and not better(nachher, vorher, new_mf.messwert_richtung, new_mf.messwert_abstand):
+                    abstand = f", nötig: mindestens {new_mf.messwert_abstand:g} besser" if new_mf.messwert_abstand else ""
                     return self._reject(script, beschreibung, dateien,
                                         f"Messwert nicht besser ({nachher:g} statt {vorher:g}, "
-                                        f"besser ist {new_mf.messwert_richtung})", ausgabe, vorher, nachher)
+                                        f"besser ist {new_mf.messwert_richtung}{abstand})", ausgabe, vorher, nachher)
                 grund = "Test bestanden" + (" und Messwert besser" if vorher is not None and nachher is not None else "")
             else:
                 status = "angenommen_ungeprueft"

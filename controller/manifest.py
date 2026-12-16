@@ -13,6 +13,7 @@ Beispiel::
     test: test.py                # Bewertung einer Selbständerung (Exit 0 = bestanden);
                                  # letzte Ausgabezeile {"messwert": <Zahl>} = gemessener Wert
     messwert_richtung: hoch      # hoch | niedrig – was als besser gilt
+    messwert_abstand: 0.05       # so viel besser muss eine Änderung messen (gegen Messrauschen), Standard 0
     test_timeout: 300            # Sekunden
     limits: {ram_mb: 512, cpu_s: 0, prozesse: 64, dateigroesse_mb: 100, nice: 15}
                                  # nur strenger als die globalen Limits des Controllers
@@ -34,7 +35,7 @@ RESTART_POLICIES = ("nie", "bei_fehler", "immer")
 # „controller“ und „admin“ sind Absender des Controllers bzw. des Menschen (Chat) – kein Skript darf so heißen
 NAME_RE = re.compile(r"^(?!(?:controller|admin)$)[A-Za-z0-9][A-Za-z0-9_.\-]*$", re.IGNORECASE)
 _KNOWN = {"einstiegspunkt", "ziel", "messwert", "autostart", "zeitplan", "neustart",
-          "max_neustarts", "ausloeser", "test", "messwert_richtung", "test_timeout", "limits"}
+          "max_neustarts", "ausloeser", "test", "messwert_richtung", "messwert_abstand", "test_timeout", "limits"}
 LIMIT_KEYS = ("ram_mb", "cpu_s", "prozesse", "dateigroesse_mb", "nice")
 DIRECTIONS = ("hoch", "niedrig")
 
@@ -56,6 +57,7 @@ class Manifest:
     ausloeser: list[str] = field(default_factory=list)
     test: str = ""
     messwert_richtung: str = "hoch"
+    messwert_abstand: float = 0.0
     test_timeout: int = 300
     limits: dict = field(default_factory=dict)
     hat_manifest: bool = False
@@ -130,6 +132,12 @@ def load(folder: Path) -> Manifest:
     if richtung not in DIRECTIONS:
         raise ManifestError("messwert_richtung muss hoch oder niedrig sein")
     try:
+        abstand = float(raw.get("messwert_abstand") or 0)
+    except (TypeError, ValueError) as exc:
+        raise ManifestError("messwert_abstand muss eine Zahl sein") from exc
+    if not 0 <= abstand < 1e9:
+        raise ManifestError("messwert_abstand darf nicht negativ sein")
+    try:
         test_timeout = max(5, int(raw.get("test_timeout", 300)))
     except (TypeError, ValueError) as exc:
         raise ManifestError("test_timeout muss eine Zahl sein") from exc
@@ -151,6 +159,7 @@ def load(folder: Path) -> Manifest:
         ausloeser=ausloeser,
         test=test,
         messwert_richtung=richtung,
+        messwert_abstand=abstand,
         test_timeout=test_timeout,
         limits=limits,
         hat_manifest=True,

@@ -225,3 +225,28 @@ def test_antrieb_wachstum(monkeypatch):
     kg.vorhaben_melden(mem.get(kg.vorhaben_weiter(vkey), geteilt=True), True, "ok")
     assert kg.jetzt() - a.letzter_fortschritt() < 5
     assert Path(ROOT / "examples/antrieb/main.py").read_text().count("wachstum") >= 4
+
+
+# --------------------------------------------------------------------------- Evolution (0.11.37)
+def test_evolution_misst_neu_und_waehlt_eltern_nur_aus_aktueller_bewertung(monkeypatch, tmp_path):
+    evo = lade("evolution")
+    speicher = Speicher()
+    monkeypatch.setattr(evo.lifespace, "memory", speicher)
+    aktuell = {"stil": "Antworte knapp.", "max_schritte": 5, "gedaechtnis_k": 5}
+    alt = {"stil": "Resonanz-Loop über drei Zyklen", "max_schritte": 4, "gedaechtnis_k": 4}
+    evo.speichere(evo.kennung(aktuell), {"strategie": aktuell, "messwert": 1.0, "nachkommen": 3, "erfolge": 1})
+    evo.speichere(evo.kennung(alt), {"strategie": alt, "messwert": 1.0, "nachkommen": 9, "erfolge": 9})
+    (tmp_path / "strategie.json").write_text(evo.json.dumps(aktuell))
+    monkeypatch.chdir(tmp_path)
+    gemessen, eltern, prompts = [], [], []
+    monkeypatch.setattr(evo, "bewerte_strategie", lambda s: gemessen.append(s) or
+                        {"messwert": 0.6, "kategorien": {"rechnen": "3/7"}, "version": 2})
+    monkeypatch.setattr(evo.kg, "frage_json", lambda prompt, *a, **k: prompts.append(prompt) or {})
+    original = evo.eltern_waehlen
+    monkeypatch.setattr(evo, "eltern_waehlen", lambda arch: eltern.append(set(arch)) or original(arch))
+    evo.main()
+    assert gemessen == [aktuell]                                   # mit alter Bewertung gemessen → neu gemessen
+    e = evo.archiv()[evo.kennung(aktuell)]
+    assert e["bewertung"] == evo.BEWERTUNG_VERSION and e["messwert"] == 0.6 and e["nachkommen"] == 3
+    assert eltern and all(x == {evo.kennung(aktuell)} for x in eltern)   # Jargon-Strategie ist kein Elternteil
+    assert "Resonanz" not in prompts[0] and "einfacher Sprache" in prompts[0]

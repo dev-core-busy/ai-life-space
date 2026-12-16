@@ -140,6 +140,11 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   über die Selbstoptimierung, danach 24 h Bewährung) oder archivieren (nach `data/archiv/selbst/`, in der
   Änderungsliste zurückholbar). Bleibt ein Befund nach drei Verbesserungen, archiviert der Controller selbst.
   Skriptliste: Kennzeichen „in Prüfung“, „Bewährung“, „bewährt“.
+- **Rauschfeste Evolution der Gesprächsstrategie (0.11.37):** Die eingefrorene Bewertung im SDK umfasst 31 Aufgaben
+  (vorher 10, die schon die Ausgangsstrategie alle löste), darunter Rechenfallen, Fangfragen zu Unbekanntem und
+  mehrere Formatvorgaben zugleich. Eine Änderung wird nur übernommen, wenn sie um mehr als `messwert_abstand` (Manifest,
+  für Selbständerungen gesperrt) besser misst; ein LLM-Ausfall zählt nicht als Messwert. Varianten werden nur mit
+  Eltern derselben Bewertungsversion gezüchtet und in einfacher Sprache formuliert.
 - **Automatische Aktualisierung mit signierten Commits:** Der Container holt den Stand von `main`
   (Read-only-Deploy-Key) und übernimmt ihn nur mit gültiger SSH-Signatur – geprüft gegen
   `deploy/allowed_signers` der laufenden Version. Der neue Stand wird getestet, aktiviert und der
@@ -310,6 +315,7 @@ zeitplan: "*/15 * * * *" # Cron: zu diesen Zeiten starten
 ausloeser: [tuer.*]      # Ereignisse, die das Skript starten
 test: test.py            # bewertet Selbständerungen; letzte Zeile {"messwert": <Zahl>}
 messwert_richtung: hoch  # hoch | niedrig
+messwert_abstand: 0.05   # so viel besser muss eine Änderung messen (gegen Messrauschen)
 ```
 
 ```python

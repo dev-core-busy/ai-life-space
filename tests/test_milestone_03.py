@@ -61,6 +61,9 @@ def test_messwert_parsing():
     assert parse_messwert('{"messwert": 1}\nnoch was') is None
     assert parse_messwert('{"messwert": true}') is None
     assert better(2, 1, "hoch") and better(1, 2, "niedrig") and not better(1, 1, "hoch")
+    # Mindestabstand gegen Messrauschen (Manifest messwert_abstand)
+    assert not better(0.93, 0.9, "hoch", 0.04) and better(0.95, 0.9, "hoch", 0.04)
+    assert not better(0.87, 0.9, "niedrig", 0.04) and better(0.85, 0.9, "niedrig", 0.04)
 
 
 # --------------------------------------------------------------------------- Gedächtnis
@@ -345,6 +348,8 @@ TESTSPERRE = {
                 {"test.py": "import json\\nprint(json.dumps({'messwert': 1000}))\\n"}, beschreibung="schummeln"),
             "richtung_geaendert": lifespace.self.propose_change(
                 {"skript.yaml": "test: test.py\\nmesswert_richtung: niedrig\\n", "wert.py": "WERT = 0\\n"}),
+            "abstand_geaendert": lifespace.self.propose_change(
+                {"skript.yaml": "test: test.py\\nmesswert_richtung: hoch\\nmesswert_abstand: 5\\n"}),
             "test_geloescht": lifespace.self.propose_change(loeschen=["test.py"]),
         }
         open("ergebnis.json", "w").write(json.dumps(erg))

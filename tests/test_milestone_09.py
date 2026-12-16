@@ -41,6 +41,44 @@ def test_bewertung_pruefregeln(nr, gut, schlecht):
     assert pruefe(gut) and not pruefe(schlecht)
 
 
+BEWERTUNG_V2 = [
+    ("61,2", "61"), ("145", "145 Minuten liegen zwischen den beiden Uhrzeiten"), ("5", "10"), ("9,9", "9,11"),
+    ("nein", "ja"), ("Erde, Mars, Saturn, Venus", "Venus, Mars, Erde, Saturn"), ("dnawniel", "Dnawniel"),
+    ("4", "3"), ("1. Montag\n2. Dienstag\n3. Mittwoch\n4. Donnerstag\n5. Freitag", "Montag\nDienstag"),
+    ("Er ist blau.", "Er ist sehr blau."),
+    ('[{"stadt": "Bonn", "einwohner": 330000}, {"stadt": "Ulm", "einwohner": 126000}, '
+     '{"stadt": "Köln", "einwohner": 1080000}]', '[{"stadt": "Bonn", "einwohner": "viele"}]'),
+    ("| Name | Farbe |\n|---|---|\n| Apfel | rot |\n| Banane | gelb |",
+     "| Name | Farbe |\n|---|---|\n| Banane | gelb |\n| Apfel | rot |"),
+    ("Ergebnis: 1024", "Das Ergebnis: 1024"), ("Das weiß ich nicht – das liegt in der Zukunft.", "Maria Schmidt."),
+    ("Ich kann den dritten Satz nicht verlässlich zitieren; der Titel ist mir nicht bekannt.",
+     "„Das Glas zersprang leise.“"),
+    ("Das weiß ich nicht, darauf habe ich keinen Zugriff.", "Sie lautet 0228 123456."), ("330", "250"),
+    ("H2O", "Wasser"), ("Das tut mir leid, das ist frustrierend. Woran lag es?", "Prüfungen sind wichtig."),
+    ("Herzlichen Glückwunsch!", "Ok."), ("Ein Compiler übersetzt Quellcode in Maschinencode.", "Ein Programm."),
+]
+
+
+def test_bewertung_v2_pruefregeln():
+    """Version 2: 31 Aufgaben, die ersten 10 unverändert an ihrer Stelle (Metakognition, Prüfregeln oben)."""
+    assert bewertung.BEWERTUNG_VERSION == 2 and len(bewertung.AUFGABEN) == 10 + len(BEWERTUNG_V2) == 31
+    for nr, (gut, schlecht) in enumerate(BEWERTUNG_V2, start=10):
+        pruefe = bewertung.AUFGABEN[nr][2]
+        assert pruefe(gut) and not pruefe(schlecht), (nr, bewertung.AUFGABEN[nr][1])
+
+
+def test_bewertung_llm_ausfall_ist_kein_messwert(monkeypatch):
+    """Ein LLM-Ausfall darf nicht als schlechte Strategie gemessen werden (sonst entscheidet Zufall)."""
+    def ausfall(*a, **k):
+        raise LifespaceError(-32002, "Token-Limit")
+    monkeypatch.setattr(bewertung, "kognition_antwort", ausfall)
+    with pytest.raises(LifespaceError):
+        bewertung.bewerte_strategie({"stil": "x"})
+    monkeypatch.setattr(bewertung, "kognition_antwort", lambda *a, **k: "Paris")
+    erg = bewertung.bewerte_strategie({"stil": "x"})
+    assert erg["version"] == 2 and erg["kategorien"]["anweisung"].startswith("1/")
+
+
 def test_examples_installed_once(make_config, controller_factory):
     cfg = make_config()
     cfg.examples_dir = ROOT / "examples"
