@@ -1585,7 +1585,7 @@ function zeichneDashboard(d) {
   ].join("");
   const bedarf = an.bedarf || {};
   const NAMEN = {kontakt: "Kontakt", kompetenz: "Kompetenz", neugier: "Neugier", gewissheit: "Gewissheit", energie: "Energie-Verbrauch", ruhe: "Ruhe"};
-  const BEDARF_HILFE = {kontakt: "Wunsch nach Austausch – wächst ohne Gespräch.", kompetenz: "Wunsch, Ziele zu erreichen – wächst bei Misserfolgen.",
+  const BEDARF_HILFE = {kontakt: "Wunsch nach Austausch – wächst ohne Gespräch mit einem Menschen; Austausch im Verbund senkt ihn nur bis zur Hälfte.", kompetenz: "Wunsch, Ziele zu erreichen – wächst bei Misserfolgen.",
     neugier: "Wunsch nach Neuem – wächst bei Eintönigkeit.", gewissheit: "Wunsch nach Klarheit – wächst bei Unsicherheit und Überraschung.",
     energie: "Druck zu sparen – wächst mit dem LLM-Verbrauch.", ruhe: "Bedarf an Pause – wächst bei Dauerbelastung."};
   const farbe = v => v < 0.4 ? "var(--st-gut)" : v < 0.7 ? "var(--st-warn)" : "var(--st-krit)";

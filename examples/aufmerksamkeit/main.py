@@ -25,7 +25,7 @@ verlauf: deque = deque(maxlen=FENSTER)
 gewichte: dict[str, float] = {}
 gewoehnung: dict[str, float] = {}
 # Welcher Inhaltstyp welches Bedürfnis bedient (wie im Arbeitsbereich)
-BEDARF = {"dialog": "kontakt", "sprache": "kontakt", "ziel": "kompetenz", "bild": "neugier", "lernen": "kompetenz",
+BEDARF = {"verbund": "kontakt", "dialog": "kontakt", "sprache": "kontakt","ziel": "kompetenz", "bild": "neugier", "lernen": "kompetenz",
           "gedanke": "neugier", "frage": "neugier", "erinnerung": "neugier", "metakognition": "gewissheit",
           "vorhersage": "gewissheit"}
 treffer = deque(maxlen=FENSTER)
