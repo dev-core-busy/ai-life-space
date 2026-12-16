@@ -112,9 +112,19 @@ def anwesenheit() -> dict:
     return a
 
 
+def einlassen(ev: dict):
+    """Ist ein Weckwort eingestellt, ist nur Gesagtes MIT Weckwort an mich gerichtet (kommt als
+    ``mikrofon.weckwort``). Alles andere – Radio, Fernseher, Gespräche im Raum – wird weder beantwortet noch
+    weitergedacht: Kamera und letzte Antwort sagen nichts darüber, wer gerade spricht."""
+    d = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+    if ev.get("topic") == "mikrofon.transkript" and d.get("weckwort_noetig"):
+        return
+    eingang.put(ev)
+
+
 def gespraech_aktiv() -> bool:
-    """Gespräch läuft (kürzlich gesprochen) – oder genau ein Mensch ist vor der Kamera: dann ist Gesagtes
-    sehr wahrscheinlich an mich gerichtet. Mehrere Menschen unterhalten sich vielleicht untereinander."""
+    """Nur ohne Weckwort: Gespräch läuft (kürzlich gesprochen) – oder genau ein Mensch ist vor der Kamera: dann ist
+    Gesagtes wahrscheinlich an mich gerichtet. Mehrere Menschen unterhalten sich vielleicht untereinander."""
     if time.time() - stimme["zuletzt"] < GESPRAECH_S:
         return True
     a = anwesenheit()
@@ -1241,7 +1251,7 @@ def neuversuche():
 
 def main():
     for muster in list(WAHRNEHMUNG) + ["ws.kandidat"]:
-        lifespace.events.subscribe(muster, eingang.put)
+        lifespace.events.subscribe(muster, einlassen)
     lifespace.events.subscribe("aufmerksamkeit.steuerung", lambda ev: steuerung.update(ev.get("data") or {}))
     lifespace.events.subscribe("vorhersage.ueberraschung",
                                lambda ev: ueberraschung.update({(ev.get("data") or {}).get("quelle"):

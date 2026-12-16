@@ -142,8 +142,9 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Sichtungen angelegt, Namen vergibt der Mensch (Seite „Geist“ → Personen) oder der Geist im Gespräch
   („Ich bin Maria“). Ereignisse `person.kommt`/`.geht`/`.neu`/`.da`; Anwesenheit vor der Kamera zählt auch
   für Freigaben. Der Geist begrüßt Bekannte, fragt Unbekannte nach dem Namen und führt ein durchgehendes
-  Gespräch: Ist genau ein Mensch da oder wurde gerade gesprochen, beantwortet er jede Äußerung und
-  spricht die Antwort. Das Skript darf sich selbst verbessern; bewertet wird mit einem gesperrten
+  Gespräch und spricht die Antwort. Ist ein Weckwort eingestellt, gilt nur Gesagtes mit Weckwort als an ihn
+  gerichtet (auch „Kyma, ja“ für Freigaben) – Radio und Fernseher im Hintergrund werden ignoriert. Ohne Weckwort
+  beantwortet er jede Äußerung, solange genau ein Mensch da ist oder gerade gesprochen wurde. Das Skript darf sich selbst verbessern; bewertet wird mit einem gesperrten
   Prüfstand (`examples/anwesenheit/test.py`). Gesichtsdaten liegen im geteilten Gedächtnis
   (`gesicht:<id>`), lassen sich in der Oberfläche endgültig löschen; nie benannte, 30 Tage nicht
   gesehene Gesichter löscht das Skript selbst. Hinweis: Lernstände (Sicherung bei Commits) enthalten

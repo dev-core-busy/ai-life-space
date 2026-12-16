@@ -107,3 +107,56 @@ def test_ereignisstarts_begrenzt(ext, monkeypatch):
     for _ in range(6):
         ext.run(ctl._on_event({"topic": "tuer.offen", "data": {}}))
     assert gestartet == ["reagiert"] * 3
+
+
+def test_geist_ziele_filter(ext):
+    """Zielfilter der Oberfläche: gefiltert wird VOR dem Kürzen auf 20 – sonst fehlen ältere erreichte Ziele."""
+    st, ctl = ext.controller.store, ext.controller
+    marke, jetzt = f"filtertest-{time.time_ns()}", time.time()
+    schluessel = []
+    for i in range(25):                          # neuere offene/gescheiterte und ältere erreichte Ziele
+        for status, basis in (("erreicht", 1e6), ("gescheitert" if i % 2 else "offen", 2e6)):
+            k = f"ziel:{marke}-{status}-{i}"
+            st.mem_set(SHARED, k, {"text": marke, "status": status, "erstellt": jetzt + basis + i})
+            schluessel.append(k)
+    st.mem_set(SHARED, f"ziel:{marke}-kaputt", {"text": marke, "status": "erreicht", "erstellt": "gestern"})
+    schluessel.append(f"ziel:{marke}-kaputt")
+    try:
+        alle = ext.run(ctl._a_geist(None, {}))["ziele"]
+        assert len(alle) == 20 and all(z["status"] != "erreicht" for z in alle)
+        erreicht = ext.run(ctl._a_geist(None, {"ziele_filter": "erreicht"}))["ziele"]
+        assert len(erreicht) == 20 and all(z["status"] == "erreicht" and z["text"] == marke for z in erreicht)
+        nicht = ext.run(ctl._a_geist(None, {"ziele_filter": "nicht_erreicht"}))["ziele"]
+        assert len(nicht) == 20 and all(z["status"] in ("offen", "gescheitert") for z in nicht)
+        assert ext.run(ctl._a_geist(None, {"ziele_filter": "unsinn"}))["ziele"] == alle
+    finally:
+        for k in schluessel:
+            st.mem_delete(SHARED, k)
+
+
+def test_sprache_ohne_weckwort_oder_von_einem_skript_entscheidet_keine_freigabe(ext, monkeypatch):
+    """Radio im Hintergrund sagt auch mal „Ja.“, und ein Skript darf kein Transkript nachmachen."""
+    ctl = ext.controller
+    gehoert = []
+
+    async def antwort(text, quelle):
+        gehoert.append(text)
+    monkeypatch.setattr(ctl.approvals, "antwort_aus_text", antwort)
+    monkeypatch.setattr(ctl.sandbox, "discover", lambda: [])
+    monkeypatch.setattr(ctl.cfg.hardware.mikrofon, "weckwort", "Kyma")
+
+    def ev(text, von="controller", **d):
+        return {"topic": "mikrofon.transkript", "von": von, "ts": time.time(), "data": {"text": text, **d}}
+    ext.run(ctl._on_event(ev("Ja.", angesprochen=False, weckwort_noetig=True)))                 # Radio
+    ext.run(ctl._on_event(ev("Kyma, ja", "skript", angesprochen=True, weckwort_noetig=True)))   # nachgemacht
+    ext.run(ctl._on_event(ev("ja", "skript")))
+    assert gehoert == []
+    ext.run(ctl._on_event(ev("Kyma, ja", angesprochen=True, weckwort_noetig=True)))
+    ext.run(ctl._on_event(ev("nein", angesprochen=False, weckwort_noetig=False)))               # kein Weckwort eingestellt
+    assert gehoert == ["ja", "nein"]
+
+
+def test_skript_darf_nicht_wie_controller_oder_mensch_heissen():
+    from controller.manifest import NAME_RE
+    assert not any(NAME_RE.match(n) for n in ("controller", "admin", "Controller", "ADMIN"))
+    assert all(NAME_RE.match(n) for n in ("controller2", "admin_hilfe", "geist"))

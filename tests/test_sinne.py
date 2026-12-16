@@ -609,6 +609,24 @@ def test_gespraech_aktiv_bei_einer_person_oder_kuerzlich_gesprochen(geist):
     assert g.gespraech_aktiv()
 
 
+def test_mit_weckwort_zaehlt_nur_gesagtes_mit_weckwort(geist):
+    """Radio im Hintergrund, Mensch allein vor der Kamera, gerade gesprochen: trotzdem kein Gespräch ohne Weckwort."""
+    g = geist
+    g._speicher["anwesenheit"] = {"anwesend": True, "koerper": 1, "personen": [{"id": "p1", "name": "Andreas"}],
+                                  "aktualisiert": time.time()}
+    g.stimme["zuletzt"] = time.time()
+    g.einlassen({"topic": "mikrofon.transkript", "data": {"text": "Untertitelung des ZDF für funk, 2017",
+                                                          "angesprochen": False, "weckwort_noetig": True}})
+    g.einlassen({"topic": "mikrofon.transkript", "data": {"text": "Kyma, wie spät ist es?",
+                                                          "angesprochen": True, "weckwort_noetig": True}})
+    assert g.eingang.empty() and not g.gespraech_wartet()
+    g.einlassen({"topic": "mikrofon.weckwort", "data": {"text": "Kyma, wie spät ist es?", "weckwort": "Kyma"}})
+    g.einlassen({"topic": "mikrofon.transkript", "data": {"text": "Ohne Weckwort eingestellt"}})
+    assert g.eingang.qsize() == 2 and g.gespraech_wartet()
+    while not g.eingang.empty():
+        g.eingang.get_nowait()
+
+
 def test_transkript_wird_im_gespraech_zum_dialog(geist):
     g = geist
     k = g.kandidat({"topic": "mikrofon.transkript", "data": {"text": "Wie spät ist es?"}})

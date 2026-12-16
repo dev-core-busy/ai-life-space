@@ -31,7 +31,8 @@ import yaml
 MANIFEST_FILE = "skript.yaml"
 DEFAULT_ENTRYPOINTS = ("main.py", "main.sh")
 RESTART_POLICIES = ("nie", "bei_fehler", "immer")
-NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]*$")
+# „controller“ und „admin“ sind Absender des Controllers bzw. des Menschen (Chat) – kein Skript darf so heißen
+NAME_RE = re.compile(r"^(?!(?:controller|admin)$)[A-Za-z0-9][A-Za-z0-9_.\-]*$", re.IGNORECASE)
 _KNOWN = {"einstiegspunkt", "ziel", "messwert", "autostart", "zeitplan", "neustart",
           "max_neustarts", "ausloeser", "test", "messwert_richtung", "test_timeout", "limits"}
 LIMIT_KEYS = ("ram_mb", "cpu_s", "prozesse", "dateigroesse_mb", "nice")

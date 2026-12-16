@@ -379,8 +379,12 @@
     <div class="panel" id="p-selbstbild" data-menue="Selbstbild"><h2>Selbstbild</h2><div id="g-bio"></div></div>
     <div class="panel" id="p-einsichten" data-menue="Einsichten"><h2>Einsichten</h2><table><tbody id="g-einsichten"></tbody></table></div>
     <div class="panel" id="p-ziele" data-menue="Ziele">
-      <h2>Ziele</h2>
-      <div class="row"><input id="g-ziel" placeholder="Ziel vorgeben, z. B. „Finde heraus, was Bubblewrap ist“" style="flex:1">
+      <div class="row"><h2 style="margin:0">Ziele</h2>
+        <label class="row" style="margin-left:auto;gap:6px;cursor:pointer" title="Nur Ziele zeigen, die der Geist erreicht hat">
+          <input type="checkbox" id="nur-erreicht"> nur erreichte Ziele</label>
+        <label class="row" style="gap:6px;cursor:pointer" title="Nur offene, laufende, unterbrochene und gescheiterte Ziele zeigen">
+          <input type="checkbox" id="nur-nicht-erreicht"> nur nicht erreichte Ziele</label></div>
+      <div class="row" style="margin-top:10px"><input id="g-ziel" placeholder="Ziel vorgeben, z. B. „Finde heraus, was Bubblewrap ist“" style="flex:1">
         <button class="btn primary" id="g-ziel-send">Vorgeben</button></div>
       <table style="margin-top:10px"><thead><tr><th>Zeit</th><th>Ziel</th><th>Kategorie</th><th>Status</th><th>Quelle</th></tr></thead>
         <tbody id="g-ziele"></tbody></table>
@@ -1953,9 +1957,15 @@ $("#g-personen").addEventListener("click", async ev => {
     if (await act(() => rpc("personen.loeschen", {id: l.dataset.personLoeschen}), "Gelöscht")) loadPersonen();
   }
 });
+// Zielfilter: zwei Checkboxen, die sich gegenseitig ausschließen (Standard: alle Ziele)
+const zieleFilter = () => $("#nur-erreicht").checked ? "erreicht" : $("#nur-nicht-erreicht").checked ? "nicht_erreicht" : "";
+$("#nur-erreicht").checked = localStorage.getItem("zieleFilter") === "erreicht";
+$("#nur-nicht-erreicht").checked = localStorage.getItem("zieleFilter") === "nicht_erreicht";
+for (const [id, anderes] of [["#nur-erreicht", "#nur-nicht-erreicht"], ["#nur-nicht-erreicht", "#nur-erreicht"]])
+  $(id).onchange = () => { if ($(id).checked) $(anderes).checked = false; localStorage.setItem("zieleFilter", zieleFilter()); loadGeist(); };
 async function loadGeist() {
   if (!document.activeElement?.dataset?.person) loadPersonen();
-  const g = await act(() => rpc("geist.zustand"));
+  const g = await act(() => rpc("geist.zustand", {ziele_filter: zieleFilter()}));
   if (!g) return;
   const ST = {kausal: "ok", nominell: "warn", fehlt: "err", ausgeschlossen: ""};
   const ind = g.indikatoren;
@@ -1984,7 +1994,7 @@ async function loadGeist() {
   };
   $("#g-ziele").innerHTML = g.ziele.map(z => `<tr><td>${fmtTime(z.erstellt)}</td><td>${esc(z.text)}${z.ergebnis ? `<div class="muted">${esc(String(z.ergebnis).slice(0, 300))}</div>` : ""}</td>
     <td>${esc(z.kategorie || "")}</td><td><span class="badge ${ZS[z.status] || ""}">${esc(z.status)}</span>${zielZusatz(z)}</td><td>${esc(z.quelle || "")}</td></tr>`).join("")
-    || '<tr><td colspan="5" class="muted">Noch keine Ziele</td></tr>';
+    || `<tr><td colspan="5" class="muted">${({erreicht: "Noch keine erreichten Ziele", nicht_erreicht: "Keine nicht erreichten Ziele"})[zieleFilter()] || "Noch keine Ziele"}</td></tr>`;
   $("#g-faehigkeiten").innerHTML = (g.faehigkeiten || []).map(f => `<tr><td class="mono" style="width:200px">${esc(f.name)}</td><td>${esc(f.beschreibung)}</td></tr>`).join("")
     || '<tr><td class="muted">Noch keine Fähigkeiten</td></tr>';
   $("#g-evo").innerHTML = g.evolution.map(e => `<tr><td>${fmtTime(e.erstellt)}</td><td class="mono">${esc(e.key.split(":").pop())}</td>

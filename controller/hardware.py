@@ -174,6 +174,21 @@ def _klang(text: str) -> list[str]:
     return re.findall(r"[a-z0-9$]+", t)
 
 
+def weckwort_noetig(weckwort: str) -> bool:
+    """Ist ein Weckwort eingestellt? Dann ist nur Gesagtes MIT Weckwort an das System gerichtet – alles andere
+    (Radio, Fernseher, Gespräche im Raum) wird ignoriert."""
+    return any(w.strip() for w in (weckwort or "").split(","))
+
+
+def ohne_weckwort(text: str, weckwort: str) -> str:
+    """Text ohne das Weckwort (wörtlich oder gleich klingend) und ohne Satzzeichen davor: „Kyma, ja“ → „ja“."""
+    woerter = [w.strip().lower() for w in (weckwort or "").split(",") if w.strip()]
+    klaenge = [_klang(w) for w in woerter]
+    weg = lambda w: w.lower() in woerter or _klang(w) in klaenge      # noqa: E731
+    rest = re.sub(r"[\w'-]+", lambda m: "" if weg(m.group(0)) else m.group(0), text or "")
+    return re.sub(r"^[\W_]+", "", rest).strip()
+
+
 def weckwort_gefunden(text: str, weckwort: str) -> bool:
     """Kommt das Weckwort vor – wörtlich oder gleich klingend als ganzes Wort? Mehrere mit Komma trennen."""
     gehoert = _klang(text)
@@ -1212,8 +1227,10 @@ class HardwareHub:
             return
         if not text:
             return
-        await self._emit("mikrofon.transkript", {"text": text})
-        if weckwort_gefunden(text, self.cfg.mikrofon.weckwort):
+        angesprochen = weckwort_gefunden(text, self.cfg.mikrofon.weckwort)
+        await self._emit("mikrofon.transkript", {"text": text, "angesprochen": angesprochen,
+                                                 "weckwort_noetig": weckwort_noetig(self.cfg.mikrofon.weckwort)})
+        if angesprochen:
             await self._emit("mikrofon.weckwort", {"text": text, "weckwort": self.cfg.mikrofon.weckwort})
 
     async def _motion(self, staerke: float):

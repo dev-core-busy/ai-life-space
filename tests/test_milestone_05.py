@@ -15,7 +15,7 @@ import pytest
 import lifespace
 from controller.hardware import (HardwareConfig, HardwareError, KameraConfig, Lautsprecher, LautsprecherConfig,
                                  MikrofonConfig, STT, STTConfig, motion_score, pcm_to_wav, rms, to_pcm,
-                                 weckwort_gefunden)
+                                 ohne_weckwort, weckwort_gefunden, weckwort_noetig)
 from controller.llm import to_anthropic, to_openai
 from lifespace.client import Client, LifespaceError
 
@@ -162,6 +162,16 @@ def test_mehrere_und_mehrteilige_weckwoerter():
     assert not weckwort_gefunden("irgendetwas", "") and not weckwort_gefunden("irgendetwas", " , ")
 
 
+def test_weckwort_noetig_und_entfernen():
+    assert weckwort_noetig("Kyma") and weckwort_noetig("Kyma, jarvis")
+    assert not weckwort_noetig("") and not weckwort_noetig(" , ") and not weckwort_noetig(None)
+    assert ohne_weckwort("Kyma, ja", "Kyma") == "ja"
+    assert ohne_weckwort("Kima: nein 2", "Kyma") == "nein 2"                       # nach Gehör geschrieben
+    assert ohne_weckwort("ja, Kyma!", "Kyma") == "ja, !"
+    assert ohne_weckwort("Okay Jarwis, ok", "Kyma, jarvis") == "Okay , ok"
+    assert ohne_weckwort("Das Klima ist warm", "Kyma") == "Das Klima ist warm"
+
+
 def test_stt_openai():
     got = {}
 
@@ -226,6 +236,9 @@ def test_listening_events_and_wakeword(hw):
             time.sleep(0.2)
             topics = {e["topic"] for e in admin.call("events.recent", {"limit": 50})}
         assert {"mikrofon.sprache", "mikrofon.transkript", "mikrofon.weckwort"} <= topics
+        transkript = next(e for e in admin.call("events.recent", {"limit": 50}) if e["topic"] == "mikrofon.transkript")
+        assert transkript["von"] == "controller"
+        assert transkript["data"]["angesprochen"] is True and transkript["data"]["weckwort_noetig"] is True
     finally:
         admin.close()
 

@@ -25,7 +25,7 @@ from .cron import parse as parse_cron
 from .events import EventBus, EventError, matches as topic_matches
 from .gitstore import GitError, LifeSpaceGit
 from .lernstand import Lernstaende, LernstandError
-from .hardware import HardwareError, HardwareHub, pcm_to_wav
+from .hardware import HardwareError, HardwareHub, ohne_weckwort, pcm_to_wav
 from .internet import Blocked, InternetError, InternetProxy
 from .ipc import CallContext, RpcError, RpcServer
 from .llm import LLMError, LLMService, RateLimitExceeded
@@ -203,7 +203,7 @@ class Controller:
     def _gespraech_merken(self, event: dict):
         d = event.get("data") if isinstance(event.get("data"), dict) else {}
         text, von = str(d.get("text") or "")[:300], (event.get("von") or "").split("@")[0]
-        if event["topic"] == "mikrofon.transkript" and von == "controller" and (self._gespraechsstand() or {}).get("stand") != "denkt":
+        if event["topic"] == "mikrofon.transkript" and self._an_mich_gesprochen(event) and (self._gespraechsstand() or {}).get("stand") != "denkt":
             self._gespraech = {"stand": "gehoert", "text": text, "seit": event["ts"]}
         elif event["topic"] == "dialog.denkt" and von == "geist" and d.get("an") != "pruefstand":
             self._gespraech = {"stand": "denkt", "text": text, "seit": event["ts"]}
@@ -213,6 +213,13 @@ class Controller:
     def _gespraechsstand(self) -> dict | None:
         g = self._gespraech
         return g if g and time.time() - g["seit"] < self.GESPRAECH_ANZEIGE_S[g["stand"]] else None
+
+    @staticmethod
+    def _an_mich_gesprochen(event: dict) -> bool:
+        """Transkript vom Mikrofon des Controllers (nie von einem Skript nachgemacht), das an das System gerichtet ist:
+        mit Weckwort, wenn eins eingestellt ist – Radio und Fernsehen im Hintergrund zählen nicht."""
+        d = event.get("data") if isinstance(event.get("data"), dict) else {}
+        return event.get("von") == "controller" and (d.get("angesprochen") is True or not d.get("weckwort_noetig"))
 
     async def _on_event(self, event: dict):
         """Startet Skripte, deren Manifest-``ausloeser`` auf das Ereignis passt."""
@@ -224,9 +231,9 @@ class Controller:
                 log.exception("Gesprächsverlauf speichern")
         if event["topic"] in ("person.kommt", "person.da") and (event.get("von") or "").split("@")[0] == "anwesenheit":
             self.approvals.kontakt()                     # Mensch vor der Kamera: in Reichweite
-        if event["topic"] == "mikrofon.transkript":      # Sprache: Mensch in Reichweite, evtl. Freigabe-Antwort
-            self.approvals.kontakt()
-            text = str((event.get("data") or {}).get("text") or "")
+        if event["topic"] == "mikrofon.transkript" and self._an_mich_gesprochen(event):
+            self.approvals.kontakt()                     # Sprache: Mensch in Reichweite, evtl. Freigabe-Antwort
+            text = ohne_weckwort(str((event.get("data") or {}).get("text") or ""), self.cfg.hardware.mikrofon.weckwort)
             if await self.approvals.antwort_aus_text(text, "Sprache"):
                 await self._freigabe_bestaetigt(text)
         if self._start_block():
@@ -1140,7 +1147,11 @@ class Controller:
                     out.append({"key": k, **v})
             return out
         einsichten = sorted(sammle("einsicht:", 200), key=lambda e: -e.get("stimmen", 1))[:20]
-        ziele = sorted(sammle("ziel:", 500), key=lambda z: -z.get("erstellt", 0))[:20]
+        ziele = sammle("ziel:", 500)
+        filter_ = params.get("ziele_filter")             # vor dem Kürzen filtern, nicht nur unter den 20 neuesten
+        if filter_ in ("erreicht", "nicht_erreicht"):
+            ziele = [z for z in ziele if (z.get("status") == "erreicht") == (filter_ == "erreicht")]
+        ziele = sorted(ziele, key=lambda z: -(z.get("erstellt") if isinstance(z.get("erstellt"), (int, float)) else 0))[:20]
         evo = sorted(sammle("evo:strategie:", 200), key=lambda e: -e.get("erstellt", 0))[:15]
         return {"antrieb": g("selbst:antrieb"), "biografie": g("selbst:biografie"),
                 "offene_fragen": g("selbst:offene_fragen"), "bilanz": g("selbst:bilanz"),
