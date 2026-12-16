@@ -355,15 +355,18 @@ class Verbund:
                            | {"an": name})
         return {"id": nid, "faden": faden, "runde": runde, "ende": ende, "an": name}
 
-    async def wissen_holen(self, von: str, art: str, suche: str = "", name: str = "") -> dict:
+    async def wissen_holen(self, von: str, art: str, suche: str = "", name: str = "", faden=None) -> dict:
+        """Wissen eines Partners abfragen; ``faden`` ordnet die Abfrage einem Gespräch zu (nur für den Verlauf)."""
         partner, _ = self._bereit(von)
+        faden = _faden_id(faden)
         if art not in WISSEN_ARTEN:
             raise VerbundFehler(f"Unbekannte Art {art!r} (erlaubt: {', '.join(WISSEN_ARTEN)})")
         self._grenze_pruefen(partner, "wissen", "aus")
         self._benutzt()
-        erg = await self.anfrage(partner, "wissen", {"art": art, "suche": str(suche or "")[:200], "name": str(name or "")[:41]})
+        erg = await self.anfrage(partner, "wissen", {"art": art, "suche": str(suche or "")[:200], "name": str(name or "")[:41],
+                                                     **({"faden": faden} if faden else {})})
         self.store.verbund_add({"id": neue_id(), "ts": time.time(), "richtung": "aus", "partner": partner, "art": "wissen",
-                                "text": _wissen_text(art, suche, name, erg)})
+                                "text": _wissen_text(art, suche, name, erg), "faden": faden})
         return erg
 
     # -- Eingehend ----------------------------------------------------------------------------------------------
@@ -466,8 +469,14 @@ class Verbund:
         self._benutzt()
         erg = self.wissen(art, {"suche": str(d.get("suche") or "")[:200], "name": str(d.get("name") or "")[:41]})
         self.store.verbund_add({"id": neue_id(), "ts": time.time(), "richtung": "ein", "partner": partner, "art": "wissen",
-                                "text": _wissen_text(art, d.get("suche"), d.get("name"), erg)})
+                                "text": _wissen_text(art, d.get("suche"), d.get("name"), erg),
+                                "faden": _faden_id(d.get("faden"))})
         return erg
+
+
+def _faden_id(wert) -> str | None:
+    """Gesprächsfaden einer Wissensabfrage – nur eine gültige ID, sonst keiner."""
+    return wert if isinstance(wert, str) and ID_MUSTER.match(wert) else None
 
 
 def _wissen_text(art: str, suche, name, erg: dict) -> str:

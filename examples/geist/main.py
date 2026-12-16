@@ -468,6 +468,7 @@ abgeholt: deque = deque(maxlen=200)  # Antworten, die geist_fragen schon bekomme
 OFFEN_MAX = 50
 offen: dict = {}                   # id → Frage im Auftrag eines Menschen, deren Antwort nicht in der Wartezeit kam
 im_auftrag: dict = {"person": None}  # wer im Gespräch gerade etwas von mir will (für späte Antworten)
+im_faden: dict = {"id": None}        # Gespräch mit einem anderen Geist, in dem ich gerade nachschlage (für den Verlauf)
 RUECKFRAGEN_MAX = 10
 RUECKFRAGE_S = 24 * 3600            # so lange wartet die Frage eines anderen Geistes auf die Antwort meines Menschen
 
@@ -612,7 +613,7 @@ def geist_fragen(e: dict) -> str:
 def geist_wissen(e: dict) -> str:
     von, art = str(e.get("von") or "").strip(), str(e.get("art") or "einsichten").strip().lower()
     art = "faehigkeiten" if art.startswith("f") else "einsichten"
-    erg = lifespace.verbund.wissen(von, art, suche=str(e.get("suche") or ""))
+    erg = lifespace.verbund.wissen(von, art, suche=str(e.get("suche") or ""), faden=im_faden["id"])
     liste = erg.get("liste") if isinstance(erg.get("liste"), list) else []
     if not liste:
         return f"{von}: keine {'Fähigkeiten' if art == 'faehigkeiten' else 'Einsichten'} gefunden"
@@ -629,7 +630,7 @@ def wissen_uebernehmen(e: dict) -> str:
         return "Fehler: von (Name des anderen Geistes) angeben"
     if e.get("faehigkeit"):
         name = str(e["faehigkeit"]).strip()
-        erg = lifespace.verbund.wissen(von, "faehigkeit", name=name)
+        erg = lifespace.verbund.wissen(von, "faehigkeit", name=name, faden=im_faden["id"])
         if not isinstance(erg, dict) or not erg.get("code"):
             return f"{von} hat keine Fähigkeit {name!r}"
         lifespace.events.publish("faehigkeit.uebernehmen", {"name": name, "code": str(erg["code"]),
@@ -709,7 +710,12 @@ def verbund_gespraech(k: dict, st: dict):
         if not darf or str(plan.get("antwort") or "").strip() or aktion not in VERBUND_GESPRAECH_AKTIONEN:
             break
         eingabe = plan.get("eingabe")
-        getan.append(f"{aktion}({str(eingabe)[:150]}) → {werkzeug(aktion, eingabe)[:1500]}")
+        im_faden["id"] = str(d.get("faden") or "") or None
+        try:
+            beobachtung = werkzeug(aktion, eingabe)
+        finally:
+            im_faden["id"] = None
+        getan.append(f"{aktion}({str(eingabe)[:150]}) → {beobachtung[:1500]}")
     antwort = werkzeugtext_entfernen(str(plan.get("antwort") or "").strip())
     frage = str(plan.get("mensch") or "").strip()
     if frage:                                    # erst der Mensch, dann die Antwort (verbund_antworten)

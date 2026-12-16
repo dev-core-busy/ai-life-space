@@ -246,6 +246,11 @@ def test_wissen_austauschen(paar):
     arten = [e["text"] for e in aris.store.verbund_verlauf() if e["art"] == "wissen"]
     assert arten == ["Einsichten abgefragt (Suche „Bilder“): 1 Treffer", "Fähigkeit „tage_zwischen“ abgefragt"]
     assert aris.nachrichten() == []                  # Wissensabfragen stören den Geist nicht
+    # Abfrage aus einem Gespräch: beide Seiten ordnen sie dem Faden zu (Anzeige im Gespräch); Ungültiges wird verworfen
+    lauf(_mit(kyma, kyma.verbund.wissen_holen("ARIS", "einsichten", faden="ab" * 8)))
+    lauf(_mit(kyma, kyma.verbund.wissen_holen("ARIS", "einsichten", faden="<script>")))
+    faeden = [[e.get("faden") for e in inst.store.verbund_verlauf() if e["art"] == "wissen"][-2:] for inst in (kyma, aris)]
+    assert faeden == [["ab" * 8, None], ["ab" * 8, None]]
 
 
 def test_nicht_erreichbar(paar):
@@ -427,6 +432,21 @@ def test_rueckfrage_an_den_menschen(monkeypatch):
     # Veraltete Rückfragen verfallen
     gedaechtnis["verbund:rueckfragen"] = [{"partner": "ARIS", "id": "z" * 16, "frage": "?", "ts": time.time() - 2 * 86400}]
     assert mod.rueckfragen() == []
+
+
+def test_nachschlagen_im_gespraech_traegt_faden(monkeypatch):
+    mod, _ = _geist(monkeypatch)
+    abfragen = []
+    monkeypatch.setattr(mod.lifespace.verbund, "wissen", lambda von, art, suche="", name="", faden=None:
+                        abfragen.append(faden) or {"liste": [{"text": "Kurze Antworten wirken klarer."}]})
+    monkeypatch.setattr(mod.lifespace.verbund, "senden", lambda *a, **k: {"id": "1" * 16})
+    antworten = iter([{"aktion": "geist_wissen", "eingabe": {"von": "ARIS", "art": "einsichten"}},
+                      {"antwort": "Danke!", "beenden": True}])
+    monkeypatch.setattr(mod.kg, "frage_json", lambda *a, **k: next(antworten))
+    mod.verbund_gespraech(mod.kandidat(_verbund_ev(id="a" * 16, text="Was weißt du?", faden="c" * 16)), {})
+    assert abfragen == ["c" * 16] and mod.im_faden["id"] is None
+    mod.geist_wissen({"von": "ARIS"})                # außerhalb eines Gesprächs: ohne Faden
+    assert abfragen[-1] is None
 
 
 def _verbund_ev(**daten) -> dict:

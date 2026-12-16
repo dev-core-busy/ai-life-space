@@ -837,7 +837,8 @@ class Controller:
     async def _vb_wissen(self, ctx, params):
         try:
             return await self.verbund.wissen_holen(str(params.get("von") or ""), str(params.get("art") or "einsichten"),
-                                                   str(params.get("suche") or ""), str(params.get("name") or ""))
+                                                   str(params.get("suche") or ""), str(params.get("name") or ""),
+                                                   faden=params.get("faden"))
         except VerbundFehler as exc:
             raise self._vb_fehler(exc) from exc
 

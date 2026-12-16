@@ -27,6 +27,8 @@ def senden(an: str, text: str, antwort_auf: str | None = None, ende: bool = Fals
                                  60)
 
 
-def wissen(von: str, art: str = "einsichten", suche: str = "", name: str = "") -> dict:
-    """art: ``einsichten`` | ``faehigkeiten`` | ``faehigkeit`` (mit ``name``: Quelltext)."""
-    return default_client().call("verbund.wissen", {"von": von, "art": art, "suche": suche, "name": name}, 60)
+def wissen(von: str, art: str = "einsichten", suche: str = "", name: str = "", faden: str | None = None) -> dict:
+    """art: ``einsichten`` | ``faehigkeiten`` | ``faehigkeit`` (mit ``name``: Quelltext). ``faden``: Gespräch, zu dem
+    die Abfrage gehört (erscheint dann im Verlauf in diesem Gespräch)."""
+    return default_client().call("verbund.wissen", {"von": von, "art": art, "suche": suche, "name": name,
+                                                    **({"faden": faden} if faden else {})}, 60)
