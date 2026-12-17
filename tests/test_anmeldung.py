@@ -163,6 +163,7 @@ def test_gast_konto_und_sitzungen(tmp_path):
         anm.setze_gast_passwort("kurz")
     anm.setze_gast_passwort("gast-passwort")
     assert anm.anmelden(" gast ", "gast-passwort") == "gast" and anm.anmelden("admin", "geheim-123") == "admin"
+    assert anm.anmelden("Gast", "gast-passwort") == "gast" and anm.anmelden("Admin", "geheim-123") == "admin"
     assert anm.anmelden("gast", "geheim-123") is None and anm.anmelden("admin", "gast-passwort") is None
     assert anm.anmelden("jemand", "geheim-123") is None and anm.anmelden(None, "x") is None
     g, a = anm.neue_sitzung("gast"), anm.neue_sitzung()

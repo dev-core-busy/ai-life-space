@@ -107,7 +107,7 @@ class Anmeldung:
         log.info("Gast-Zugang entfernt")
 
     def pruefe_benutzer(self, benutzer) -> bool:
-        return isinstance(benutzer, str) and hmac.compare_digest(benutzer.strip().encode(), BENUTZER.encode())
+        return isinstance(benutzer, str) and hmac.compare_digest(benutzer.strip().lower().encode(), BENUTZER.encode())
 
     @staticmethod
     def _passt(d: dict | None, passwort) -> bool:
@@ -127,7 +127,7 @@ class Anmeldung:
         """Rolle (``admin`` | ``gast``) bei passendem Benutzer und Passwort, sonst None."""
         if not isinstance(benutzer, str):
             return None
-        name = benutzer.strip().encode()
+        name = benutzer.strip().lower().encode()      # Handytastaturen schreiben „Gast“ groß
         if hmac.compare_digest(name, BENUTZER.encode()):
             return BENUTZER if self.pruefe_passwort(passwort) else None
         if hmac.compare_digest(name, GAST.encode()):

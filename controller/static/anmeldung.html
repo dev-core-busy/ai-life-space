@@ -52,7 +52,7 @@ async function start() {
   if (s.angemeldet) { location.reload(); return; }
   einrichten = !s.eingerichtet;
   $("#felder").style.display = "grid"; $("#felder").style.gap = "10px";
-  $("#felder").innerHTML = `<label for="benutzer">Benutzer</label><input id="benutzer" autocomplete="username" required>` +
+  $("#felder").innerHTML = `<label for="benutzer">Benutzer</label><input id="benutzer" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required>` +
     (einrichten ? `
     <p>Erste Anmeldung: Bitte ein Passwort festlegen.</p>
     <label for="pw">Neues Passwort (mind. 8 Zeichen)</label><input id="pw" type="password" autocomplete="new-password" minlength="8" required>
