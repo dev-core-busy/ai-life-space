@@ -224,11 +224,14 @@ class Entwicklung:
     def fragen_waehlen(self, n: int) -> list[dict]:
         grenze = time.time() - ERINNERUNG_ALTER_S
         kandidaten = []
+        erz = self.store.mem_get(SHARED, "selbst:erziehung")      # vom Erzieher schon geübt → Prüfung wäre verraten
+        geuebt = {t for t in (erz.get("geuebt") or [] if isinstance(erz, dict) else []) if _zahl(t) is not None}
         for e in self.store.dialog(self.store.DIALOG_MAX):
             d = _obj(e.get("data"))
             text = str(d.get("text") or "")
             if (e.get("topic") == "dialog.eingabe" and e.get("ts", 0) < grenze and len(text) >= 25
-                    and d.get("von") not in ("pruefstand", "geist") and not d.get("freigabe_antwort")
+                    and d.get("von") not in kognition.KEINE_PERSONEN and not d.get("freigabe_antwort")
+                    and e.get("ts") not in geuebt
                     and len(kognition.stichwoerter(text, 8)) >= 2):
                 kandidaten.append({"ts": e["ts"], "von": str(d.get("von") or e.get("von") or "admin"), "text": text})
         random.shuffle(kandidaten)

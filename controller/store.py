@@ -104,6 +104,14 @@ CREATE TABLE IF NOT EXISTS verbund (
     daten TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS verbund_id ON verbund (id);
+CREATE TABLE IF NOT EXISTS erziehung (
+    nr INTEGER PRIMARY KEY,
+    sitzung TEXT NOT NULL,
+    ts REAL NOT NULL,
+    rolle TEXT NOT NULL,
+    text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS erziehung_sitzung ON erziehung (sitzung);
 """
 SHARED = "_geteilt"
 MAX_VALUE = 1024 * 1024
@@ -533,6 +541,19 @@ class Store:
             args.append(faden)
         rows = self._q(sql + " ORDER BY nr DESC LIMIT ?", (*args, max(1, min(int(limit), self.VERBUND_MAX))))
         return [self._verbund_zeile(z) for z in reversed(rows)]
+
+    # -- Erziehung: Sitzungen des KI-Erziehers mit dem Geist (controller/erziehung.py) – nie im Dialog -------------
+    ERZIEHUNG_MAX = 5000
+
+    def erziehung_add(self, sitzung: str, rolle: str, text: str):
+        with self._lock:
+            self._db.execute("INSERT INTO erziehung (sitzung, ts, rolle, text) VALUES (?,?,?,?)",
+                             (sitzung, time.time(), rolle, str(text)[:8000]))
+            self._db.execute("DELETE FROM erziehung WHERE nr <= (SELECT MAX(nr) FROM erziehung) - ?", (self.ERZIEHUNG_MAX,))
+
+    def erziehung_nachrichten(self, sitzung: str) -> list[dict]:
+        rows = self._q("SELECT ts, rolle, text FROM erziehung WHERE sitzung = ? ORDER BY nr", (str(sitzung),))
+        return [{"ts": ts, "rolle": rolle, "text": text} for ts, rolle, text in rows]
 
     # -- Leinwände: vom Geist gezeichnete, interaktive Darstellungen im Chat (controller/leinwand.py) -------
     LEINWAND_MAX = 300                    # älteste fallen mitsamt Nachrichten weg

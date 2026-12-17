@@ -165,6 +165,9 @@ runden_max = 6                # Nachrichten je Gesprächsfaden (beide Seiten zus
 
 [geist]
 eigene_ziele_pro_tag = 10   # selbst gesetzte Ziele je Tag (Schutz vor Rückkopplung; Ziele vom Menschen zählen nicht)
+erzieher = false            # KI-Erzieher übt mit dem Geist, wenn kein Mensch da ist (tagsüber, aktives LLM)
+erzieher_sitzungen_pro_tag = 2
+erzieher_wechsel = 5        # Nachrichten des Erziehers je Sitzung
 
 [freigabe]
 # Human-in-the-Loop: kritische Aktionen warten auf "Erlauben" in der Oberfläche.

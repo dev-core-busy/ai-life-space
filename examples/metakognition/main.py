@@ -47,6 +47,12 @@ def brier(p_roh: float, ok: bool, quelle: str, p_kal: float | None = None):
         lifespace.events.publish("reflexion.anstoss", {"grund": "fehlkalibrierung"})
 
 
+def quelle_fuer(person) -> str:
+    """Nur Gespräche mit Menschen zählen als „dialog“ (daran misst der Controller Bezug und Perspektive) –
+    Übungen mit dem KI-Erzieher und Fragen des Prüfstands laufen unter eigener Quelle (0.11.40)."""
+    return f"dialog:{person}" if person in kg.INTERNE_PARTNER else "dialog"
+
+
 def antwort_bewerten(d: dict):
     urteil = kg.frage_json(
         f"Frage von {d.get('an')}: {d.get('auf')}\nMeine Antwort: {d.get('text')}\n\n"
@@ -56,8 +62,9 @@ def antwort_bewerten(d: dict):
         p = max(0.0, min(1.0, float((urteil or {}).get("gewissheit"))))
     except (TypeError, ValueError):
         return
-    pk = kalibrierung.kalibriert(p, "dialog")
-    offen[str(d.get("an"))] = {"p": p, "pk": pk, "antwort": str(d.get("text"))[:800], "zeit": time.time()}
+    quelle = quelle_fuer(str(d.get("an")))
+    pk = kalibrierung.kalibriert(p, quelle)
+    offen[str(d.get("an"))] = {"p": p, "pk": pk, "antwort": str(d.get("text"))[:800], "zeit": time.time(), "q": quelle}
     zustand(gewissheit=pk, gewissheit_roh=p, grund=str((urteil or {}).get("grund", ""))[:300])
 
 
@@ -71,7 +78,7 @@ def rueckmeldung(d: dict):
         "Zeigt diese Reaktion, dass meine Antwort falsch, unpassend oder missverstanden war? "
         '{"fehler": true|false, "eindeutig": true|false}', {})
     if isinstance(urteil, dict) and urteil.get("eindeutig"):
-        brier(vorher["p"], not bool(urteil.get("fehler")), "dialog", vorher.get("pk"))
+        brier(vorher["p"], not bool(urteil.get("fehler")), vorher.get("q") or quelle_fuer(person), vorher.get("pk"))
 
 
 SELBSTPRUEFUNG_S = 1800

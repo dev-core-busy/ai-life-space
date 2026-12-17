@@ -161,6 +161,14 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **KI-Erzieher (0.11.40):** Wer nicht den ganzen Tag beim Geist sitzen kann, schaltet unter Konfiguration → System →
+  Geist den Erzieher ein. Er ist eine Rolle des aktiven LLM, die der Controller führt: tagsüber, höchstens einige kurze
+  Sitzungen am Tag, nur wenn kein Mensch da ist und das LLM-Kontingent der Stunde zu weniger als der Hälfte genutzt ist.
+  Er übt an der nächsten offenen Entwicklungsstufe (Handlungsfolgen vorhersagen, Anliegen erkennen, Reaktionen
+  einschätzen, Erinnern an echten älteren Gesprächen, Vorhaben durchhalten), gibt ehrliche Rückmeldung und merkt sich, wo
+  die nächste Sitzung anknüpft. Er ist nicht der Mensch: Stufen, die den Menschen brauchen, zählen weiter nur mit ihm,
+  Vorgaben legt nur der Mensch fest, und die Sitzungen stehen nicht im Dialog, sondern unter Geist → Erziehung (dort
+  auch „Sitzung jetzt starten“). Geübte Gespräche nimmt die Erinnerungsprüfung danach nicht mehr dran.
 - **Ein Mensch, ein Eintrag (0.11.39):** Der Geist merkt sich alles über den Menschen unter dessen Namen – Chat
   („mensch“), Sprache ohne Gesicht („stimme“) und andere Schreibweisen zeigen auf die bekannte Person (am häufigsten
   gesehenes benanntes Gesicht); verstreute Altbestände führt er selbst zusammen (archiviert, nichts gelöscht). Der

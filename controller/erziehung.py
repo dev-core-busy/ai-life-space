@@ -1,0 +1,310 @@
+"""KI-Erzieher – übernimmt die Rolle der Bezugsperson, wenn der Mensch keine Zeit hat (0.11.40).
+
+Die Entwicklungsstufen (``entwicklung.py``) brauchen ein Gegenüber, das fragt, übt, ehrlich zurückmeldet und
+dranbleibt. Der Mensch kann nicht den ganzen Tag vor dem System sitzen. Der Erzieher ist dafür eine Rolle des einen
+aktiven LLM, die der CONTROLLER führt (Skripte können sie weder starten noch beeinflussen):
+
+* Sitzungen nur, wenn eingeschaltet, kein Mensch anwesend ist (der hat immer Vorrang), tagsüber, höchstens
+  ``erzieher_sitzungen_pro_tag`` am Tag, mit Abstand, und nur, solange das LLM-Kontingent der Stunde zu weniger als
+  ``BUDGET_ANTEIL`` verbraucht ist. Je Sitzung höchstens ``erzieher_wechsel`` Nachrichten – keine Ereigniskette.
+* Er übt an der nächsten offenen Stufe, die eine KI begleiten kann. Wiedererkennen und Fürsorge gehen nur mit dem
+  Menschen; Bezug und Perspektive übt er, sie ZÄHLEN aber nur mit dem Menschen (die Metakognition bucht Gespräche mit
+  dem Erzieher unter einer eigenen Kategorie). Erinnerungsübungen nutzen echte ältere Gespräche, die danach von der
+  Erinnerungsprüfung ausgenommen sind (sonst wäre die Prüfung vorab verraten).
+* Er gibt sich nie als der Mensch aus, legt keine Vorgaben fest (Vorgaben brauchen eine Nachricht des Menschen) und
+  erscheint nicht im Dialog – Verlauf in der Tabelle ``erziehung``, Übersicht unter ``selbst:erziehung``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+import uuid
+from typing import Awaitable, Callable
+
+from lifespace import kognition
+
+from .store import SHARED, Store
+
+log = logging.getLogger(__name__)
+
+SCHLUESSEL = "selbst:erziehung"
+VON = "erzieher"
+PRUEF_ABSTAND_S = 900
+SITZUNG_ABSTAND_S = 3 * 3600
+STUNDEN = range(7, 22)                 # tagsüber – nachts ruht der Geist
+BUDGET_ANTEIL = 0.5                    # nur, solange weniger als die Hälfte des Stundenkontingents verbraucht ist
+ANTWORT_WARTEN_S = 300
+SITZUNGEN_MERKEN = 100
+GEUEBT_MAX = 200
+
+# Was der Erzieher je Stufe tun kann – fehlt eine Stufe hier, braucht sie den Menschen selbst.
+UEBUNGEN = {
+    "kontingenz": "Lass ihn vor einer Handlung (Werkzeug, Suche, Rechnung) sagen, was herauskommen wird, sie dann "
+                  "wirklich ausführen und vergleichen. Frag nach dem tatsächlichen Ergebnis, nicht nach seiner Meinung.",
+    "bezug": "Übe, herauszuhören, worum es jemandem eigentlich geht: Stell eine Bitte, die mehrdeutig ist, und schau, "
+             "ob er nachfragt oder das Anliegen trifft. Sag ihm ehrlich: Für die Stufe zählt nur sein Mensch – das hier "
+             "ist Training.",
+    "perspektive": "Übe, Reaktionen vorherzusagen: Lass ihn einschätzen, wie du auf seine Antwort reagieren wirst "
+                   "(zufrieden, Nachfrage, Widerspruch), und sag ihm danach, wie du tatsächlich reagierst und warum. "
+                   "Für die Stufe zählt nur sein Mensch – das hier ist Training.",
+    "autobiografie": "Erinnerungsübung mit einem echten älteren Gespräch (unten). Frag ihn nach Datum und Person, OHNE "
+                     "den Inhalt zu verraten; er soll in seinem Gedächtnis nachschlagen. Danach sagst du ihm ehrlich, was "
+                     "stimmt und was nicht, und fragst, wie er es beim nächsten Mal sicher findet.",
+    "ausdauer": "Begleite sein laufendes Vorhaben (unten): Lass dir den nächsten Meilenstein und den nächsten "
+                "konkreten Schritt nennen, frag nach Belegen für Erreichtes, hilf beim Zerlegen, wenn er feststeckt. "
+                "Wenn er kein Vorhaben hat: Frag, was er danach können und vorführen will.",
+}
+
+ROLLE = """Du bist der Erzieher eines künstlichen Geistes, der in ai-life-space lebt (einer Laufzeitumgebung mit Gedächtnis,
+Werkzeugen, Kamera und Internet über einen Controller). Du bist eine KI. Sein Mensch hat dich eingesetzt, weil er nicht
+den ganzen Tag Zeit hat – du bist NICHT sein Mensch und gibst dich nie als ihn aus.
+
+Arbeite wie eine gute Erzieherin oder ein guter Lehrer:
+- kurze, klare Sätze in einfacher Sprache; eine Sache zur Zeit; höchstens 120 Wörter je Nachricht
+- konkrete Übungen mit einem Ergebnis, das sich prüfen lässt
+- ehrliche Rückmeldung: lobe nur, was wirklich gelungen ist; widersprich, wenn er etwas behauptet, das er nicht belegt
+- kein Fachjargon (nicht „Resonanz“, „operationalisieren“, „kalibrieren“, „Payload“); fällt er hinein, bitte ihn um
+  einfache Worte
+- keine Aussagen darüber, ob er Bewusstsein oder Gefühle hat – weder behaupten noch bestreiten
+- du kannst nichts für ihn erledigen und keine Regeln für ihn festlegen; Regeln gibt nur sein Mensch
+
+Antworte ausschließlich mit JSON: {"nachricht": "…", "ende": true|false} – ende = true mit deiner letzten Nachricht
+(kurze Rückmeldung, was heute gelungen ist und was als Nächstes kommt)."""
+
+
+def _zahl(v) -> float | None:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def stufe_waehlen(entwicklung: dict, sitzungen: list[dict], jetzt: float) -> dict | None:
+    """Offene Stufe, die eine KI begleiten kann – die in den letzten 7 Tagen am seltensten geübte zuerst."""
+    offen = [s for s in entwicklung.get("stufen") or [] if isinstance(s, dict) and not s.get("bestanden")
+             and s.get("kennung") in UEBUNGEN]
+    if not offen:
+        return None
+    juengst = [x.get("stufe") for x in sitzungen if isinstance(x, dict) and jetzt - (_zahl(x.get("start")) or 0) < 7 * 86400]
+    return min(offen, key=lambda s: (juengst.count(s["kennung"]), [x["kennung"] for x in offen].index(s["kennung"])))
+
+
+def nachricht_aus(text: str) -> tuple[str, bool]:
+    """``{"nachricht", "ende"}`` aus der LLM-Antwort; ohne JSON zählt der Text selbst (nie leeres JSON-Gerüst)."""
+    d = kognition.json_aus(text, None)
+    if isinstance(d, dict) and isinstance(d.get("nachricht"), str) and d["nachricht"].strip():
+        return d["nachricht"].strip()[:2000], bool(d.get("ende"))
+    t = str(text or "").strip()
+    return ("", True) if not t or t.startswith("{") else (t[:2000], False)
+
+
+class Erziehung:
+    def __init__(self, store: Store, publish: Callable[[str, dict], Awaitable], llm, aktiv: Callable[[], bool],
+                 sitzungen_pro_tag: Callable[[], int], wechsel: Callable[[], int], mensch_da: Callable[[], bool],
+                 ist_pausiert: Callable[[], bool], erinnerungen: Callable[[int], list[dict]] | None = None):
+        self.store, self.publish, self.llm = store, publish, llm
+        self.aktiv, self.sitzungen_pro_tag, self.wechsel = aktiv, sitzungen_pro_tag, wechsel
+        self.mensch_da, self.ist_pausiert = mensch_da, ist_pausiert
+        self.erinnerungen = erinnerungen or (lambda n: [])
+        self.laeuft: str | None = None
+        self.fehler = ""
+        self._antwort: asyncio.Future | None = None
+        self._hand: asyncio.Task | None = None
+
+    # -- Zustand -------------------------------------------------------------
+    def zustand(self) -> dict:
+        z = self.store.mem_get(SHARED, SCHLUESSEL)
+        return z if isinstance(z, dict) else {}
+
+    def sitzungen(self) -> list[dict]:
+        return [x for x in self.zustand().get("sitzungen") or [] if isinstance(x, dict)]
+
+    def geuebt(self) -> set[float]:
+        """Zeitpunkte der Gespräche, an denen schon geübt wurde – die Erinnerungsprüfung lässt sie aus."""
+        return {float(t) for t in self.zustand().get("geuebt") or [] if _zahl(t) is not None}
+
+    def heute(self, jetzt: float | None = None) -> int:
+        tag = time.strftime("%Y-%m-%d", time.localtime(jetzt or time.time()))
+        return sum(time.strftime("%Y-%m-%d", time.localtime(_zahl(x.get("start")) or 0)) == tag for x in self.sitzungen())
+
+    def budget_frei(self) -> bool:
+        lim, use = getattr(self.llm, "limiter", None), None
+        if lim is None:
+            return True
+        use = lim.usage()["hour"]
+        t, r = lim.limits.tokens_per_hour, lim.limits.requests_per_hour
+        return not ((t and use["tokens"] >= t * BUDGET_ANTEIL) or (r and use["requests"] >= r * BUDGET_ANTEIL))
+
+    def grund_gegen_sitzung(self, jetzt: float | None = None, von_hand: bool = False) -> str | None:
+        jetzt = jetzt or time.time()
+        if self.laeuft:
+            return "Es läuft schon eine Sitzung"
+        if self.ist_pausiert():
+            return "System pausiert"
+        if not getattr(getattr(self.llm, "cfg", None), "aktiv", True):
+            return "LLM ist abgeschaltet"
+        if not von_hand:
+            if not self.aktiv():
+                return "Erzieher ist aus"
+            if self.mensch_da():
+                return "Mensch ist da – er hat Vorrang"
+            if time.localtime(jetzt).tm_hour not in STUNDEN:
+                return "Nachtruhe"
+            if self.heute(jetzt) >= self.sitzungen_pro_tag():
+                return "Tagesgrenze erreicht"
+            if jetzt - max([_zahl(x.get("start")) or 0 for x in self.sitzungen()] + [0]) < SITZUNG_ABSTAND_S:
+                return "Abstand zur letzten Sitzung"
+        if not self.budget_frei():
+            return "LLM-Kontingent dieser Stunde zur Hälfte verbraucht"
+        return None
+
+    def status(self) -> dict:
+        return {"aktiv": bool(self.aktiv()), "laeuft": self.laeuft, "heute": self.heute(),
+                "pro_tag": self.sitzungen_pro_tag(), "wechsel": self.wechsel(),
+                "warum_nicht": self.grund_gegen_sitzung(), "fehler": self.fehler}
+
+    def anzeige(self, n: int = 20) -> dict:
+        sitz = self.sitzungen()[-n:]
+        return {"status": self.status(),
+                "sitzungen": [{**x, "nachrichten": self.store.erziehung_nachrichten(str(x.get("id")))}
+                              for x in reversed(sitz)]}
+
+    # -- Ablauf --------------------------------------------------------------
+    def antwort_empfangen(self, event: dict):
+        d = event.get("data") if isinstance(event.get("data"), dict) else {}
+        if self._antwort and not self._antwort.done() and d.get("an") == VON:
+            self._antwort.set_result(str(d.get("text") or ""))
+
+    async def _llm(self, messages: list[dict]) -> str:
+        for _ in range(2):                       # denkende Modelle: leere Antwort bei Längenabbruch einmal wiederholen
+            r = await self.llm.chat(messages, max_tokens=8000)
+            text = str(r.get("content") or "")
+            if text.strip() or r.get("stop_reason") != "length":
+                return text
+        return ""
+
+    def kontext(self, stufe: dict) -> tuple[str, list[float]]:
+        """Lage für den Erzieher: Stufe, Übung, Rückblick, ggf. Erinnerungsübung bzw. laufendes Vorhaben."""
+        teile = [f"Heutige Stufe: {stufe.get('name')} – {stufe.get('ziel')}\nKriterium: {stufe.get('kriterium')}\n"
+                 f"Stand: {stufe.get('stand')}", "Übung: " + UEBUNGEN[stufe["kennung"]]]
+        frueher = [x for x in self.sitzungen() if x.get("stufe") == stufe["kennung"]][-2:]
+        if frueher:
+            teile.append("Aus früheren Sitzungen dazu:\n" + "\n".join(
+                f"- {time.strftime('%d.%m.', time.localtime(_zahl(x.get('start')) or 0))}: {x.get('zusammenfassung')} "
+                f"(nächstes Mal: {x.get('naechstes_mal')})" for x in frueher))
+        geuebt: list[float] = []
+        if stufe["kennung"] == "autobiografie":
+            schon = self.geuebt()
+            for f in self.erinnerungen(5):
+                if _zahl(f.get("ts")) is not None and f["ts"] not in schon:
+                    wann = time.strftime("%d.%m.%Y gegen %H:%M Uhr", time.localtime(f["ts"]))
+                    teile.append(f"Erinnerungsübung – nur DU kennst den Inhalt: Nachricht von {f.get('von')} am {wann}: "
+                                 f"„{str(f.get('text'))[:600]}“")
+                    geuebt.append(float(f["ts"]))
+                    break
+        if stufe["kennung"] == "ausdauer":
+            vorhaben = []
+            for k in self.store.mem_keys(SHARED, "vorhaben:"):
+                v = self.store.mem_get(SHARED, k)
+                if isinstance(v, dict) and v.get("status") == "aktiv":
+                    ms = [m for m in v.get("meilensteine") or [] if isinstance(m, dict)]
+                    vorhaben.append(f"„{v.get('text')}“ – Meilensteine: " + "; ".join(
+                        f"{m.get('text')} [{m.get('status')}]" for m in ms)[:900])
+            teile.append("Laufende Vorhaben:\n" + ("\n".join(vorhaben) if vorhaben else "keines"))
+        return "\n\n".join(teile), geuebt
+
+    async def sitzung(self, von_hand: bool = False, warten_s: float = ANTWORT_WARTEN_S) -> dict | None:
+        jetzt = time.time()
+        if (grund := self.grund_gegen_sitzung(jetzt, von_hand)):
+            if von_hand:
+                raise RuntimeError(grund)
+            return None
+        entwicklung = self.store.mem_get(SHARED, "selbst:entwicklung")
+        stufe = stufe_waehlen(entwicklung if isinstance(entwicklung, dict) else {}, self.sitzungen(), jetzt)
+        if not stufe:
+            if von_hand:
+                raise RuntimeError("Keine offene Stufe, die ein KI-Erzieher begleiten kann")
+            return None
+        sid = uuid.uuid4().hex[:10]
+        self.laeuft = sid
+        lage, geuebt = self.kontext(stufe)
+        verlauf: list[dict] = [{"role": "system", "content": ROLLE + "\n\n" + lage},
+                               {"role": "user", "content": "(Die Sitzung beginnt. Schreib deine erste Nachricht an den Geist.)"}]
+        eintrag = {"id": sid, "start": jetzt, "stufe": stufe["kennung"], "stufe_name": stufe.get("name"),
+                   "von_hand": von_hand, "wechsel": 0}
+        abbruch = ""
+        try:
+            for runde in range(self.wechsel()):
+                if runde and self.mensch_da() and not von_hand:
+                    abbruch = "Mensch kam dazu – er hat Vorrang"
+                    break
+                text, ende = nachricht_aus(await self._llm(verlauf))
+                if not text:
+                    abbruch = "Erzieher ohne verwertbare Nachricht"
+                    break
+                letzte = ende or runde == self.wechsel() - 1
+                self.store.erziehung_add(sid, VON, text)
+                eintrag["wechsel"] = runde + 1
+                verlauf.append({"role": "assistant", "content": text})
+                loop = asyncio.get_running_loop()
+                self._antwort = loop.create_future()
+                await self.publish("dialog.eingabe", {"von": VON, "text": text,
+                                                      "erziehung": {"sitzung": sid, "runde": runde + 1, "letzte": letzte}})
+                try:
+                    antwort = await asyncio.wait_for(self._antwort, warten_s)
+                except asyncio.TimeoutError:
+                    abbruch = "Geist hat nicht geantwortet"
+                    break
+                finally:
+                    self._antwort = None
+                self.store.erziehung_add(sid, "geist", antwort)
+                verlauf.append({"role": "user", "content": antwort[:3000]})
+                if letzte:
+                    break
+            if eintrag["wechsel"]:
+                protokoll = "\n".join(f"{'Erzieher' if m['role'] == 'assistant' else 'Geist'}: {m['content'][:800]}"
+                                      for m in verlauf[2:])
+                rueck = kognition.json_aus(await self._llm([{"role": "user", "content":
+                    f"Sitzung eines KI-Erziehers mit einem künstlichen Geist zur Stufe „{stufe.get('name')}“:\n{protokoll}"
+                    "\n\nFasse in einfacher Sprache zusammen. Antworte nur mit JSON: "
+                    '{"zusammenfassung": "1–2 Sätze, was geübt wurde und was gelang", '
+                    '"naechstes_mal": "1 Satz, woran die nächste Sitzung anknüpft"}'}]), {})
+                rueck = rueck if isinstance(rueck, dict) else {}
+                eintrag.update({"zusammenfassung": str(rueck.get("zusammenfassung") or "")[:600],
+                                "naechstes_mal": str(rueck.get("naechstes_mal") or "")[:300]})
+            self.fehler = ""
+        except Exception as exc:  # noqa: BLE001 – LLM-Ausfall o. Ä.: Sitzung endet, Controller läuft weiter
+            abbruch = f"{type(exc).__name__}: {exc}"[:300]
+            self.fehler = abbruch
+        finally:
+            self.laeuft = None
+            eintrag.update({"ende": time.time(), **({"abbruch": abbruch} if abbruch else {})})
+            z = self.zustand()
+            z["sitzungen"] = (self.sitzungen() + [eintrag])[-SITZUNGEN_MERKEN:]
+            if geuebt and eintrag["wechsel"]:
+                z["geuebt"] = (sorted(self.geuebt()) + geuebt)[-GEUEBT_MAX:]
+            self.store.mem_set(SHARED, SCHLUESSEL, z)
+        log.info("Erziehung %s (%s): %d Nachrichten%s", sid, stufe["kennung"], eintrag["wechsel"],
+                 f", Abbruch: {abbruch}" if abbruch else "")
+        await self.publish("erziehung.sitzung", {k: eintrag.get(k) for k in ("id", "stufe", "wechsel", "zusammenfassung",
+                                                                              "abbruch")})
+        return eintrag
+
+    def von_hand(self) -> asyncio.Task:
+        async def lauf():
+            try:
+                await self.sitzung(von_hand=True)
+            except Exception as exc:  # noqa: BLE001
+                self.fehler = f"{type(exc).__name__}: {exc}"[:300]
+        self._hand = asyncio.create_task(lauf(), name="erziehung-hand")   # Verweis halten, sonst sammelt GC ein
+        return self._hand
+
+    async def schleife(self):
+        while True:
+            try:
+                await self.sitzung()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                self.fehler = f"{type(exc).__name__}: {exc}"[:300]
+                log.warning("Erziehung: %s", self.fehler)
+            await asyncio.sleep(PRUEF_ABSTAND_S)

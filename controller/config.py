@@ -118,7 +118,8 @@ class SandboxConfig:
         self.nice = min(self.nice, 19)
 
 
-GEIST_FIELDS = ("eigene_ziele_pro_tag", "semantische_suche", "innensicht")
+GEIST_FIELDS = ("eigene_ziele_pro_tag", "semantische_suche", "innensicht", "erzieher", "erzieher_sitzungen_pro_tag",
+                "erzieher_wechsel")
 
 
 @dataclass
@@ -128,9 +129,20 @@ class GeistConfig:
     eigene_ziele_pro_tag: int = 10        # selbst gesetzte Ziele je Tag (Schutz vor Rückkopplungsschleifen)
     semantische_suche: bool = True        # Gedächtnissuche auch nach Bedeutung (lokales Einbettungsmodell, ~135 MB)
     innensicht: bool = False              # Innensicht-Kern (Qwen2.5-0.5B, ~1 GB Modell + ~1 GB Umgebung, ~1,3 GB RAM)
+    erzieher: bool = False                # KI-Erzieher übernimmt die Bezugsperson-Rolle, wenn kein Mensch da ist
+    erzieher_sitzungen_pro_tag: int = 2
+    erzieher_wechsel: int = 5             # Nachrichten des Erziehers je Sitzung
 
     def __post_init__(self):
-        for feld in ("semantische_suche", "innensicht"):
+        for feld, lo, hi in (("erzieher_sitzungen_pro_tag", 0, 12), ("erzieher_wechsel", 1, 12)):
+            try:
+                wert = int(getattr(self, feld))
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{feld} muss eine ganze Zahl sein") from exc
+            if not lo <= wert <= hi:
+                raise ValueError(f"{feld} muss zwischen {lo} und {hi} liegen")
+            setattr(self, feld, wert)
+        for feld in ("semantische_suche", "innensicht", "erzieher"):
             wert = getattr(self, feld)
             if isinstance(wert, str):
                 wert = wert.strip().lower() in ("1", "true", "ja", "an", "on")

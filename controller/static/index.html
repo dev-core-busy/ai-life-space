@@ -135,7 +135,7 @@
   .treffer-hinten mark.treffer { color: transparent; }
   #g-vorgaben .erfuellung-zahl { font-size: 12px; font-variant-numeric: tabular-nums; }
   #g-vorgaben .begruendung { font-size: 12px; }
-  .unterinhalt:has(> :is(#p-personen, #p-indikatoren, #p-selbstbild, #p-entwicklung, #p-moeglichkeiten, #p-innensicht).aktiv) > .geist-suche { display: none; }
+  .unterinhalt:has(> :is(#p-personen, #p-indikatoren, #p-selbstbild, #p-entwicklung, #p-erziehung, #p-moeglichkeiten, #p-innensicht).aktiv) > .geist-suche { display: none; }
   .stufen { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
   .stufen li { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
   .stufen li.naechste { border-color: var(--accent); }
@@ -432,6 +432,15 @@
       <ol class="stufen" id="g-entw"></ol>
       <div id="g-entw-erinnerung" style="margin-top:10px"></div>
     </div>
+    <div class="panel" id="p-erziehung" data-menue="Erziehung">
+      <h2>Erziehung</h2>
+      <div class="muted">Ein KI-Erzieher übt mit dem Geist an der nächsten Entwicklungsstufe, wenn du nicht da bist – tagsüber, in kurzen
+        Sitzungen, mit Tagesgrenze. Er ist nicht du: Stufen, die dich brauchen, zählen weiter nur mit dir, und Regeln legst nur du fest.
+        Einschalten unter Konfiguration → System → Geist.</div>
+      <div class="row" style="margin-top:8px"><button class="btn" id="g-erz-start">Sitzung jetzt starten</button>
+        <span class="muted" id="g-erz-status"></span></div>
+      <div id="g-erz" style="margin-top:8px"></div>
+    </div>
     <div class="panel" id="p-moeglichkeiten" data-menue="Möglichkeiten">
       <h2>Möglichkeiten</h2>
       <div class="muted">Was der Geist über den Controller tun kann – so steht es in jedem Plan. Gemessen vom Controller, alle 10 Minuten.
@@ -659,6 +668,12 @@
             title="Findet Erinnerungen auch, wenn sie andere Wörter benutzen (lokales Modell multilingual-e5-small, einmalig ~135 MB, keine Tokens). Aus = nur Stichwortsuche.">
           <label>Innensicht-Kern</label><input name="innensicht" type="checkbox"
             title="Kleines offenes Modell (Qwen2.5-0.5B) für Affekt aus Aktivierungen, Introspektionstests und nächtliches Lernen in Gewichten. Einmalig ~1 GB Modell und ~1 GB Laufzeit (torch), im Betrieb ~1,3 GB Arbeitsspeicher. Antworten gibt weiter nur das aktive LLM.">
+          <label>KI-Erzieher</label><input name="erzieher" type="checkbox"
+            title="Übt mit dem Geist an der nächsten Entwicklungsstufe, solange du nicht da bist (tagsüber 7–22 Uhr, nur wenn das LLM-Kontingent der Stunde zu weniger als der Hälfte genutzt ist). Benutzt das aktive LLM.">
+          <label>Erzieher-Sitzungen pro Tag</label><input name="erzieher_sitzungen_pro_tag" type="number" min="0" max="12"
+            title="Mindestens 3 Stunden Abstand zwischen zwei Sitzungen.">
+          <label>Nachrichten je Sitzung</label><input name="erzieher_wechsel" type="number" min="1" max="12"
+            title="Nachrichten des Erziehers je Sitzung; jede kostet einen LLM-Aufruf beim Erzieher und eine Antwort des Geistes.">
         </form>
         <p class="muted" id="gs-einbettung"></p>
         <div class="row" style="margin-top:12px"><button class="btn primary" id="gs-save">Speichern</button></div>
@@ -2439,6 +2454,7 @@ async function loadGeist() {
   entwicklungZeigen(g.entwicklung);
   moeglichkeitenZeigen(g.moeglichkeiten);
   innensichtZeigen(g.innensicht);
+  erziehungZeigen(g.erziehung);
   for (const t of document.querySelectorAll("#geist .unterinhalt tbody")) trefferMarkieren(t, suche);
 }
 // 0.11.38 Entwicklung, Möglichkeiten, Innensicht – alles aus dem geteilten Gedächtnis: Typen prüfen, immer esc()
@@ -2459,6 +2475,27 @@ function entwicklungZeigen(e) {
       <td class="umbruch"><div>${langText(String(x.original || ""), 120)}</div><div class="muted">${langText(String(x.antwort || "keine Antwort"), 160)}</div></td></tr>`).join("")}</table></details>` : "";
 }
 $("#g-entw-pruefen").onclick = async () => { if (await act(() => rpc("geist.entwicklung_pruefen"), "Entwicklungsstufen bewertet")) loadGeist(); };
+// 0.11.40 KI-Erzieher – Sitzungen kommen vom Controller, Texte vom LLM bzw. Geist: immer esc()
+let erzOffen = new Set();
+function erziehungZeigen(e) {
+  const st = e && typeof e.status === "object" && e.status ? e.status : {};
+  $("#g-erz-status").textContent = (st.laeuft ? "Sitzung läuft" : st.aktiv ? `an · heute ${Number(st.heute) || 0} von ${Number(st.pro_tag) || 0} Sitzungen`
+    + (st.warum_nicht ? ` · wartet: ${st.warum_nicht}` : "") : "aus") + (st.fehler ? ` · Fehler: ${st.fehler}` : "");
+  $("#g-erz-start").disabled = !!st.laeuft;
+  const s = objListe(e?.sitzungen);
+  for (const d of document.querySelectorAll("#g-erz details[data-id]")) if (d.open) erzOffen.add(d.dataset.id); else erzOffen.delete(d.dataset.id);
+  $("#g-erz").innerHTML = s.map(x => `<details class="lang" data-id="${esc(x.id)}"${erzOffen.has(String(x.id)) ? " open" : ""}>
+      <summary>${fmtTime(x.start)} · <b>${esc(x.stufe_name || x.stufe)}</b> · ${esc(Number(x.wechsel) || 0)} Wechsel${x.von_hand ? " · von Hand" : ""}
+        ${x.abbruch ? `<span class="badge warn">${esc(x.abbruch)}</span>` : (x.ende ? "" : '<span class="badge">läuft</span>')}
+        ${x.zusammenfassung ? `<div class="muted">${esc(x.zusammenfassung)}</div>` : ""}</summary>
+      <table>${objListe(x.nachrichten).map(n => `<tr><td style="width:90px"><span class="badge ${n.rolle === "geist" ? "ok" : ""}">${n.rolle === "geist" ? "Geist" : "Erzieher"}</span></td>
+        <td class="umbruch">${md(String(n.text || ""))}</td></tr>`).join("")}</table>
+      ${x.naechstes_mal ? `<div class="muted">Nächstes Mal: ${esc(x.naechstes_mal)}</div>` : ""}</details>`).join("")
+    || '<div class="muted">Noch keine Sitzung.</div>';
+}
+$("#g-erz-start").onclick = async () => {
+  if (await act(() => rpc("geist.erziehung", {starten: true}), "Sitzung gestartet – dauert einige Minuten")) { loadGeist(); setTimeout(loadGeist, 60000); }
+};
 function moeglichkeitenZeigen(m) {
   if (!m || typeof m !== "object") { $("#g-moegl").innerHTML = '<tr><td class="muted">Noch nicht erfasst.</td></tr>'; $("#g-moegl-skripte").textContent = ""; return; }
   $("#g-moegl").innerHTML = objListe(m.angebot).map(a => `<tr><td style="width:110px"><span class="badge ${a.verfuegbar ? "ok" : ""}">${a.verfuegbar ? "verfügbar" : "nicht verfügbar"}</span></td>

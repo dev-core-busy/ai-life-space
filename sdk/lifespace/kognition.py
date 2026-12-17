@@ -341,7 +341,9 @@ def archiviere(key: str):
 # person:stimme (Sprache ohne Gesicht) – sein Wissen über ihn war zerstückelt, und auf ARIS landete eine Notiz des
 # Geistes über SICH SELBST unter person:mensch. Der Prüfstand wurde wie eine Person geführt („erwartet strikte
 # Einhaltung …“). Jetzt: Sammelnamen zeigen auf die bekannte Person, Prüfstand & Co. sind keine Personen.
-KEINE_PERSONEN = frozenset({"pruefstand", "geist", "controller"})
+# Gesprächspartner, die kein Mensch sind: Prüfstand (Tests) und KI-Erzieher (0.11.40) – zählen nie als „mein Mensch“
+INTERNE_PARTNER = frozenset({"pruefstand", "erzieher"})
+KEINE_PERSONEN = INTERNE_PARTNER | {"geist", "controller"}
 SAMMELNAMEN = frozenset({"mensch", "admin", "stimme", "nutzer", "benutzer", "user", "oberflaeche"})
 
 

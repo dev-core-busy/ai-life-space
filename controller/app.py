@@ -40,6 +40,7 @@ from .updater import RESTART_EXIT_CODE, UpdateError, Updater
 from .verbund import FAEHIGKEIT_MUSTER, CODE_MAX, Verbund, VerbundFehler, schluessel_erzeugen
 from . import moeglichkeiten as moeglichkeiten_mod
 from .entwicklung import Entwicklung
+from .erziehung import Erziehung
 from .innensicht import Innensicht
 from . import vorgaben as vorgaben_mod
 from .vorgaben import VorgabeFehler, Vorgaben, geschuetzt as vorgabe_geschuetzt
@@ -91,6 +92,12 @@ class Controller:
                                          lambda t, d: self.events.publish(t, d, von="controller"))
         self.entwicklung = Entwicklung(self.store, lambda t, d: self.events.publish(t, d, von="controller"),
                                        llm_bereit=lambda: bool(self.llm.cfg.aktiv), ist_pausiert=lambda: bool(self.pause))
+        self.erziehung = Erziehung(self.store, lambda t, d: self.events.publish(t, d, von="controller"), self.llm,
+                                   aktiv=lambda: bool(self.cfg.geist.erzieher),
+                                   sitzungen_pro_tag=lambda: self.cfg.geist.erzieher_sitzungen_pro_tag,
+                                   wechsel=lambda: self.cfg.geist.erzieher_wechsel,
+                                   mensch_da=lambda: self.approvals.anwesend(), ist_pausiert=lambda: bool(self.pause),
+                                   erinnerungen=self.entwicklung.fragen_waehlen)
         self.innensicht = Innensicht(self.store, self.hardware.modelle, cfg.data_dir,
                                      aktiv=lambda: bool(self.cfg.geist.innensicht), ist_pausiert=lambda: bool(self.pause),
                                      publish=lambda t, d: self.events.publish(t, d, von="controller"))
@@ -141,6 +148,7 @@ class Controller:
         self._tasks.append(asyncio.create_task(self._selbstkenntnis(), name="selbstkenntnis"))
         self._tasks.append(asyncio.create_task(self.entwicklung.schleife(), name="entwicklung"))
         self._tasks.append(asyncio.create_task(self.innensicht.schleife(), name="innensicht"))
+        self._tasks.append(asyncio.create_task(self.erziehung.schleife(), name="erziehung"))
         self._tasks.append(asyncio.create_task(self.einbettung.schleife(), name="einbettung"))
         self._tasks.append(asyncio.create_task(self.verbund.pruefschleife(), name="verbund"))
         self._tasks.append(asyncio.create_task(self.lebenszyklus.schleife(), name="lebenszyklus"))
@@ -239,9 +247,9 @@ class Controller:
         text, von = str(d.get("text") or "")[:300], (event.get("von") or "").split("@")[0]
         if event["topic"] == "mikrofon.transkript" and self._an_mich_gesprochen(event) and (self._gespraechsstand() or {}).get("stand") != "denkt":
             self._gespraech = {"stand": "gehoert", "text": text, "seit": event["ts"]}
-        elif event["topic"] == "dialog.denkt" and von == "geist" and d.get("an") != "pruefstand":
+        elif event["topic"] == "dialog.denkt" and von == "geist" and d.get("an") not in kognition.INTERNE_PARTNER:
             self._gespraech = {"stand": "denkt", "text": text, "seit": event["ts"]}
-        elif event["topic"] == "dialog.antwort" and d.get("an") != "pruefstand":
+        elif event["topic"] == "dialog.antwort" and d.get("an") not in kognition.INTERNE_PARTNER:
             self._gespraech = None
 
     def _gespraechsstand(self) -> dict | None:
@@ -258,14 +266,16 @@ class Controller:
     async def _on_event(self, event: dict):
         """Startet Skripte, deren Manifest-``ausloeser`` auf das Ereignis passt."""
         self._gespraech_merken(event)
-        if event["topic"] in ("dialog.eingabe", "dialog.antwort"):
+        d = event.get("data") if isinstance(event.get("data"), dict) else {}
+        erzieher = "erzieher" in (d.get("von"), d.get("an"))          # eigener Verlauf (Tabelle erziehung), nie im Dialog
+        if event["topic"] in ("dialog.eingabe", "dialog.antwort") and not erzieher:
             try:
                 self.store.dialog_add(event, self.cfg.data_dir / "dialog-bilder")
             except Exception:  # noqa: BLE001 – der Verlauf darf die Zustellung nie stören
                 log.exception("Gesprächsverlauf speichern")
-        d = event.get("data") if isinstance(event.get("data"), dict) else {}
         if event["topic"] == "dialog.antwort":
             self.entwicklung.antwort_empfangen(event)
+            self.erziehung.antwort_empfangen(event)
         if event["topic"] == "dialog.eingabe" and event.get("von") == "admin" and not d.get("freigabe_antwort"):
             self.vorgaben.nachricht_merken(str(d.get("text") or ""))     # Chat der Oberfläche bzw. alsctl
         if event["topic"] in ("person.kommt", "person.da") and (event.get("von") or "").split("@")[0] == "anwesenheit":
@@ -719,7 +729,8 @@ class Controller:
                                     params.get("default"))
 
     # Was der Controller selbst misst, muss stimmen: Skripte dürfen es lesen, nie schreiben (0.11.38)
-    CONTROLLER_SCHLUESSEL = frozenset({"selbst:moeglichkeiten", "selbst:entwicklung", "selbst:innensicht"})
+    CONTROLLER_SCHLUESSEL = frozenset({"selbst:moeglichkeiten", "selbst:entwicklung", "selbst:innensicht",
+                                       "selbst:erziehung"})
 
     def _mem_schreibschutz(self, ctx, params):
         if self._ns(ctx, params) == SHARED and vorgabe_geschuetzt(params.get("key")):
@@ -1025,6 +1036,7 @@ class Controller:
             "geist.zustand": self._a_geist,
             "geist.entwicklung_pruefen": self._a_entwicklung_pruefen,
             "geist.innensicht": self._a_innensicht,
+            "geist.erziehung": self._a_erziehung,
             "dashboard.daten": self._a_dashboard,
             "geist.ziel": self._a_geist_ziel,
             "geist.aufraeumen": self._a_geist_cleanup,
@@ -1467,7 +1479,7 @@ class Controller:
                 "vorhersage": g("selbst:vorhersage"), "indikatoren": g("selbst:indikatoren"),
                 "indikatoren_verlauf": g("selbst:indikatoren_verlauf", []),
                 "entwicklung": self._entwicklung_anzeige(), "moeglichkeiten": g("selbst:moeglichkeiten"),
-                "innensicht": self._innensicht_anzeige(),
+                "innensicht": self._innensicht_anzeige(), "erziehung": self.erziehung.anzeige(10),
                 "zahlen": self._gedaechtnis_zahlen(keys)}
 
     def _entwicklung_anzeige(self) -> dict | None:
@@ -1500,6 +1512,17 @@ class Controller:
             else:
                 raise RpcError(-32602, "art: lesen, introspektion oder konsolidieren")
         return self._innensicht_anzeige()
+
+    async def _a_erziehung(self, ctx, params):
+        """KI-Erzieher: Status und letzte Sitzungen; ``starten: true`` beginnt sofort eine Sitzung (auch wenn er aus
+        ist oder die Tagesgrenze erreicht ist – nur nicht, wenn schon eine läuft, das LLM aus ist oder das Kontingent
+        knapp). Die Sitzung läuft im Hintergrund weiter."""
+        if (params or {}).get("starten"):
+            if (grund := self.erziehung.grund_gegen_sitzung(von_hand=True)):
+                raise RpcError(-32000, grund)
+            self.erziehung.von_hand()
+            await asyncio.sleep(0)
+        return self.erziehung.anzeige(int((params or {}).get("n") or 20))
 
     async def _a_entwicklung_pruefen(self, ctx, params):
         """Entwicklungsstufen sofort neu bewerten (sonst stündlich)."""

@@ -24,6 +24,8 @@ import time
 import uuid
 from collections import deque
 
+from lifespace import kognition
+
 from .store import SHARED
 
 log = logging.getLogger(__name__)
@@ -187,10 +189,10 @@ def gespraech(dialog: list[dict]) -> list[dict]:
         d = e.get("data") if isinstance(e.get("data"), dict) else {}
         text = str(d.get("text") or "").strip()
         if e.get("topic") == "dialog.eingabe":
-            if text and not d.get("freigabe_antwort"):
+            if text and not d.get("freigabe_antwort") and d.get("von") not in kognition.INTERNE_PARTNER:
                 out.append({"ts": e["ts"], "wer": "Mensch", "text": text})
             continue
-        if e.get("topic") != "dialog.antwort" or d.get("an") == "pruefstand" or e.get("von") == "controller":
+        if e.get("topic") != "dialog.antwort" or d.get("an") in kognition.INTERNE_PARTNER or e.get("von") == "controller":
             continue
         if d.get("kanal") == "sprache" and str(d.get("auf") or "").strip():
             out.append({"ts": e.get("frage_ts", e["ts"]), "wer": "Mensch", "text": str(d["auf"]).strip()})

@@ -56,6 +56,7 @@ def keine_einbettungsschleife(monkeypatch):
     # eines Git-Tests den Lernstand (Tests teilen SQLite und Git je Worker). Tests rufen sie gezielt auf.
     monkeypatch.setattr("controller.app.Controller._selbstkenntnis", ruhe)
     monkeypatch.setattr("controller.entwicklung.Entwicklung.schleife", ruhe)
+    monkeypatch.setattr("controller.erziehung.Erziehung.schleife", ruhe)     # Tests starten Sitzungen gezielt
 
 
 @pytest.fixture
