@@ -413,6 +413,14 @@ class InternetProxy:
                 (time.time(), script, url[:2000], domain, status, quelle, (begr or "")[:1000], http_status, size,
                  int((time.monotonic() - started) * 1000) if started else None))
 
+    def abgerufen(self, script: str, url: str, seit: float = 0) -> bool:
+        """Hat ``script`` diese Adresse seit ``seit`` erfolgreich über den Proxy abgerufen? (Belege der Facharbeit)"""
+        varianten = {url, url.rstrip("/"), url.rstrip("/") + "/"}
+        marken = ",".join("?" * len(varianten))
+        return bool(self._q(f"SELECT 1 FROM internet_log WHERE script = ? AND status = 'ERLAUBT' AND ts >= ? "
+                            f"AND url IN ({marken}) AND (begruendung IS NULL OR begruendung != 'Weiterleitung') LIMIT 1",
+                            (script, seit, *varianten)))
+
     @_nutzung
     async def fetch(self, script: str | None, url: str, *, mode: str = "text", method: str = "GET",
                     headers: dict | None = None, data: str | None = None, json_body=None) -> dict:

@@ -823,7 +823,10 @@ def werkzeug(aktion: str, eingabe) -> str:
             treffer = lifespace.web.search(str(eingabe), anzahl=5)
             return "\n".join(f"- {t['titel']}: {t['url']} – {t['auszug'][:200]}" for t in treffer) or "keine Treffer"
         if aktion == "lesen":
-            seite = lifespace.web.fetch(url_aus(eingabe))
+            url = url_aus(eingabe)
+            seite = lifespace.web.fetch(url)
+            if aktuelles_ziel.get("facharbeit") and not im_auftrag.get("person"):
+                quelle_merken(str(aktuelles_ziel["facharbeit"]), url, seite)
             return f"{seite.get('titel', '')}\n{(seite.get('text') or '')[:3000]}"
         if aktion == "erinnern":
             return "\n".join(f"- {e['text'][:300]}" for e in kg.erinnere(str(eingabe), 5)) or "nichts gefunden"
@@ -1690,10 +1693,63 @@ def ziel_verfolgen(k: dict, st: dict):
     lifespace.events.publish("ziel.erledigt", {"key": key, "erreicht": erreicht, "kategorie": z.get("kategorie"),
                                                "gewissheit": z.get("gewissheit")})
     rueckmeldung(z, erreicht)
+    if z.get("facharbeit"):
+        try:
+            facharbeit_schreiben(z)
+        except lifespace.LifespaceError as exc:
+            print(f"Facharbeit nicht geschrieben: {exc.message}", flush=True)
     if z.get("vorhaben"):
         vorhaben_fortschreiben(z, erreicht)
     if not erreicht:
         lifespace.events.publish("reflexion.anstoss", {"grund": "ziel_gescheitert", "key": key})
+
+
+# --------------------------------------------------------------------------- Facharbeit (Oberstufe, 0.11.42)
+FACHARBEIT_QUELLEN_MAX = 8
+FACHARBEIT_AUSZUG = 2500
+
+
+def quelle_merken(fid: str, url: str, seite: dict):
+    """Gelesene Quelle einer Facharbeit festhalten – zitiert wird nur daraus (der Controller prüft jedes Zitat)."""
+    key = f"facharbeit:{fid}:quellen"
+    quellen = lifespace.memory.get(key, [])
+    quellen = [q for q in quellen if isinstance(q, dict)] if isinstance(quellen, list) else []
+    if any(q.get("url") == url for q in quellen) or not str(seite.get("text") or "").strip():
+        return
+    quellen.append({"url": url, "titel": str(seite.get("titel") or "")[:200],
+                    "text": str(seite.get("text") or "")[:FACHARBEIT_AUSZUG * 3]})
+    lifespace.memory.set(key, quellen[-FACHARBEIT_QUELLEN_MAX:])
+
+
+def facharbeit_schreiben(z: dict):
+    """Aus den gelesenen Quellen die Arbeit schreiben und abgeben. Das Quellenverzeichnis setzt der Code (genau die
+    gelesenen Adressen), das LLM darf nur wörtlich aus den Auszügen zitieren."""
+    fid = str(z.get("facharbeit"))
+    auftrag = lifespace.memory.get(f"oberstufe:facharbeit:{fid}", {}, geteilt=True)
+    if not isinstance(auftrag, dict) or auftrag.get("status") != "offen":
+        return
+    quellen = lifespace.memory.get(f"facharbeit:{fid}:quellen", [])
+    quellen = [q for q in quellen if isinstance(q, dict) and q.get("url")] if isinstance(quellen, list) else []
+    thema = str(auftrag.get("thema") or z.get("text"))
+    notizen = "\n".join(f"- {e['text'][:300]}" for e in kg.erinnere(thema, 8))
+    auszuege = "\n\n".join(f"[{i}] {q.get('titel') or q['url']}\n{str(q.get('text'))[:FACHARBEIT_AUSZUG]}"
+                            for i, q in enumerate(quellen, 1))
+    text = kg.antwort([{"role": "system", "content": kg.KERN}, {"role": "user", "content":
+        f"Schreibe meine Facharbeit (Oberstufe) zum Thema: {thema}\n"
+        + (f"Hinweis meines Menschen: {auftrag.get('hinweis')}\n" if auftrag.get("hinweis") else "")
+        + f"\nMEINE GELESENEN QUELLEN (nur daraus zitieren):\n{auszuege or 'keine'}\n\nMEINE NOTIZEN:\n{notizen or '–'}\n\n"
+        "Aufbau: Titel; Einleitung mit einer klaren Fragestellung; Hauptteil mit Argumentation; Gegenargumente und "
+        "Grenzen (was ist unsicher, was konnte ich nicht klären); Fazit mit MEINER eigenen Schlussfolgerung. "
+        "800–1500 Wörter, Markdown, einfache klare Sprache. Belege Aussagen mit Zitaten: Ein Zitat steht in „…“ und "
+        "direkt danach die Quellennummer, z. B. „…“ [2]. Zitiere NUR wörtlich aus den Auszügen oben – jedes Zitat wird "
+        "an der Originalseite geprüft, ein erfundenes lässt die Arbeit durchfallen. Kein Quellenverzeichnis schreiben "
+        "(wird angehängt)."}], 12000)
+    verzeichnis = "\n".join(f"[{i}] {q.get('titel') or ''} – {q['url']}" for i, q in enumerate(quellen, 1))
+    voll = f"{text.strip()}\n\n## Quellen\n{verzeichnis or '(keine)'}"
+    r = kg.facharbeit_abgeben(fid, voll)
+    kg.zaehle("oberstufe", "facharbeit_abgegeben" if r else "facharbeit_abgabe_fehlgeschlagen")
+    kg.merke(f"Facharbeit „{thema[:120]}“ {'abgegeben' if r else 'konnte nicht abgegeben werden'} "
+             f"({len(quellen)} gelesene Quellen).", typ="ziel", quelle="geist", wichtigkeit=6)
 
 
 def zurueckstellen(key: str, z: dict, protokoll: list[str], grund: str):
@@ -1744,6 +1800,8 @@ EINLADUNG = {
     "grundschule": "Ich bin bereit für die Schule: Gib mir unter Geist → Schule einen Lernauftrag – einen Schwerpunkt "
                    "(ein Gebiet, das ich verstehen soll) oder eine Sonderaufgabe. Der Controller prüft mich dann und eine "
                    "Woche später noch einmal mit neuen Fragen.",
+    "oberstufe": "Ich bin bereit für die Oberstufe: Gib mir unter Geist → Oberstufe eine Facharbeit – ein Thema, das ich "
+                 "recherchiere und mit echten, nachprüfbaren Zitaten belege. Kritisches Prüfen übe ich mit dem Erzieher.",
 }
 
 

@@ -172,7 +172,7 @@ def test_grenzen_aendern_archivieren(tmp_path):
 
 def test_stufe_grundschule():
     stufe = next(s for s in ew.STUFEN if s.kennung == "grundschule")
-    assert stufe.mensch and ew.STUFEN[-1] is stufe
+    assert stufe.mensch and ew.STUFEN[ew.STUFEN.index(stufe) + 1].kennung == "oberstufe"
     def bewertung(schule):
         return next(s for s in ew.bewerten({"schule": schule}) if s["kennung"] == "grundschule")
     assert "vergib welche" in bewertung([])["stand"]

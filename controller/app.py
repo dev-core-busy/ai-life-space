@@ -41,6 +41,7 @@ from .verbund import FAEHIGKEIT_MUSTER, CODE_MAX, Verbund, VerbundFehler, schlue
 from . import moeglichkeiten as moeglichkeiten_mod
 from .entwicklung import Entwicklung
 from .erziehung import Erziehung
+from .oberstufe import Oberstufe
 from .schule import SchulFehler, Schule
 from .innensicht import Innensicht
 from . import vorgaben as vorgaben_mod
@@ -92,7 +93,8 @@ class Controller:
         self.lebenszyklus = Lebenszyklus(cfg, self.store, self.sandbox, self.optimizer,
                                          lambda t, d: self.events.publish(t, d, von="controller"))
         self.entwicklung = Entwicklung(self.store, lambda t, d: self.events.publish(t, d, von="controller"),
-                                       llm_bereit=lambda: bool(self.llm.cfg.aktiv), ist_pausiert=lambda: bool(self.pause))
+                                       llm_bereit=lambda: bool(self.llm.cfg.aktiv), ist_pausiert=lambda: bool(self.pause),
+                                       oberstufe_stand=lambda: self.oberstufe.stand())
         self.erziehung = Erziehung(self.store, lambda t, d: self.events.publish(t, d, von="controller"), self.llm,
                                    aktiv=lambda: bool(self.cfg.geist.erzieher),
                                    sitzungen_pro_tag=lambda: self.cfg.geist.erzieher_sitzungen_pro_tag,
@@ -104,6 +106,10 @@ class Controller:
         self.schule = Schule(self.store, lambda t, d: self.events.publish(t, d, von="controller"), self.llm,
                              mensch_da=lambda: self.approvals.anwesend(), ist_pausiert=lambda: bool(self.pause),
                              belegt=lambda: bool(self.erziehung.laeuft), budget_frei=self.erziehung.budget_frei)
+        self.oberstufe = Oberstufe(self.store, lambda t, d: self.events.publish(t, d, von="controller"), self.schule,
+                                   fetch=lambda url: self.internet.fetch("schule", url),
+                                   abgerufen=lambda s, url, seit: self.internet.abgerufen(s, url, seit),
+                                   automatisch=lambda: bool(self.cfg.geist.erzieher))
         self.innensicht = Innensicht(self.store, self.hardware.modelle, cfg.data_dir,
                                      aktiv=lambda: bool(self.cfg.geist.innensicht), ist_pausiert=lambda: bool(self.pause),
                                      publish=lambda t, d: self.events.publish(t, d, von="controller"))
@@ -156,6 +162,7 @@ class Controller:
         self._tasks.append(asyncio.create_task(self.innensicht.schleife(), name="innensicht"))
         self._tasks.append(asyncio.create_task(self.erziehung.schleife(), name="erziehung"))
         self._tasks.append(asyncio.create_task(self.schule.schleife(), name="schule"))
+        self._tasks.append(asyncio.create_task(self.oberstufe.schleife(), name="oberstufe"))
         self._tasks.append(asyncio.create_task(self.einbettung.schleife(), name="einbettung"))
         self._tasks.append(asyncio.create_task(self.verbund.pruefschleife(), name="verbund"))
         self._tasks.append(asyncio.create_task(self.lebenszyklus.schleife(), name="lebenszyklus"))
@@ -561,6 +568,7 @@ class Controller:
             "self.retire": self._self_retire,
             "geist.grenzen": self._geist_grenzen,
             "geist.vorgabe_melden": self._geist_vorgabe_melden,
+            "schule.abgeben": self._schule_abgeben,
             "web.fetch": self._web_fetch,
             "web.search": self._web_search,
             "kamera.foto": self._hw_foto,
@@ -745,7 +753,8 @@ class Controller:
         if self._ns(ctx, params) == SHARED and vorgabe_geschuetzt(params.get("key")):
             raise RpcError(protocol.CONTROLLER_ERROR, "Vorgaben setzt nur der Mensch – im Gespräch erkannte "
                            "über geist.vorgabe_melden (kognition.vorgabe_melden)")
-        if self._ns(ctx, params) == SHARED and str(params.get("key") or "").startswith(("schule:", "archiv:schule:")):
+        if self._ns(ctx, params) == SHARED and str(params.get("key") or "").startswith(
+                ("schule:", "archiv:schule:", "oberstufe:", "archiv:oberstufe:")):
             raise RpcError(protocol.CONTROLLER_ERROR, "Lernaufträge vergibt nur der Mensch, Prüfungen führt der Controller")
         if self._ns(ctx, params) == SHARED and str(params.get("key") or "") in self.CONTROLLER_SCHLUESSEL:
             raise RpcError(protocol.CONTROLLER_ERROR, f"{params.get('key')} misst und schreibt nur der Controller")
@@ -909,6 +918,13 @@ class Controller:
                 "name": self.cfg.name, "name_herkunft": self.cfg.name_herkunft, "verbund_an": self.cfg.verbund.aktiv,
                 "partner": [n for n, p in self.cfg.verbund.partner.items() if p.erlaubt]}
 
+    async def _schule_abgeben(self, ctx, params):
+        """Facharbeit abgeben (Skript, in der Regel der Geist) – geprüft wird über die Abrufe DIESES Skripts."""
+        try:
+            return self.oberstufe.abgeben(str(params.get("id") or ""), str(params.get("text") or ""), ctx.script or "")
+        except SchulFehler as exc:
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
+
     async def _geist_vorgabe_melden(self, ctx, params):
         try:
             v = self.vorgaben.melden(params.get("text"), str(params.get("nachricht") or ""), von=ctx.script or "",
@@ -1052,6 +1068,10 @@ class Controller:
             "schule.setzen": self._a_schule_setzen,
             "schule.entfernen": self._a_schule_entfernen,
             "schule.pruefen": self._a_schule_pruefen,
+            "oberstufe.liste": self._a_oberstufe_liste,
+            "oberstufe.facharbeit_setzen": self._a_facharbeit_setzen,
+            "oberstufe.facharbeit_entfernen": self._a_facharbeit_entfernen,
+            "oberstufe.starten": self._a_oberstufe_starten,
             "dashboard.daten": self._a_dashboard,
             "geist.ziel": self._a_geist_ziel,
             "geist.aufraeumen": self._a_geist_cleanup,
@@ -1571,6 +1591,35 @@ class Controller:
         self.schule.von_hand(aid)
         await asyncio.sleep(0)
         return self.schule.status()
+
+    async def _a_oberstufe_liste(self, ctx, params):
+        """Stand der Oberstufe: kritisches Prüfen (Aufgaben mit Lösung), Facharbeiten mit Belegen und Gutachten."""
+        return self.oberstufe.anzeige()
+
+    async def _a_facharbeit_setzen(self, ctx, params):
+        """Facharbeit vergeben: ``thema``, optional ``hinweis``. Der Geist bekommt ein Rechercheziel (Frist 7 Tage)."""
+        try:
+            return await self.oberstufe.facharbeit_anlegen((params or {}).get("thema"), (params or {}).get("hinweis") or "")
+        except SchulFehler as exc:
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
+
+    async def _a_facharbeit_entfernen(self, ctx, params):
+        if not self.oberstufe.facharbeit_entfernen(str((params or {}).get("id") or "")):
+            raise RpcError(protocol.INVALID_PARAMS, "Facharbeit nicht gefunden")
+        return {"ok": True}
+
+    async def _a_oberstufe_starten(self, ctx, params):
+        """Von Hand: ``art`` = kritik (eine Aufgabe stellen) oder bewerten (``id`` einer abgegebenen Facharbeit)."""
+        art, fid = str((params or {}).get("art") or ""), str((params or {}).get("id") or "")
+        if art not in ("kritik", "bewerten"):
+            raise RpcError(protocol.INVALID_PARAMS, "art: kritik oder bewerten")
+        if art == "bewerten" and (self.oberstufe._get(fid) or {}).get("status") not in ("abgegeben", "bewertet"):
+            raise RpcError(protocol.INVALID_PARAMS, "Keine abgegebene Facharbeit")
+        if (grund := self.schule.grund_gegen_pruefung(von_hand=True)):
+            raise RpcError(-32000, grund)
+        self.oberstufe.von_hand(art, fid)
+        await asyncio.sleep(0)
+        return self.oberstufe.anzeige()
 
     async def _a_entwicklung_pruefen(self, ctx, params):
         """Entwicklungsstufen sofort neu bewerten (sonst stündlich)."""

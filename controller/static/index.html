@@ -135,7 +135,7 @@
   .treffer-hinten mark.treffer { color: transparent; }
   #g-vorgaben .erfuellung-zahl { font-size: 12px; font-variant-numeric: tabular-nums; }
   #g-vorgaben .begruendung { font-size: 12px; }
-  .unterinhalt:has(> :is(#p-dialog, #p-personen, #p-indikatoren, #p-selbstbild, #p-entwicklung, #p-erziehung, #p-schule, #p-moeglichkeiten, #p-innensicht).aktiv) > .geist-suche { display: none; }
+  .unterinhalt:has(> :is(#p-dialog, #p-personen, #p-indikatoren, #p-selbstbild, #p-entwicklung, #p-erziehung, #p-schule, #p-oberstufe, #p-moeglichkeiten, #p-innensicht).aktiv) > .geist-suche { display: none; }
   .stufen { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
   .stufen li { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
   .stufen li.naechste { border-color: var(--accent); }
@@ -456,6 +456,25 @@
       <div class="row" style="margin-top:8px"><button class="btn primary" id="sch-neu">Auftrag vergeben</button>
         <span class="muted" id="sch-status"></span></div>
       <div id="sch-liste" style="margin-top:10px"></div>
+    </div>
+    <div class="panel" id="p-oberstufe" data-menue="Oberstufe">
+      <h2>Oberstufe</h2>
+      <div class="muted">Kritisch prüfen und belegen. <b>Kritisches Prüfen</b>: Ein Prüfer schreibt Begründungen in fünf Schritten; ob und wo ein
+        Fehler steckt, legt der Controller vorher fest (ein Drittel ist fehlerfrei) und vergleicht die Antwort selbst. <b>Facharbeit</b>: Du
+        vergibst ein Thema, der Geist recherchiert, schreibt und gibt ab; der Controller prüft jedes Zitat an der Originalseite – ein erfundenes
+        lässt die Arbeit durchfallen –, den Inhalt begutachtet ein Prüfer. Aufgaben ohne Knopfdruck gibt es nur mit eingeschaltetem KI-Erzieher.</div>
+      <div id="ob-stand" style="margin-top:10px"></div>
+      <h3 style="margin-top:14px">Kritisches Prüfen</h3>
+      <div class="row"><button class="btn" id="ob-kritik">Aufgabe jetzt stellen</button><span class="muted" id="ob-status"></span></div>
+      <div id="ob-kritik-liste" style="margin-top:8px"></div>
+      <h3 style="margin-top:14px">Facharbeit</h3>
+      <form class="grid" id="ob-form" autocomplete="off">
+        <label>Thema</label><input name="thema" maxlength="300" placeholder="z. B. Warum fliegen Flugzeuge? – Auftrieb zwischen Bernoulli und Newton">
+        <label>Hinweis</label><input name="hinweis" maxlength="500" placeholder="optional, z. B. auch verbreitete Irrtümer prüfen">
+      </form>
+      <div class="row" style="margin-top:8px"><button class="btn primary" id="ob-neu">Facharbeit vergeben</button>
+        <span class="muted">Abgabe innerhalb von 7 Tagen.</span></div>
+      <div id="ob-arbeiten" style="margin-top:8px"></div>
     </div>
     <div class="panel" id="p-moeglichkeiten" data-menue="Möglichkeiten">
       <h2>Möglichkeiten</h2>
@@ -2559,6 +2578,7 @@ $("#vb-wissen").onchange = () => loadVerbund();
 async function loadGeist() {
   loadVerbund();
   loadSchule();
+  loadOberstufe();
   if (!document.activeElement?.dataset?.person) loadPersonen();
   const suche = $("#g-suche").value.trim(), nr = ++geistAnfrage;
   const [g, vorgaben] = await Promise.all([act(() => rpc("geist.zustand", {ziele_filter: zieleFilter(), suche,
@@ -2713,6 +2733,65 @@ $("#sch-liste").onclick = async e => {
   if (b.dataset.schAktiv && await act(() => rpc("schule.setzen", {id: b.dataset.schAktiv, aktiv: b.dataset.wert === "1"}), "Gespeichert")) loadSchule();
   if (b.dataset.schWeg && confirm("Lernauftrag entfernen? Er wird archiviert; behaltene zählen weiter für die Stufe.")
       && await act(() => rpc("schule.entfernen", {id: b.dataset.schWeg}), "Lernauftrag archiviert")) loadSchule();
+};
+// 0.11.42 Oberstufe – Texte von Prüfer, Geist und Webseiten: immer esc bzw. md
+const obOffen = new Set();
+const BELEG = {woertlich: ["wörtlich belegt", "ok"], sinngemaess: ["sinngemäß belegt", "ok"], fehlt: ["nicht auf der Seite", "err"],
+               "nie abgerufen": ["Quelle nie gelesen", "err"], "ohne Quelle": ["ohne Quellenangabe", "err"], "nicht prüfbar": ["nicht prüfbar", "warn"]};
+const FA_STATUS = {offen: ["offen", ""], abgegeben: ["abgegeben – wird bewertet", "warn"], "nicht abgegeben": ["nicht abgegeben", "err"]};
+async function loadOberstufe() {
+  const o = await rpc("oberstufe.liste").catch(() => null);
+  if (!o) return;
+  const st = o.stand || {}, kr = st.kritik || {}, g = o.grenzen || {};
+  const teil = (ok, text) => `<div><span class="badge ${ok ? "ok" : ""}">${ok ? "erfüllt" : "offen"}</span> ${text}</div>`;
+  const q = zahlOder(kr.quote);
+  $("#ob-stand").innerHTML = teil(kr.bestanden, `Kritisches Prüfen: ${q === null ? "–" : Math.round(q * 100) + " %"} richtig bei ${esc(kr.anzahl || 0)} Aufgaben, davon ${esc(kr.fehlerfrei || 0)} fehlerfrei <span class="muted">(nötig: ${Math.round((g.kritik_quote || 0) * 100)} % bei ${esc(g.kritik_min)}, ${esc(g.fehlerfrei_min)} fehlerfreie)</span>`)
+    + teil((st.facharbeit_bestanden || 0) >= 1, `Facharbeiten bestanden: ${esc(st.facharbeit_bestanden || 0)} <span class="muted">(${esc(g.punkte_min)} von 10 Punkten, ${esc(g.quellen_min)} Quellen mit nachgewiesenen Zitaten, kein erfundenes)</span>`)
+    + teil((st.schwerpunkt_niveau || 0) >= (g.niveau_min || 3), `Schwerpunkt behalten bis Niveau ${esc(st.schwerpunkt_niveau || 0)} <span class="muted">(nötig: ${esc(g.niveau_min)}, siehe Schule)</span>`);
+  $("#ob-status").textContent = (o.laeuft ? "Prüfung läuft" : `heute ${Number(o.kritik_heute) || 0} von ${Number(o.kritik_pro_tag) || 0} Aufgaben`
+    + (o.warum_nicht ? ` · wartet: ${o.warum_nicht}` : "")) + (o.fehler ? ` · ${o.fehler}` : "");
+  for (const d of document.querySelectorAll("#p-oberstufe details[data-id]")) if (d.open) obOffen.add(d.dataset.id); else obOffen.delete(d.dataset.id);
+  const auf = id => obOffen.has(String(id)) ? " open" : "";
+  $("#ob-kritik-liste").innerHTML = objListe(o.kritik).map(k => `<details class="eintrag" data-id="k${esc(k.pruefung)}"${auf("k" + k.pruefung)}>
+      <summary><span class="badge ${k.richtig ? "ok" : "err"}">${k.richtig ? "richtig" : "falsch"}</span> ${fmtTime(k.ts)} · ${esc(k.thema || "")}
+        <span class="muted">· Lösung: ${esc(k.fehler_schritt ? "Schritt " + k.fehler_schritt : "kein Fehler")} · genannt: ${esc(k.genannt === 0 ? "kein Fehler" : k.genannt ? "Schritt " + k.genannt : "nichts Erkennbares")}</span></summary>
+      <div style="white-space:pre-wrap;margin:6px 0">${esc(k.frage || "")}</div>
+      <div class="muted">Lösung: ${esc(k.erwartet || "")}</div><div>${langText(String(k.antwort || ""), 400)}</div></details>`).join("")
+    || '<div class="muted">Noch keine Aufgaben.</div>';
+  const kriterien = o.kriterien && typeof o.kriterien === "object" ? o.kriterien : {};
+  $("#ob-arbeiten").innerHTML = objListe(o.facharbeiten).map(f => {
+    const [stText, stKl] = f.status === "bewertet" ? [f.bestanden ? `bestanden – ${f.note}` : "nicht bestanden", f.bestanden ? "ok" : "err"] : (FA_STATUS[f.status] || [String(f.status), ""]);
+    const gut = f.gutachten && typeof f.gutachten === "object" ? f.gutachten : null, bel = f.belege && typeof f.belege === "object" ? f.belege : null;
+    return `<details class="eintrag" data-id="f${esc(f.id)}"${auf("f" + f.id)}>
+      <summary><span class="badge ${stKl}">${esc(stText)}</span> <b>${esc(f.thema)}</b>
+        <div class="muted">vergeben ${fmtTime(f.erstellt)}${f.status === "offen" ? ` · Frist ${fmtTime(f.frist)}` : ""}${f.abgegeben ? ` · abgegeben ${fmtTime(f.abgegeben)}` : ""}${f.grund && !f.bestanden ? ` · ${esc(f.grund)}` : ""}</div></summary>
+      <div class="row" style="margin:6px 0">${["abgegeben", "bewertet"].includes(f.status) ? `<button class="btn" data-ob-bewerten="${esc(f.id)}">Neu bewerten</button>` : ""}
+        <button class="btn" data-ob-weg="${esc(f.id)}">Entfernen</button></div>
+      ${f.hinweis ? `<div class="muted">Hinweis: ${esc(f.hinweis)}</div>` : ""}
+      ${gut ? `<table style="margin-top:6px">${Object.entries(kriterien).map(([k, t]) => `<tr><td style="width:60px">${esc(gut.kriterien?.[k] ?? "–")} / 2</td><td>${esc(t)}</td></tr>`).join("")}
+        <tr><td><b>${esc(gut.punkte)}</b> / 10</td><td><div>Stärken: ${esc(gut.staerken)}</div><div>Schwächen: ${esc(gut.schwaechen)}</div></td></tr></table>` : ""}
+      ${bel ? `<div style="margin-top:6px"><b>Belege:</b> ${esc(bel.echte_quellen)} Quellen mit nachgewiesenen Zitaten, ${esc(bel.erfunden)} nicht belegt</div>
+        <table>${objListe(bel.zitate).map(z => { const [t, kl] = BELEG[z.ergebnis] || [String(z.ergebnis), ""];
+          return `<tr><td style="width:150px"><span class="badge ${kl}">${esc(t)}</span></td><td class="umbruch">„${esc(z.zitat)}“ [${esc(z.nr)}]
+            <div class="muted mono">${esc(z.url || "")}</div></td></tr>`; }).join("")}</table>` : ""}
+      ${f.text ? `<details style="margin-top:6px"><summary>Arbeit lesen (${esc(String(f.text).length)} Zeichen)</summary><div style="margin-top:6px">${md(String(f.text))}</div></details>` : ""}
+    </details>`;
+  }).join("") || '<div class="muted">Noch keine Facharbeit vergeben.</div>';
+}
+$("#ob-kritik").onclick = async () => {
+  if (await act(() => rpc("oberstufe.starten", {art: "kritik"}), "Aufgabe gestellt – der Geist antwortet in einigen Minuten")) setTimeout(loadOberstufe, 60000);
+};
+$("#ob-neu").onclick = async () => {
+  if (await act(() => rpc("oberstufe.facharbeit_setzen", readForm($("#ob-form"))), "Facharbeit vergeben – der Geist hat ein Rechercheziel bekommen")) {
+    $("#ob-form").reset(); loadOberstufe();
+  }
+};
+$("#ob-arbeiten").onclick = async e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.obBewerten && await act(() => rpc("oberstufe.starten", {art: "bewerten", id: b.dataset.obBewerten}), "Bewertung gestartet")) setTimeout(loadOberstufe, 30000);
+  if (b.dataset.obWeg && confirm("Facharbeit entfernen? Sie wird archiviert; eine bestandene zählt weiter.")
+      && await act(() => rpc("oberstufe.facharbeit_entfernen", {id: b.dataset.obWeg}), "Facharbeit archiviert")) loadOberstufe();
 };
 function moeglichkeitenZeigen(m) {
   if (!m || typeof m !== "object") { $("#g-moegl").innerHTML = '<tr><td class="muted">Noch nicht erfasst.</td></tr>'; $("#g-moegl-skripte").textContent = ""; return; }

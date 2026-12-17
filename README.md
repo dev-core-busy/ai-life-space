@@ -161,6 +161,16 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Oberstufe (0.11.42):** Neunte Entwicklungsstufe „Kritisch prüfen und belegen“, unter Geist → Oberstufe. **Kritisches
+  Prüfen**: Ein Prüfer schreibt Begründungen in fünf Schritten; ob und in welchem Schritt ein Fehler steckt, würfelt der
+  Controller vorher (ein Drittel ist fehlerfrei) – der Geist muss den Schritt nennen oder „kein Fehler“ sagen, verglichen
+  wird ohne LLM. Bestanden ab 80 % bei 20 Aufgaben mit mindestens 5 fehlerfreien. **Facharbeit**: Der Mensch vergibt ein
+  Thema, der Geist recherchiert über `suchen`/`lesen`, schreibt aus den gelesenen Quellen und gibt ab
+  (`kognition.facharbeit_abgeben`). Der Controller prüft jedes Zitat: Hat der Geist die Seite wirklich über den Proxy
+  gelesen, und steht das Zitat dort (erneut abgerufen)? Ein erfundenes Zitat lässt die Arbeit durchfallen; den Inhalt
+  begutachtet ein Prüfer nach fünf Kriterien (je 0–2 Punkte, bestanden ab 6). Dazu ein Schwerpunkt, der bis Niveau 3
+  behalten wurde. Aufgaben ohne Knopfdruck stellt der Controller nur bei eingeschaltetem KI-Erzieher, tagsüber und ohne
+  anwesenden Menschen.
 - **Schule (0.11.41):** Unter Geist → Schule vergibt der Mensch Lernaufträge: **Schwerpunkte** („Konzentriere dich auf
   ein Physikverständnis“ – fünf Niveaus von Grundlagen bis Studium) und **Sonderaufgaben** („Lerne die ersten 20 Primzahlen
   auswendig“, optional mit Prüfkriterium). Der Geist bekommt dazu ein Lernziel, `neugier` wählt Vorhaben bevorzugt in den

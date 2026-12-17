@@ -346,6 +346,15 @@ INTERNE_PARTNER = frozenset({"pruefstand", "erzieher", "schule"})
 KEINE_PERSONEN = INTERNE_PARTNER | {"geist", "controller"}
 
 
+def facharbeit_abgeben(fid: str, text: str) -> dict | None:
+    """Facharbeit beim Controller abgeben (einmal; danach prüft er Zitate und Gutachten). Abgelehnt → None (0.11.42)."""
+    try:
+        return default_client().call("schule.abgeben", {"id": fid, "text": text})
+    except Exception as exc:  # noqa: BLE001
+        print(f"[kognition] Facharbeit nicht abgegeben: {exc}", flush=True)
+        return None
+
+
 def lernauftraege() -> list[dict]:
     """Aktive Lernaufträge meines Menschen (Schwerpunkte, Sonderaufgaben) – schreibt nur der Controller (0.11.41)."""
     out = []

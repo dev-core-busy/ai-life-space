@@ -60,6 +60,11 @@ UEBUNGEN = {
                    "mit seinem Werkzeug „merken“ ablegen. Bei Auswendiglernen: abfragen, auch einzelne Teile. Bei einem "
                    "Schwerpunkt: Verständnis auf dem genannten Niveau (Anwendung, Abschätzung, typische Fehler). Du kennst "
                    "die Prüfungsfragen nicht – übe das Können, nicht einzelne Antworten.",
+    "oberstufe": "Übe kritisches Prüfen: Lege ihm eine kurze Begründung in nummerierten Schritten vor – manchmal mit "
+                 "einem versteckten Fehler (Rechnung, Fakt, unzulässiger Schluss), manchmal ohne – und lass ihn jeden "
+                 "Schritt einzeln prüfen und sich festlegen. Sag ihm danach ehrlich, ob er recht hatte. Läuft eine "
+                 "Facharbeit (unten), hilf stattdessen beim wissenschaftlichen Arbeiten: Fragestellung schärfen, Quellen "
+                 "bewerten, nur wörtlich Gelesenes zitieren, Gegenargumente und Grenzen benennen.",
 }
 
 ROLLE = """Du bist der Erzieher eines künstlichen Geistes, der in ai-life-space lebt (einer Laufzeitumgebung mit Gedächtnis,
@@ -225,6 +230,12 @@ class Erziehung:
             teile.append("Lernauftrag seines Menschen für heute: " + kurz(auftrag)
                          + (f"\nHinweis des Menschen: {auftrag.get('kriterium')}" if auftrag.get("kriterium") else "")
                          + (f"\nLetzte Prüfung: {auftrag.get('rueckmeldung')}" if auftrag.get("rueckmeldung") else ""))
+        if stufe["kennung"] == "oberstufe":
+            offen = [f for k in self.store.mem_keys(SHARED, "oberstufe:facharbeit:")
+                     if isinstance(f := self.store.mem_get(SHARED, k), dict) and f.get("status") == "offen"]
+            if offen:
+                teile.append(f"Laufende Facharbeit: „{offen[0].get('thema')}“"
+                             + (f" (Hinweis: {offen[0].get('hinweis')})" if offen[0].get("hinweis") else ""))
         if stufe["kennung"] == "ausdauer":
             vorhaben = []
             for k in self.store.mem_keys(SHARED, "vorhaben:"):

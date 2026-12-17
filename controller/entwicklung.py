@@ -84,6 +84,12 @@ STUFEN: tuple[Stufe, ...] = (
           "noch weiß und anwenden kann.",
           f"mindestens {SCHULE_MIN} Lernaufträge in der Wiederholungsprüfung bestanden (mindestens eine Woche nach der "
           "ersten Prüfung, mit neuen Fragen)", True),
+    Stufe("oberstufe", "Kritisch prüfen und belegen", "Oberstufe: Argumente prüfen, wissenschaftlich arbeiten, vertiefen",
+          "Fehler in Begründungen finden (und fehlerfreie als solche erkennen), eine Facharbeit mit echten Belegen "
+          "schreiben und ein Fachgebiet bis zur Anwendung vertiefen.",
+          "kritisches Prüfen: mindestens 80 % richtig bei mindestens 20 Aufgaben (davon mindestens 5 fehlerfreie); "
+          "eine Facharbeit bestanden (mindestens 6 von 10 Punkten, mindestens 3 Quellen mit nachgewiesenen Zitaten, "
+          "kein erfundenes); ein Schwerpunkt bis Niveau 3 behalten", True),
 )
 
 
@@ -166,6 +172,16 @@ def bewerten(daten: dict) -> list[dict]:
     behalten = sum(int(_zahl(a.get("behalten_niveau")) or 0) >= 1 for a in lern)
     out.append((behalten >= SCHULE_MIN, f"{behalten} von {len(lern)} Lernaufträgen behalten" if lern
                 else "noch keine Lernaufträge – vergib welche unter Geist → Schule", behalten))
+    # 9 Oberstufe – Stand rechnet controller/oberstufe.py (Lösungsschlüssel, Zitatprüfung)
+    ob = _obj(daten.get("oberstufe"))
+    kr = _obj(ob.get("kritik"))
+    teile = [bool(kr.get("bestanden")), int(_zahl(ob.get("facharbeit_bestanden")) or 0) >= 1,
+             int(_zahl(ob.get("schwerpunkt_niveau")) or 0) >= 3]
+    quote = _zahl(kr.get("quote"))
+    out.append((all(teile), f"kritisches Prüfen {f'{quote:.0%}' if quote is not None else '–'} bei "
+                f"{int(_zahl(kr.get('anzahl')) or 0)} Aufgaben ({int(_zahl(kr.get('fehlerfrei')) or 0)} fehlerfrei) · "
+                f"Facharbeiten bestanden: {int(_zahl(ob.get('facharbeit_bestanden')) or 0)} · Schwerpunkt behalten bis "
+                f"Niveau {int(_zahl(ob.get('schwerpunkt_niveau')) or 0)}", sum(teile)))
     return [{"kennung": s.kennung, "name": s.name, "vorbild": s.vorbild, "ziel": s.ziel, "kriterium": s.kriterium,
              "mensch": s.mensch, "bestanden": bool(b), "stand": stand, "wert": wert}
             for s, (b, stand, wert) in zip(STUFEN, out)]
@@ -173,11 +189,12 @@ def bewerten(daten: dict) -> list[dict]:
 
 class Entwicklung:
     def __init__(self, store: Store, publish: Callable, llm_bereit: Callable[[], bool],
-                 ist_pausiert: Callable[[], bool]):
+                 ist_pausiert: Callable[[], bool], oberstufe_stand: Callable[[], dict] | None = None):
         self.store, self.publish = store, publish
         self.llm_bereit, self.ist_pausiert = llm_bereit, ist_pausiert
         self._antwort: asyncio.Future | None = None
         self.fehler = ""
+        self.oberstufe_stand = oberstufe_stand or (lambda: {})
 
     # -- Daten ---------------------------------------------------------------
     def _get(self, key: str, standard=None):
@@ -196,7 +213,8 @@ class Entwicklung:
                 "erinnerungen": _obj(zustand.get("intern")).get("erinnerungen") or [],
                 "koennen": self._get("selbst:koennen", []) if isinstance(self._get("selbst:koennen", []), list) else [],
                 "ziele": [z for z in ziele if isinstance(z, dict)],
-                "schule": [self._get(k) for p in ("schule:", "archiv:schule:") for k in self.store.mem_keys(SHARED, p)]}
+                "schule": [self._get(k) for p in ("schule:", "archiv:schule:") for k in self.store.mem_keys(SHARED, p)],
+                "oberstufe": self.oberstufe_stand()}
 
     def pruefen(self) -> dict:
         """Stufen neu bewerten und ``selbst:entwicklung`` schreiben."""

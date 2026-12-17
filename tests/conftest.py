@@ -57,6 +57,8 @@ def keine_einbettungsschleife(monkeypatch):
     monkeypatch.setattr("controller.app.Controller._selbstkenntnis", ruhe)
     monkeypatch.setattr("controller.entwicklung.Entwicklung.schleife", ruhe)
     monkeypatch.setattr("controller.erziehung.Erziehung.schleife", ruhe)     # Tests starten Sitzungen gezielt
+    monkeypatch.setattr("controller.schule.Schule.schleife", ruhe)
+    monkeypatch.setattr("controller.oberstufe.Oberstufe.schleife", ruhe)
 
 
 @pytest.fixture
