@@ -590,6 +590,8 @@ def geist(monkeypatch):
     speicher = {}
     monkeypatch.setattr(g.lifespace.memory, "get", lambda k, d=None, geteilt=False: speicher.get(k, d))
     monkeypatch.setattr(g.lifespace.memory, "set", lambda k, v, geteilt=False: speicher.__setitem__(k, v))
+    monkeypatch.setattr(g.lifespace.memory, "keys", lambda p="", geteilt=False: [k for k in speicher if k.startswith(p)])
+    monkeypatch.setattr(g.lifespace.memory, "delete", lambda k, geteilt=False: speicher.pop(k, None) is not None)
     g._speicher = speicher
     return g
 
@@ -784,3 +786,32 @@ def test_chat_antwort_mit_erfundener_tonausgabe_wird_korrigiert(geist, monkeypat
     g.dialog({"typ": "dialog", "inhalt": "Sprich 'ich bin Kyma'", "daten": {"text": "Sprich 'ich bin Kyma'", "von": "mensch"},
               "topic": "dialog.eingabe"}, {})
     assert gesendet[0]["text"] == "Ich habe es noch nicht laut gesagt – soll ich?"
+
+
+def test_personen_merken_unter_einem_namen_pruefstand_nie(geist, monkeypatch):
+    """0.11.39: Chat („mensch“) und Sprache ohne Gesicht („stimme“) landen bei der bekannten Person; über den
+    Prüfstand lernt der Geist nichts – und die Antwort an ihn geht trotzdem an „pruefstand“."""
+    g = geist
+    gesendet, lernen = [], []
+    monkeypatch.setattr(g, "antwort_senden", lambda d: gesendet.append(d))
+    monkeypatch.setattr(g, "handeln", lambda *a, **k: [])
+    monkeypatch.setattr(g, "bilder_im_text", lambda t: "")
+    monkeypatch.setattr(g, "hinweis_aufnehmen", lambda *a: None)
+    monkeypatch.setattr(g.kg, "kontextblock", lambda *a: "")
+    monkeypatch.setattr(g.kg, "antwort", lambda msgs: "Gern.")
+    monkeypatch.setattr(g.kg, "anteil_geist", lambda *a: 0.2)
+    monkeypatch.setattr(g.kg, "frage_json", lambda *a, **k: lernen.append(a) or {"notiz": "spielt gern Go"})
+    monkeypatch.setattr(g.kg, "merke", lambda *a, **k: "")
+    monkeypatch.setattr(g.kg, "zaehle", lambda *a, **k: None)
+    monkeypatch.setattr(g.kg, "setze_selbst", lambda *a: None)
+    monkeypatch.setattr(g.kg, "selbst", lambda f, d=None: d)
+    g._speicher["gesicht:p1"] = {"name": "Maria", "gesehen": 50}
+    g.dialog({"typ": "dialog", "inhalt": "Ich spiele gern Go.", "daten": {"text": "Ich spiele gern Go.", "von": "mensch"},
+              "topic": "dialog.eingabe"}, {})
+    assert gesendet[-1]["an"] == "mensch"                          # Antwort geht dorthin, woher die Frage kam
+    assert g._speicher["person:Maria"]["notizen"] == ["spielt gern Go"] and "person:mensch" not in g._speicher
+    n = len(lernen)
+    g.dialog({"typ": "dialog", "inhalt": "Erinnerungsprüfung: Worum ging es?",
+              "daten": {"text": "Erinnerungsprüfung: Worum ging es?", "von": "pruefstand"}, "topic": "dialog.eingabe"}, {})
+    assert gesendet[-1]["an"] == "pruefstand" and "person:pruefstand" not in g._speicher
+    assert len(lernen) == n                                        # kein Lern-Aufruf (spart auch eine LLM-Anfrage)

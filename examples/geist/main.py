@@ -282,7 +282,8 @@ def person_wahrgenommen(k: dict):
     if name:
         if jetzt - zahl(gruesse.get(pid), 0) < BEGRUESSUNG_PAUSE_S:
             return
-        notizen = (lifespace.memory.get(f"person:{name}", {}, geteilt=True) or {}).get("notizen") or []
+        bild = lifespace.memory.get(f"person:{kg.person_schluessel(name) or name}", {}, geteilt=True)
+        notizen = (bild.get("notizen") if isinstance(bild, dict) else None) or []
         try:
             text = kg.antwort([{"role": "system", "content": systemprompt(strategie())},
                                {"role": "user", "content": f"{name} ist gerade gekommen (Kamera). Was du über {name} "
@@ -365,10 +366,14 @@ def _dialog(k: dict, st: dict):
         schon[text] = gesagt_ts
         for alt in list(schon)[:-20]:
             del schon[alt]
-    person = str(k["daten"].get("von") or (wer_spricht() if gesprochen else "mensch"))
-    denken_melden(text, person, gesprochen)
-    pkey = f"person:{person}"
-    bild = lifespace.memory.get(pkey, {}, geteilt=True) or {}
+    # wer: Absender, an den die Antwort geht; person: unter welchem Namen ich mir etwas über ihn merke
+    # (Sammelnamen wie „mensch“/„stimme“ → die bekannte Person; Prüfstand ist keine Person → None)
+    wer = str(k["daten"].get("von") or (wer_spricht() if gesprochen else "mensch"))
+    denken_melden(text, wer, gesprochen)
+    pkey = f"person:{schluessel}" if (schluessel := kg.person_schluessel(wer)) else None
+    person = schluessel or wer
+    bild = (lifespace.memory.get(pkey, {}, geteilt=True) or {}) if pkey else {}
+    bild = bild if isinstance(bild, dict) else {}
     # Frühere Antworten mit (falschen) Selbstbeschränkungen nicht weiter als Vorbild mitgeben
     verlauf = [m for m in (kg.selbst("dialogverlauf", []) or [])[-8:]
                if isinstance(m, dict) and not (m.get("role") == "assistant" and kg.behauptete_grenze(str(m.get("content"))))]
@@ -409,10 +414,10 @@ def _dialog(k: dict, st: dict):
     if kg.behauptete_grenze(antwort):
         # Keine vermeintlichen Grenzen hinnehmen: daraus wird ein Ziel, eine Lösung zu entwickeln
         key = kg.ziel_anlegen(f"Lösung entwickeln für die Bitte von {person}: {text}", "faehigkeit",
-                              quelle="mensch" if person != "pruefstand" else "geist")
+                              quelle="mensch" if pkey else "geist")
         if key:
             z = lifespace.memory.get(key, {}, geteilt=True) or {}
-            z.update({"fuer": person, "anfrage": text[:500], "kontext": gespraechskontext(verlauf, person)})
+            z.update({"fuer": wer, "anfrage": text[:500], "kontext": gespraechskontext(verlauf, person)})
             lifespace.memory.set(key, z, geteilt=True)
             eingang.put({"topic": "ziel.neu", "data": {"key": key, "text": z.get("text", "")}})
             antwort = ("Das kann ich noch nicht direkt – ich entwickle gerade eine Lösung (zum Beispiel eine "
@@ -420,7 +425,7 @@ def _dialog(k: dict, st: dict):
                        "allein nicht weiter, bitte ich dich um Hilfe.")
             kg.zaehle("dialog", "grenze_umgewandelt")
     anteil = kg.anteil_geist(antwort, eigenes, text)
-    antwort_senden({"text": antwort, "an": person, "auf": text, "anteil_geist": anteil, "auf_ts": k.get("eingang"),
+    antwort_senden({"text": antwort, "an": wer, "auf": text, "anteil_geist": anteil, "auf_ts": k.get("eingang"),
                     **({"kanal": "sprache"} if gesprochen else {}),
                     **({"stoerung": True} if antwort.startswith("(Ich kann gerade nicht denken") else {})})
     if gesprochen:
@@ -428,17 +433,20 @@ def _dialog(k: dict, st: dict):
     gemalt = "".join(f"\n[Leinwand „{g['titel']}“ gezeichnet, id {g['id']}]" for g in gezeichnet)
     verlauf += [{"role": "user", "content": text}, {"role": "assistant", "content": antwort + gemalt}]
     kg.setze_selbst("dialogverlauf", verlauf[-12:])
-    kg.merke(f"{person}: {text}\nIch: {antwort}", typ="dialog", quelle=person)
-    bild.update({"name": person, "letzte_interaktion": kg.jetzt()})
+    kg.merke(f"{person}: {text}\nIch: {antwort}", typ="dialog", quelle=wer)
     try:
-        hinweis_aufnehmen(person, text)
+        hinweis_aufnehmen(wer, text)
     except Exception as exc:  # noqa: BLE001 – Nebensache: darf das Gespräch nicht stören
         print(f"Hinweis-Prüfung: {type(exc).__name__}: {exc}", flush=True)
+    if not pkey:                                    # Prüfstand: nichts über ihn lernen, keine Vorgaben
+        kg.zaehle("dialog", "anzahl")
+        return
+    bild.update({"name": person, "letzte_interaktion": kg.jetzt()})
     lerne = kg.frage_json(lern_prompt(person, text, antwort), {"notiz": ""})
     if isinstance(lerne, dict) and lerne.get("notiz"):
-        bild["notizen"] = (bild.get("notizen", []) + [str(lerne["notiz"])[:300]])[-30:]
+        bild["notizen"] = ([x for x in bild.get("notizen") or [] if isinstance(x, str)] + [str(lerne["notiz"])[:300]])[-30:]
     lifespace.memory.set(pkey, bild, geteilt=True)
-    if isinstance(lerne, dict) and person != "pruefstand" and not k["daten"].get("leinwand"):
+    if isinstance(lerne, dict) and not k["daten"].get("leinwand"):
         vorgabe_uebernehmen(lerne, person, text)
     kg.zaehle("dialog", "anzahl")
 
@@ -1972,6 +1980,8 @@ def main():
     while True:
         try:
             if time.time() >= naechste_zielrunde:      # offene (auch zurückgestellte) Ziele erneut einreihen
+                if (n := kg.personen_zusammenfuehren()):
+                    print(f"Personen zusammengeführt: {n}", flush=True)
                 neuversuche()
                 vorgaben_auftraege()
                 entwicklung_einladen()

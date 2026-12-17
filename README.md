@@ -161,6 +161,11 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Ein Mensch, ein Eintrag (0.11.39):** Der Geist merkt sich alles über den Menschen unter dessen Namen – Chat
+  („mensch“), Sprache ohne Gesicht („stimme“) und andere Schreibweisen zeigen auf die bekannte Person (am häufigsten
+  gesehenes benanntes Gesicht); verstreute Altbestände führt er selbst zusammen (archiviert, nichts gelöscht). Der
+  Prüfstand ist keine Person mehr. In der Sandbox laufen Numerik-Bibliotheken (OpenBLAS, OpenMP) mit 2 Threads – eine
+  Fähigkeit mit numpy hatte das Prozesslimit aller Skripte gerissen; eine kaputte Fähigkeit reißt die anderen nicht mehr mit.
 - **Automatische Aktualisierung mit signierten Commits:** Der Container holt den Stand von `main`
   (Read-only-Deploy-Key) und übernimmt ihn nur mit gültiger SSH-Signatur – geprüft gegen
   `deploy/allowed_signers` der laufenden Version. Der neue Stand wird getestet, aktiviert und der

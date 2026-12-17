@@ -57,7 +57,9 @@ def test_wirkungsloses_skript_wird_vorgelegt_verbessert_und_bewaehrt(make_config
     admin = Client(str(cfg.admin_socket))
     try:
         admin.call("script.start", {"name": eltern})
-        wait_for(lambda: (cfg.life_space_dir / kind).is_dir())
+        # Erst wenn spawn ganz fertig ist (gestartet): Der Ordner existiert schon direkt nach mkdir, die Dateien
+        # schreibt spawn danach – wer vorher archiviert, dem legt spawn den Ordner neu an (Fehlschlag beim Aktualisieren).
+        wait_for(lambda: kind in rc.controller.sandbox.runs)
         assert rc.run(lz.pruefen(time.time())) == []                          # Schonfrist
         aenderungen = rc.run(lz.pruefen(time.time() + 80 * STUNDE))
         assert {"name": kind, "status": "pruefung"} == {k: v for k, v in aenderungen[0].items() if k != "befund"}
@@ -97,7 +99,9 @@ def test_archivieren_und_zurueckholen(make_config, controller_factory, monkeypat
     admin = Client(str(cfg.admin_socket))
     try:
         admin.call("script.start", {"name": eltern})
-        wait_for(lambda: (cfg.life_space_dir / kind).is_dir())
+        # Erst wenn spawn ganz fertig ist (gestartet): Der Ordner existiert schon direkt nach mkdir, die Dateien
+        # schreibt spawn danach – wer vorher archiviert, dem legt spawn den Ordner neu an (Fehlschlag beim Aktualisieren).
+        wait_for(lambda: kind in rc.controller.sandbox.runs)
         erg = rc.run(rc.controller.lebenszyklus.entscheiden(kind, "archivieren", "kreist nur um sich", None, eltern))
         assert erg["status"] == "archiviert" and not (cfg.life_space_dir / kind).exists()
         assert kind not in [x["name"] for x in admin.call("controller.status")["scripts"]]

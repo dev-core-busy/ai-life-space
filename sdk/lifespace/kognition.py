@@ -336,6 +336,77 @@ def archiviere(key: str):
         memory.delete(key, geteilt=True)
 
 
+# --------------------------------------------------------------------------- Personen (0.11.39)
+# Live gefunden: Derselbe Mensch stand unter person:mensch (Chat), person:Andreas/andreas (Kamera, Sprache) und
+# person:stimme (Sprache ohne Gesicht) – sein Wissen über ihn war zerstückelt, und auf ARIS landete eine Notiz des
+# Geistes über SICH SELBST unter person:mensch. Der Prüfstand wurde wie eine Person geführt („erwartet strikte
+# Einhaltung …“). Jetzt: Sammelnamen zeigen auf die bekannte Person, Prüfstand & Co. sind keine Personen.
+KEINE_PERSONEN = frozenset({"pruefstand", "geist", "controller"})
+SAMMELNAMEN = frozenset({"mensch", "admin", "stimme", "nutzer", "benutzer", "user", "oberflaeche"})
+
+
+def bekannte_namen() -> dict[str, float]:
+    """Namen der erkannten Gesichter → wie oft gesehen (Felder fremdbeschreibbar)."""
+    namen: dict[str, float] = {}
+    for key in memory.keys("gesicht:", geteilt=True):
+        g = memory.get(key, None, geteilt=True)
+        if isinstance(g, dict) and isinstance(g.get("name"), str) and g["name"].strip():
+            try:
+                gesehen = float(g.get("gesehen") or 0)
+            except (TypeError, ValueError):
+                gesehen = 0.0
+            name = g["name"].strip()[:80]
+            namen[name] = namen.get(name, 0.0) + gesehen
+    return namen
+
+
+def hauptperson(namen: dict[str, float] | None = None) -> str | None:
+    """Der Mensch, mit dem ich lebe: der am häufigsten gesehene benannte Mensch."""
+    namen = bekannte_namen() if namen is None else namen
+    return max(namen, key=lambda n: (namen[n], n)) if namen else None
+
+
+def person_schluessel(von) -> str | None:
+    """Unter welchem Namen ich mir etwas über den Absender merke – ``None``: keine Person (Prüfstand, Geist)."""
+    v = " ".join(str(von or "").split())[:80]
+    if v.lower() in KEINE_PERSONEN:
+        return None
+    namen = bekannte_namen()
+    if not v or v.lower() in SAMMELNAMEN:
+        return hauptperson(namen) or "mensch"
+    return next((n for n in namen if n.lower() == v.lower()), v)
+
+
+def personen_zusammenfuehren() -> int:
+    """Einträge unter Sammelnamen oder in anderer Schreibweise in den der Person überführen, Prüfstand & Co.
+    archivieren (nichts wird gelöscht). Gibt die Zahl der überführten Einträge zurück."""
+    n = 0
+    for key in memory.keys("person:", geteilt=True):
+        name = key[len("person:"):]
+        ziel = person_schluessel(name)
+        if ziel == name:
+            continue
+        alt = memory.get(key, None, geteilt=True)
+        if ziel is not None and isinstance(alt, dict):
+            bisher = memory.get(f"person:{ziel}", None, geteilt=True)
+            neu = dict(bisher) if isinstance(bisher, dict) else {"name": ziel}
+            notizen = [x for x in neu.get("notizen") or [] if isinstance(x, str)]
+            notizen += [x for x in alt.get("notizen") or [] if isinstance(x, str) and x not in notizen]
+            zeiten = []
+            for x in (neu.get("letzte_interaktion"), alt.get("letzte_interaktion")):
+                try:
+                    zeiten.append(float(x))
+                except (TypeError, ValueError):
+                    pass
+            neu.update({"name": ziel, "notizen": notizen[-30:], **({"letzte_interaktion": max(zeiten)} if zeiten else {})})
+            if len(notizen) > 30 and isinstance(bisher, dict):     # gekappte ältere Notizen nicht verlieren
+                memory.set(f"archiv:person:{ziel}:vor-{key[len('person:'):]}", bisher, geteilt=True)
+            memory.set(f"person:{ziel}", neu, geteilt=True)
+        archiviere(key)
+        n += 1
+    return n
+
+
 def eigene_ziele_pro_tag() -> int:
     """Tagesgrenze für selbst gesetzte Ziele aus den Einstellungen (Konfiguration → Geist)."""
     try:

@@ -144,3 +144,36 @@ def test_entwicklung_pruefen_und_erinnerungstest(ext):
     assert gelesen["naechste"]["name"]
     anzeige = ext.run(asyncio.sleep(0, result=c._entwicklung_anzeige()))
     assert "intern" not in anzeige and "stufen" in anzeige
+
+
+# ------------------------------------------------------------------------------------------------ Personen (0.11.39)
+def test_personen_unter_einem_schluessel(ext):
+    store = ext.controller.store
+    name = "Zora" + uuid.uuid4().hex[:5]
+    gid = "gesicht:t" + uuid.uuid4().hex[:8]
+    store.mem_set(SHARED, gid, {"name": name, "gesehen": "1e12"})          # Werte sind fremdbeschreibbar (Text)
+    try:
+        assert kg.hauptperson() == name
+        for von in ("mensch", "stimme", "admin", "", None, name.lower(), name.upper()):
+            assert kg.person_schluessel(von) == name, von
+        assert kg.person_schluessel("pruefstand") is None and kg.person_schluessel("Geist") is None
+        assert kg.person_schluessel("Besuch") == "Besuch"
+        # Altbestand: verstreute Einträge werden zusammengeführt, der Prüfstand archiviert
+        store.mem_set(SHARED, f"person:{name}", {"name": name, "notizen": ["mag Go"], "letzte_interaktion": 10})
+        store.mem_set(SHARED, "person:mensch", {"name": "mensch", "notizen": ["mag Go", "spielt Schach", 7],
+                                                 "letzte_interaktion": "30"})
+        store.mem_set(SHARED, f"person:{name.lower()}", {"notizen": ["wohnt am See"]})
+        store.mem_set(SHARED, "person:pruefstand", {"notizen": ["erwartet strikte Einhaltung"]})
+        store.mem_set(SHARED, "person:stimme", "kaputt")
+        assert kg.personen_zusammenfuehren() == 4
+        p = store.mem_get(SHARED, f"person:{name}")
+        assert p["notizen"] == ["mag Go", "spielt Schach", "wohnt am See"] and p["letzte_interaktion"] == 30
+        for alt in ("mensch", name.lower(), "pruefstand", "stimme"):
+            assert store.mem_get(SHARED, f"person:{alt}") is None
+            assert store.mem_get(SHARED, f"archiv:person:{alt}") is not None
+        assert kg.personen_zusammenfuehren() == 0
+    finally:
+        store.mem_delete(SHARED, gid)
+        for k in store.mem_keys(SHARED, "person:") + store.mem_keys(SHARED, "archiv:person:"):
+            store.mem_delete(SHARED, k)
+    assert kg.person_schluessel("mensch") in ("mensch", kg.hauptperson())

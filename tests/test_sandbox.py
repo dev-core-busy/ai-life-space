@@ -103,3 +103,15 @@ def test_invalid_script_name(make_config, controller_factory):
             admin.call("script.start", {"name": "../ausbruch"})
     finally:
         admin.close()
+
+
+def test_numerik_threads_begrenzt(make_config, controller_factory):
+    """0.11.39: OpenBLAS & Co. starten in der Sandbox nicht je Kern einen Thread (live: Prozesslimit gerissen)."""
+    from test_milestone_03 import write
+    cfg = make_config()
+    rc = controller_factory(cfg)
+    write(cfg, "zaehler_threads", {"main.py": "print('x')"})
+    sb = rc.controller.sandbox
+    cmd = sb.build_command("zaehler_threads", sb.manifest("zaehler_threads"))
+    env = {cmd[i + 1]: cmd[i + 2] for i, t in enumerate(cmd) if t == "--setenv"}
+    assert env["OPENBLAS_NUM_THREADS"] == env["OMP_NUM_THREADS"] == "2"

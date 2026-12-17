@@ -53,8 +53,8 @@ def verzeichnis() -> list[dict]:
             continue
         try:
             beschreibung = laden(p.stem).BESCHREIBUNG
-        except Exception:  # noqa: BLE001
-            continue
+        except (Exception, KeyboardInterrupt):  # noqa: BLE001 – eine kaputte Fähigkeit (live: numpy-Import brach mit
+            continue                           # SIGINT ab) darf nicht alle anderen mitreißen
         out.append({"name": p.stem, "beschreibung": str(beschreibung)[:200]})
     kg.setze_selbst("faehigkeiten", out)
     return out
@@ -118,7 +118,7 @@ def ausfuehren(daten: dict):
         try:
             argumente = daten.get("argumente") if isinstance(daten.get("argumente"), dict) else {}
             ergebnis["ergebnis"] = laden(name).ausfuehren(**argumente)
-        except Exception as exc:  # noqa: BLE001
+        except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 – zählt als Fehler (→ ggf. abgeschaltet)
             ergebnis["fehler"] = f"{type(exc).__name__}: {exc}"[:300]
 
     t = threading.Thread(target=lauf, daemon=True)

@@ -282,6 +282,9 @@ class SandboxManager:
             "LIFESPACE_SOCKET": f"{SANDBOX_RUN}/{self.cfg.ipc_socket.name}",
             "LIFESPACE_SCRIPT": name,
             "LIFESPACE_DIR": workdir,
+            # Numerik-Bibliotheken starten sonst je Kern einen Thread – live riss OpenBLAS (12 Threads) beim Import
+            # von numpy das Prozesslimit aller Skripte (RLIMIT_NPROC 256) und damit „faehigkeiten“ mit (0.11.39)
+            **{k: "2" for k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS")},
             **(extra_env or {}),
         }
         for k, v in env.items():
