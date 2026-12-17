@@ -161,6 +161,16 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Schule (0.11.41):** Unter Geist → Schule vergibt der Mensch Lernaufträge: **Schwerpunkte** („Konzentriere dich auf
+  ein Physikverständnis“ – fünf Niveaus von Grundlagen bis Studium) und **Sonderaufgaben** („Lerne die ersten 20 Primzahlen
+  auswendig“, optional mit Prüfkriterium). Der Geist bekommt dazu ein Lernziel, `neugier` wählt Vorhaben bevorzugt in den
+  Schwerpunkten, der KI-Erzieher unterrichtet darin. Geprüft wird vom Controller: Ein Prüfer stellt erst zur Prüfung neue
+  Fragen mit Musterlösung, der Geist antwortet nur aus seinem Gedächtnis; Zahlen und feste Begriffe vergleicht der
+  Controller selbst, Verständnis ein Prüfer. Eine Woche nach dem Bestehen folgt eine Prüfung mit neuen Fragen – erst dann
+  gilt ein Auftrag als behalten. Drei behaltene Aufträge sind die achte Entwicklungsstufe „Lernen und behalten“
+  (Grundschule). Ehrlich: Was das Sprachmodell schon weiß, besteht der Geist sofort; echtes Lernen zeigt sich bei Wissen,
+  das nur er haben kann. Außerdem: „Dialog“ ist jetzt der oberste Punkt unter Geist, und jede Einstellung der
+  Konfiguration erklärt sich beim Zeigen auf Beschriftung oder Feld.
 - **KI-Erzieher (0.11.40):** Wer nicht den ganzen Tag beim Geist sitzen kann, schaltet unter Konfiguration → System →
   Geist den Erzieher ein. Er ist eine Rolle des aktiven LLM, die der Controller führt: tagsüber, höchstens einige kurze
   Sitzungen am Tag, nur wenn kein Mensch da ist und das LLM-Kontingent der Stunde zu weniger als der Hälfte genutzt ist.

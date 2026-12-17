@@ -342,8 +342,18 @@ def archiviere(key: str):
 # Geistes über SICH SELBST unter person:mensch. Der Prüfstand wurde wie eine Person geführt („erwartet strikte
 # Einhaltung …“). Jetzt: Sammelnamen zeigen auf die bekannte Person, Prüfstand & Co. sind keine Personen.
 # Gesprächspartner, die kein Mensch sind: Prüfstand (Tests) und KI-Erzieher (0.11.40) – zählen nie als „mein Mensch“
-INTERNE_PARTNER = frozenset({"pruefstand", "erzieher"})
+INTERNE_PARTNER = frozenset({"pruefstand", "erzieher", "schule"})
 KEINE_PERSONEN = INTERNE_PARTNER | {"geist", "controller"}
+
+
+def lernauftraege() -> list[dict]:
+    """Aktive Lernaufträge meines Menschen (Schwerpunkte, Sonderaufgaben) – schreibt nur der Controller (0.11.41)."""
+    out = []
+    for k in memory.keys("schule:", geteilt=True):
+        a = memory.get(k, None, geteilt=True)
+        if isinstance(a, dict) and a.get("aktiv", True) and isinstance(a.get("text"), str):
+            out.append(a)
+    return out
 SAMMELNAMEN = frozenset({"mensch", "admin", "stimme", "nutzer", "benutzer", "user", "oberflaeche"})
 
 

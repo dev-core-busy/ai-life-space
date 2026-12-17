@@ -39,6 +39,7 @@ KONTINGENZ_MIN, KONTINGENZ_QUOTE = 50, 0.6
 WIEDERERKENNEN_TAGE = 3
 VORHABEN_MIN = 3
 AUFTRAEGE_MIN = 5
+SCHULE_MIN = 3
 EINLADUNG_ABSTAND_S = 24 * 3600
 
 
@@ -78,6 +79,11 @@ STUFEN: tuple[Stufe, ...] = (
     Stufe("fuersorge", "Für andere handeln", "soziale Reife: Verantwortung für andere",
           "Aufträge meines Menschen zuverlässig erledigen.",
           f"mindestens {AUFTRAEGE_MIN} Aufträge meines Menschen unabhängig geprüft erreicht", True),
+    Stufe("grundschule", "Lernen und behalten", "Grundschule: gezielt lernen, geprüft werden, behalten",
+          "Lernaufträge meines Menschen (Schwerpunkte, Sonderaufgaben) so lernen, dass ich sie auch eine Woche später "
+          "noch weiß und anwenden kann.",
+          f"mindestens {SCHULE_MIN} Lernaufträge in der Wiederholungsprüfung bestanden (mindestens eine Woche nach der "
+          "ersten Prüfung, mit neuen Fragen)", True),
 )
 
 
@@ -155,6 +161,11 @@ def bewerten(daten: dict) -> list[dict]:
                  and z.get("status") == "erreicht" and isinstance(z.get("geprueft"), str) and z["geprueft"]
                  and not z["geprueft"].startswith("nicht prüfbar")]
     out.append((len(auftraege) >= AUFTRAEGE_MIN, f"{len(auftraege)} Aufträge geprüft erreicht", len(auftraege)))
+    # 8 Grundschule – Lernaufträge (auch archivierte zählen: behalten ist behalten)
+    lern = [a for a in daten.get("schule") or [] if isinstance(a, dict)]
+    behalten = sum(int(_zahl(a.get("behalten_niveau")) or 0) >= 1 for a in lern)
+    out.append((behalten >= SCHULE_MIN, f"{behalten} von {len(lern)} Lernaufträgen behalten" if lern
+                else "noch keine Lernaufträge – vergib welche unter Geist → Schule", behalten))
     return [{"kennung": s.kennung, "name": s.name, "vorbild": s.vorbild, "ziel": s.ziel, "kriterium": s.kriterium,
              "mensch": s.mensch, "bestanden": bool(b), "stand": stand, "wert": wert}
             for s, (b, stand, wert) in zip(STUFEN, out)]
@@ -184,7 +195,8 @@ class Entwicklung:
                                                        self._get("metrik:metakognition", {})),
                 "erinnerungen": _obj(zustand.get("intern")).get("erinnerungen") or [],
                 "koennen": self._get("selbst:koennen", []) if isinstance(self._get("selbst:koennen", []), list) else [],
-                "ziele": [z for z in ziele if isinstance(z, dict)]}
+                "ziele": [z for z in ziele if isinstance(z, dict)],
+                "schule": [self._get(k) for p in ("schule:", "archiv:schule:") for k in self.store.mem_keys(SHARED, p)]}
 
     def pruefen(self) -> dict:
         """Stufen neu bewerten und ``selbst:entwicklung`` schreiben."""

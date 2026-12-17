@@ -112,6 +112,15 @@ CREATE TABLE IF NOT EXISTS erziehung (
     text TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS erziehung_sitzung ON erziehung (sitzung);
+CREATE TABLE IF NOT EXISTS schule_pruefung (
+    nr INTEGER PRIMARY KEY,
+    auftrag TEXT NOT NULL,
+    pruefung TEXT NOT NULL,
+    ts REAL NOT NULL,
+    art TEXT NOT NULL,
+    daten TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS schule_pruefung_auftrag ON schule_pruefung (auftrag);
 """
 SHARED = "_geteilt"
 MAX_VALUE = 1024 * 1024
@@ -554,6 +563,20 @@ class Store:
     def erziehung_nachrichten(self, sitzung: str) -> list[dict]:
         rows = self._q("SELECT ts, rolle, text FROM erziehung WHERE sitzung = ? ORDER BY nr", (str(sitzung),))
         return [{"ts": ts, "rolle": rolle, "text": text} for ts, rolle, text in rows]
+
+    # -- Schule: Prüfungsfragen mit Musterlösung (controller/schule.py) – nur der Controller, nie im Gedächtnis ---------
+    SCHULE_MAX = 20000
+
+    def schule_pruefung_add(self, auftrag: str, pruefung: str, frage: dict, art: str):
+        with self._lock:
+            self._db.execute("INSERT INTO schule_pruefung (auftrag, pruefung, ts, art, daten) VALUES (?,?,?,?,?)",
+                             (auftrag, pruefung, time.time(), art, json.dumps(frage, ensure_ascii=False, default=str)))
+            self._db.execute("DELETE FROM schule_pruefung WHERE nr <= (SELECT MAX(nr) FROM schule_pruefung) - ?",
+                             (self.SCHULE_MAX,))
+
+    def schule_pruefungen(self, auftrag: str) -> list[dict]:
+        rows = self._q("SELECT pruefung, ts, art, daten FROM schule_pruefung WHERE auftrag = ? ORDER BY nr", (str(auftrag),))
+        return [{**json.loads(d), "pruefung": p, "ts": ts, "durchgang": art} for p, ts, art, d in rows]
 
     # -- Leinwände: vom Geist gezeichnete, interaktive Darstellungen im Chat (controller/leinwand.py) -------
     LEINWAND_MAX = 300                    # älteste fallen mitsamt Nachrichten weg

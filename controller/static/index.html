@@ -104,8 +104,8 @@
     :is(.kamera-an, .spricht) main { padding-right: 20px; }
   }
   section { display: none; } section.active { display: block; }
-  /* Dialog als eigene Seite: der Verlauf füllt das Fenster */
-  #dialog #chat { height: calc(100vh - 230px) !important; height: calc(100dvh - 230px) !important; }
+  /* Dialog (Geist → Dialog): der Verlauf füllt das Fenster */
+  #p-dialog #chat { height: calc(100vh - 230px) !important; height: calc(100dvh - 230px) !important; }
   /* Seiten mit Untermenü (Geist, Skripte, Logs): links das Menü, rechts zentriert genau ein Container */
   section.active[data-untermenue] { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 20px; align-items: start; }
   .untermenue { position: sticky; top: 76px; display: flex; flex-direction: column; gap: 2px; padding: 8px;
@@ -135,7 +135,7 @@
   .treffer-hinten mark.treffer { color: transparent; }
   #g-vorgaben .erfuellung-zahl { font-size: 12px; font-variant-numeric: tabular-nums; }
   #g-vorgaben .begruendung { font-size: 12px; }
-  .unterinhalt:has(> :is(#p-personen, #p-indikatoren, #p-selbstbild, #p-entwicklung, #p-erziehung, #p-moeglichkeiten, #p-innensicht).aktiv) > .geist-suche { display: none; }
+  .unterinhalt:has(> :is(#p-dialog, #p-personen, #p-indikatoren, #p-selbstbild, #p-entwicklung, #p-erziehung, #p-schule, #p-moeglichkeiten, #p-innensicht).aktiv) > .geist-suche { display: none; }
   .stufen { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
   .stufen li { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
   .stufen li.naechste { border-color: var(--accent); }
@@ -148,6 +148,9 @@
   details.vb-faden > summary::before { content: "▸"; color: var(--muted); transition: transform .15s; flex-shrink: 0; }
   details.vb-faden[open] > summary::before { transform: rotate(90deg); }
   details.vb-faden[open] { padding-bottom: 8px; }
+  details.eintrag { border-top: 1px solid var(--line); padding: 6px 0 4px; }
+  details.eintrag > summary { cursor: pointer; }
+  details.eintrag[open] { padding-bottom: 10px; }
   .vb-kopf { color: var(--muted); font-size: 12px; white-space: nowrap; flex-shrink: 0; }
   .vb-thema { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .vb-wissen { font-size: 12px; }
@@ -156,7 +159,7 @@
     section.active[data-untermenue] { display: block; }
     .untermenue { position: static; flex-direction: row; overflow-x: auto; margin-bottom: 12px; scrollbar-width: thin; }
     .untermenue button.active { box-shadow: inset 0 -3px 0 var(--accent); }
-    #dialog #chat { height: calc(100dvh - 330px) !important; }   /* Kopfzeile ist hier mehrzeilig */
+    #p-dialog #chat { height: calc(100dvh - 380px) !important; }   /* Kopfzeile mehrzeilig, Untermenü als Leiste */
   }
   :root { --series-1: #257de0; --series-2: #f47230; --st-gut: #1f8a4c; --st-warn: #b7791f; --st-krit: #c0392b; --st-leer: #9aa3af; }
   :root[data-theme="dark"] { --series-1: #338ced; --series-2: #e76624; --st-gut: #0aac23; --st-warn: #d28e05; --st-krit: #eb6263; --st-leer: #6b7280; }
@@ -248,6 +251,7 @@
   pre .add { color: var(--ok); } pre .del { color: var(--err); } pre .hunk { color: var(--accent); }
   form.grid { display: grid; grid-template-columns: 200px 1fr; gap: 8px 14px; align-items: center; }
   form.grid label { color: var(--muted); }
+  form.grid label.mit-hinweis { cursor: help; text-decoration: underline dotted; text-decoration-color: var(--line); text-underline-offset: 3px; }
   input, select, textarea { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); width: 100%; }
   input[type=checkbox] { width: auto; justify-self: start; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -299,7 +303,6 @@
   <h1 id="titel" title="ai-life-space">ai-life-space</h1><span class="version" id="version"></span>
   <nav>
     <button data-tab="dashboard">Dashboard</button>
-    <button data-tab="dialog">Dialog</button>
     <button data-tab="geist">Geist</button>
     <button data-tab="skripte">Skripte</button>
     <button data-tab="git">Versionierung</button>
@@ -387,18 +390,6 @@
   </section>
 
   <!-- Dialog -->
-  <section id="dialog">
-    <div class="panel" id="p-dialog">
-      <div id="chat" style="height:60vh;min-height:260px;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:4px"></div>
-      <div id="chat-stand" class="muted" aria-live="polite" style="min-height:20px;margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></div>
-      <div class="row" style="margin-top:4px"><input id="chat-in" placeholder="Nachricht an den Geist …" style="flex:1">
-        <button class="btn" id="chat-mik"></button>
-        <button class="btn primary" id="chat-send">Senden</button></div>
-      <div class="alert" id="chat-stt" style="margin-top:8px" hidden></div>
-      <div class="muted" style="margin-top:6px">Antwortet nur, wenn das Skript <span class="mono">geist</span> läuft.</div>
-    </div>
-  </section>
-
   <!-- Geist: links das Untermenü (aus data-menue der Container), rechts der gewählte Container -->
   <section id="geist" data-untermenue>
     <div class="untermenue" role="navigation" aria-label="Geist"></div>
@@ -406,6 +397,15 @@
     <div class="row geist-suche">
       <input type="search" id="g-suche" placeholder="Suchen in Vorgaben, Zielen, Einsichten, Gedanken, Fähigkeiten, Verbund …" aria-label="Geist durchsuchen">
       <span class="muted" id="g-suche-info"></span><span class="muted" id="g-suche-vb"></span>
+    </div>
+    <div class="panel" id="p-dialog" data-menue="Dialog">
+      <div id="chat" style="height:60vh;min-height:260px;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:4px"></div>
+      <div id="chat-stand" class="muted" aria-live="polite" style="min-height:20px;margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></div>
+      <div class="row" style="margin-top:4px"><input id="chat-in" placeholder="Nachricht an den Geist …" style="flex:1">
+        <button class="btn" id="chat-mik"></button>
+        <button class="btn primary" id="chat-send">Senden</button></div>
+      <div class="alert" id="chat-stt" style="margin-top:8px" hidden></div>
+      <div class="muted" style="margin-top:6px">Antwortet nur, wenn das Skript <span class="mono">geist</span> läuft.</div>
     </div>
     <div class="panel" id="p-personen" data-menue="Personen">
       <h2>Personen (Kamera)</h2>
@@ -440,6 +440,22 @@
       <div class="row" style="margin-top:8px"><button class="btn" id="g-erz-start">Sitzung jetzt starten</button>
         <span class="muted" id="g-erz-status"></span></div>
       <div id="g-erz" style="margin-top:8px"></div>
+    </div>
+    <div class="panel" id="p-schule" data-menue="Schule">
+      <h2>Schule</h2>
+      <div class="muted">Vergib Lernaufträge: <b>Schwerpunkte</b> (ein Gebiet, das der Geist verstehen soll – er steigt über fünf Niveaus
+        von Grundlagen bis Studium auf) oder <b>Sonderaufgaben</b> (etwas Bestimmtes lernen). Der Geist bekommt dazu ein Lernziel, der
+        KI-Erzieher unterrichtet darin. Geprüft wird vom Controller mit Fragen, die der Geist vorher nicht kennt, und eine Woche nach dem
+        Bestehen noch einmal mit neuen Fragen – erst dann gilt ein Auftrag als behalten. Was das Sprachmodell ohnehin weiß, besteht er sofort;
+        echtes Lernen zeigt sich bei Wissen, das nur er haben kann.</div>
+      <form class="grid" id="sch-form" style="margin-top:10px" autocomplete="off">
+        <label>Art</label><select name="art"><option value="aufgabe">Sonderaufgabe</option><option value="schwerpunkt">Schwerpunkt</option></select>
+        <label>Auftrag</label><textarea name="text" rows="2" maxlength="500" placeholder="z. B. Lerne die ersten 20 Primzahlen auswendig – oder: Konzentriere dich auf ein Physikverständnis"></textarea>
+        <label>Prüfkriterium</label><input name="kriterium" maxlength="500" placeholder="optional, z. B. alle 20 in der richtigen Reihenfolge">
+      </form>
+      <div class="row" style="margin-top:8px"><button class="btn primary" id="sch-neu">Auftrag vergeben</button>
+        <span class="muted" id="sch-status"></span></div>
+      <div id="sch-liste" style="margin-top:10px"></div>
     </div>
     <div class="panel" id="p-moeglichkeiten" data-menue="Möglichkeiten">
       <h2>Möglichkeiten</h2>
@@ -948,7 +964,8 @@ async function act(fn, ok) {
 // Seiten (Menü) – Daten lädt eine Seite beim Öffnen
 const LOADERS = {git: () => loadGit(), config: () => { loadConfig(); loadInternet(); loadPkgs(); loadHardware(); },
                  logs: () => { loadEvents(); loadAudit(); loadApprovalHistory(); }, skripte: () => loadOpt(),
-                 geist: () => loadGeist(), dialog: () => loadChat(), dashboard: () => loadDashboard()};
+                 geist: () => { loadGeist(); if (dialogOffen()) loadChat(); }, dashboard: () => loadDashboard()};
+const dialogOffen = () => currentTab === "geist" && unterWahl.geist === "dialog";   // Dialog ist Geist → Dialog
 let currentTab = "dashboard";
 // Seiten mit Untermenü (data-untermenue): ein Container zur Zeit, Auswahl als #seite/container und im Browser gespeichert
 const unterWahl = JSON.parse(localStorage.getItem("unterseiten") || "{}");
@@ -981,6 +998,7 @@ document.querySelectorAll("main > section[data-untermenue]").forEach(sec => {
     if (!b) return;
     history.replaceState(null, "", `#${sec.id}/${unterseiteZeigen(sec, b.dataset.unter)}`);
     window.scrollTo(0, 0);
+    if (sec.id === "geist") dialogOffen() ? loadChat() : loadGeist();   // der Dialog lädt alle 2 s, der Rest alle 15 s
   };
 });
 function showPage(id) {
@@ -988,6 +1006,7 @@ function showPage(id) {
   if (["hardware", "internet", "pakete"].includes(seite)) seite = "config";   // alte Lesezeichen: jetzt unter Konfiguration
   if (["ereignisse", "audit"].includes(seite)) seite = "logs";                // … bzw. unter Logs
   if (seite === "optimierung") [seite, unter] = ["skripte", "optimierung"];  // … bzw. unter Skripte
+  if (seite === "dialog") [seite, unter] = ["geist", "dialog"];              // … bzw. unter Geist
   if (!document.querySelector(`main > section#${CSS.escape(seite)}`)) seite = "dashboard";
   currentTab = seite;
   document.querySelectorAll("main > section").forEach(x => x.classList.toggle("active", x.id === seite));
@@ -1775,6 +1794,156 @@ function readForm(form) {
   }
   return o;
 }
+// Hinweise der Konfiguration (Maus über Beschriftung oder Feld) – je Formular und Feldname, mindestens zwei Sätze.
+// Felder ohne Eintrag behalten ihren title aus dem HTML; hinweiseSetzen() legt ihn auch auf die Beschriftung.
+const HINWEISE = {
+  "in-form": {
+    aktiv: "Hauptschalter für alle Internetzugriffe der Skripte über den Proxy des Controllers. Aus = jede Anfrage wird abgewiesen, auch die Web- und Bildsuche des Geistes.",
+    ki_bewertung: "Domains ohne manuelles Urteil und ohne Treffer in den Blocklisten bewertet das aktive LLM einmal; das Urteil wird gespeichert. Aus = solche Domains sind ohne weitere Prüfung erlaubt.",
+    bei_bewertungsfehler: "Gilt, wenn die KI-Bewertung nicht gelingt, etwa weil das LLM nicht erreichbar ist oder unbrauchbar antwortet. „blockieren“ ist sicherer, „erlauben“ hält Skripte am Laufen, wenn das LLM ausfällt.",
+    bewertung_gueltig_tage: "So lange gilt ein KI-Urteil über eine Domain; danach wird sie beim nächsten Aufruf neu bewertet. Manuelle Urteile laufen nie ab.",
+    blocklisten: "Listen bekannter Schad-, Werbe- und Trackingseiten, je Zeile eine URL. Gesperrt ist auch jede Unterdomain einer gelisteten Domain; manuelle Urteile gehen vor.",
+    aktualisierung_stunden: "Abstand, in dem die Blocklisten neu heruntergeladen werden. Ändert sich die Liste der URLs, lädt der Controller sofort neu.",
+    max_bytes: "Größte Antwort, die der Proxy an ein Skript weitergibt. Größere Downloads werden mit einer Fehlermeldung abgebrochen – das schützt Arbeitsspeicher und Kontingente.",
+    timeout: "Höchstdauer einer einzelnen Anfrage ins Internet in Sekunden. Danach bekommt das Skript eine Fehlermeldung statt einer Antwort.",
+    suche_anbieter: "Woher die Websuche der Skripte ihre Ergebnisse holt. Empfohlen ist die eigene SearXNG-Instanz (im Compose enthalten, ohne Konto); Wikipedia ist ein Ersatz, der nur Artikel findet.",
+    suche_url: "Adresse der SearXNG-Instanz, nur beim Suchanbieter SearXNG nötig. Im Docker-Betrieb ist das der interne Dienst http://searxng:8080.",
+    suche_key: "Zugangsschlüssel für die Brave Search API, nur beim Suchanbieter Brave nötig. Leer lassen = der gespeicherte Schlüssel bleibt unverändert.",
+  },
+  "nl-form": {
+    aktiv: "Legt life-space/ – die Skripte und ihre Dateien – auf ein Netzlaufwerk statt auf den lokalen Datenträger. Eingehängt wird beim Start des Controllers oder mit „Einhängen“.",
+    typ: "Art des Netzlaufwerks: NFS (Linux-Server, viele NAS) oder CIFS/SMB (Windows-Freigaben, viele NAS). Für CIFS werden Benutzer und Passwort gebraucht.",
+    quelle: "Freigabe auf dem Server, bei NFS als server:/export, bei CIFS als //server/freigabe. Der Controller hängt sie über ein festes Hilfsskript ein, nie mit beliebigen Befehlen.",
+    optionen: "Zusätzliche Mount-Optionen, mit Komma getrennt, z. B. die Protokollversion. Leer lassen, wenn der Server mit den Standardwerten funktioniert.",
+    benutzer: "Anmeldename an der CIFS-Freigabe. Bei NFS bleibt das Feld leer.",
+    passwort: "Passwort für die CIFS-Freigabe; es wird getrennt in config/secrets.toml gespeichert. Leer lassen = unverändert.",
+    domain: "Windows-Domäne bzw. Arbeitsgruppe für die CIFS-Anmeldung. Meist bleibt das Feld leer.",
+  },
+  "up-form": {
+    aktiv: "Prüft regelmäßig, ob auf GitHub ein neuer Stand liegt, und installiert ihn. Angenommen werden nur Commits, die mit einem Schlüssel aus allowed_signers der laufenden Version signiert sind.",
+    zweig: "Git-Zweig, dessen Stand installiert wird, normalerweise main. Einen anderen Zweig nur zum Testen einer Vorabversion eintragen.",
+    intervall_min: "Abstand in Minuten zwischen zwei Prüfungen auf einen neuen Stand. „Jetzt prüfen“ geht unabhängig davon jederzeit.",
+    tests: "Führt vor dem Umschalten die Tests des neuen Stands aus und installiert nur, wenn alle bestehen. Abschalten nur, wenn es eilt – ein fehlerhafter Stand fällt dann erst durch Abstürze auf.",
+  },
+  "fg-form": {
+    anwesend_s: "So viele Sekunden nach deiner letzten Chat- oder Sprachnachricht giltst du als anwesend. Dann fragt das System Freigaben aktiv im Chat nach („ja“/„nein“ genügt), der Geist darf die für Gespräche reservierten LLM-Kontingente nutzen, und Erzieher und Schulprüfungen warten.",
+  },
+  "gs-form": {
+    erzieher: "Ein KI-Erzieher übt mit dem Geist an der nächsten Entwicklungsstufe und unterrichtet ihn in seinen Lernaufträgen, solange du nicht da bist – tagsüber von 7 bis 22 Uhr und nur, wenn das LLM-Kontingent der Stunde zu weniger als der Hälfte genutzt ist. Er benutzt das aktive LLM und ist nicht du: Stufen, die dich brauchen, zählen weiter nur mit dir.",
+    erzieher_sitzungen_pro_tag: "Höchstzahl der Sitzungen des KI-Erziehers je Tag; zwischen zwei Sitzungen liegen mindestens 3 Stunden. 0 = er unterrichtet nur, wenn du unter Geist → Erziehung eine Sitzung von Hand startest.",
+    erzieher_wechsel: "So viele Nachrichten schreibt der Erzieher höchstens je Sitzung. Jede kostet einen LLM-Aufruf beim Erzieher und eine Antwort des Geistes – mehr Nachrichten erlauben längere Übungen, verbrauchen aber mehr Kontingent.",
+  },
+  "pw-form": {
+    alt: "Das derzeit gültige Passwort der Weboberfläche. Ohne es lässt sich das Passwort nicht ändern.",
+    neu: "Neues Passwort mit mindestens 8 Zeichen. Nach dem Speichern werden alle bestehenden Anmeldungen beendet, auch auf anderen Geräten.",
+    neu2: "Das neue Passwort noch einmal. Das schützt vor Tippfehlern, die dich sonst aussperren würden.",
+  },
+  "vb-form": {
+    name_herkunft: "Fester Teil der Identität: Der Geist bekommt das bei jedem Gespräch mit und muss es nicht erst in seinen Erinnerungen suchen. Hier steht, woher der Name kommt – etwa wer ihn wann gewählt hat und was er bedeutet.",
+    aktiv: "Hauptschalter für den Austausch mit anderen Installationen, auch über das Symbol in der Kopfzeile. Aus = nichts geht hinaus, und Anfragen von außen werden abgewiesen.",
+    abfragen_pro_stunde: "Wie oft je Stunde ein Partner hier Wissen abfragen darf und dieser Geist dort, je Richtung gezählt. Wissensabfragen beantwortet der Controller aus Einsichten und Fähigkeiten, nie aus Personen oder Gesprächen.",
+  },
+  "vb-neu": {
+    name: "Name der anderen Installation, genau so, wie sie sich selbst nennt. Ein Name, den es schon gibt, ändert diesen Partner.",
+    url: "Adresse, unter der die andere Installation erreichbar ist, z. B. ihre Tailscale-HTTPS-Adresse. Dorthin schickt der Controller seine signierten Anfragen.",
+    schluessel: "Gemeinsamer geheimer Schlüssel, mit dem jede Anfrage in beide Richtungen signiert wird; auf beiden Seiten muss derselbe stehen. „Erzeugen“ erstellt einen zufälligen, leer lassen = unverändert.",
+    erlaubt: "Nur erlaubte Partner dürfen Nachrichten und Wissensabfragen schicken und bekommen welche. Zum vorübergehenden Sperren abwählen, ohne den Partner zu löschen.",
+  },
+  "hw:kamera": {
+    aktiv: "Gibt die Kamera für alle Skripte frei; öffnen tut sie nur der Controller, und nur solange jemand sie nutzt. Aus = Foto, Videostrom und Bewegungserkennung liefern nichts.",
+    quelle: "Woher die Bilder kommen: eine Kamera am Rechner (V4L2), die Kamera des Browsers, in dem die Weboberfläche offen ist, oder eine Simulation zum Testen. „Browser“ funktioniert nur über HTTPS.",
+    browser_vorrang: "Solange ein Browser als Kamera verbunden ist, liefert er die Bilder statt der eingestellten Quelle. Trennt sich der Browser, wechselt der Controller zurück.",
+    geraet: "Gerätedatei der Kamera bei Quelle V4L2, meist /dev/video0. Im Docker-Betrieb muss das Gerät in den Container durchgereicht sein.",
+    breite: "Auflösung, mit der die Kamera geöffnet wird (Breite × Höhe in Pixeln). Höher = mehr Details für die Bildanalyse, aber mehr Rechenlast und größere Bilder.",
+    hoehe: "Auflösung, mit der die Kamera geöffnet wird (Breite × Höhe in Pixeln). Höher = mehr Details für die Bildanalyse, aber mehr Rechenlast und größere Bilder.",
+    fps: "Bilder je Sekunde im Videostrom. Weniger spart Rechenzeit; für Anwesenheit und Bewegung reichen meist 5 bis 10.",
+    qualitaet: "JPEG-Qualität der ausgelieferten Bilder: 2 = beste, 31 = stärkste Kompression. Kleinere Werte ergeben größere Dateien.",
+    bewegung: "Meldet Bewegung im Bild als Ereignis, auf das Skripte reagieren können. Gemessen wird an einem kleinen Graubild, ganz ohne LLM.",
+    bewegung_schwelle: "Wie stark sich das Bild ändern muss, damit es als Bewegung zählt (mittlere Helligkeitsänderung im 64×48-Graubild). Höher = weniger Fehlalarme durch Licht und Rauschen, aber kleine Bewegungen gehen verloren.",
+    bewegung_pause_s: "Mindestabstand zwischen zwei Bewegungsmeldungen in Sekunden. Das verhindert eine Flut von Ereignissen, solange sich jemand bewegt.",
+  },
+  "hw:mikrofon": {
+    aktiv: "Gibt das Mikrofon für alle Skripte frei; öffnen tut es nur der Controller. Aus = keine Aufnahmen, kein Zuhören, keine Sprachsteuerung.",
+    quelle: "Woher der Ton kommt: ALSA bzw. PulseAudio/PipeWire am Rechner, das Mikrofon des Browsers mit der Weboberfläche oder eine Simulation zum Testen. „Browser“ funktioniert nur über HTTPS.",
+    browser_vorrang: "Solange ein Browser als Mikrofon verbunden ist, liefert er den Ton statt der eingestellten Quelle. Trennt sich der Browser, wechselt der Controller zurück.",
+    geraet: "Name des Aufnahmegeräts für ALSA bzw. PulseAudio, z. B. default oder hw:0. „default“ nimmt das Standardgerät des Systems.",
+    zuhoeren: "Hört dauerhaft zu, erkennt Sprache, schreibt sie mit und reagiert auf das Weckwort. Aus = das Mikrofon läuft nur, wenn ein Skript ausdrücklich aufnimmt.",
+    sprach_schwelle: "Lautstärke (RMS-Pegel), ab der Ton als Sprache gilt. Höher = Geräusche lösen seltener aus, leise Sprache geht eher verloren.",
+    stille_ms: "So lange Stille beendet eine Äußerung, die dann erkannt wird. Kürzer = schnellere Antwort, aber Denkpausen zerschneiden den Satz.",
+    min_sprache_ms: "Kürzere Geräusche werden verworfen, bevor die Spracherkennung läuft. Länger = Klopfen und Husten werden ignoriert, kurze Antworten wie „ja“ aber eher auch.",
+    max_aeusserung_s: "Danach wird eine Äußerung auch ohne Pause beendet und erkannt. Das schützt vor Dauergeräuschen wie Radio oder Lüfter, die nie als Stille gelten.",
+    weckwort_aehnlichkeit: "Wie ähnlich ein gehörtes Wort dem Weckwort klingen muss, damit es zählt. Niedriger = das Weckwort wird auch undeutlich erkannt, aber ähnlich klingende Wörter lösen eher aus.",
+    "#ww-test": "Hört einmal zu und zeigt, ob und wie ähnlich das gesprochene Weckwort erkannt wurde. Der Geist antwortet während des Tests nicht, damit nichts doppelt ausgelöst wird.",
+    gespraech_nachlauf_s: "So lange nach einer gesprochenen Antwort des Geistes darfst du ohne Weckwort weitersprechen. Läuft Radio im Hintergrund, kann es in dieser Zeit als Folgefrage durchrutschen.",
+  },
+  "hw:lautsprecher": {
+    aktiv: "Gibt den Lautsprecher für alle Skripte frei; öffnen tut ihn nur der Controller. Aus = keine Töne und keine Sprachausgabe.",
+    quelle: "Wohin der Ton geht: ALSA bzw. PulseAudio/PipeWire am Rechner, der Browser mit der Weboberfläche oder eine Simulation zum Testen. „Browser“ braucht eine geöffnete Weboberfläche.",
+    browser_vorrang: "Solange ein Browser als Lautsprecher verbunden ist, spielt er ab statt der eingestellten Quelle. Trennt sich der Browser, wechselt der Controller zurück.",
+    geraet: "Name des Wiedergabegeräts für ALSA bzw. PulseAudio, z. B. default. „default“ nimmt das Standardgerät des Systems.",
+    lautstaerke: "Grundlautstärke aller Wiedergaben, 100 % = unverändert. Über 100 % wird verstärkt und kann übersteuern.",
+    max_lautstaerke: "Obergrenze der Lautstärke, auch wenn ein Skript lauter abspielen will. Das schützt vor plötzlich sehr lauten Ausgaben.",
+  },
+  "hw:stt": {
+    anbieter: "Wer gesprochene Sprache in Text umwandelt: lokal mit faster-whisper (ohne Netz), ein eigener Fern-Dienst oder eine OpenAI-kompatible Whisper-API. „keiner“ = das Mikrofon nimmt auf, aber nichts wird verstanden.",
+    lokal_modell: "Größe des lokalen Whisper-Modells, nur beim Anbieter „Lokal“. Größer = genauer, aber langsamer und mit mehr Speicherbedarf (small ≈ 0,9 GB RAM, medium ≈ 2 GB).",
+    url: "Adresse des Fern-Dienstes (wss://…) bzw. der Whisper-API (https://…/v1). Beim Anbieter „Lokal“ wird sie nicht gebraucht.",
+    token: "Zugangsschlüssel für den Fern-Dienst oder die API; er wird getrennt in config/secrets.toml gespeichert. Leer lassen = unverändert.",
+    sprache: "Sprache der Aufnahmen als Kürzel, z. B. de. Eine feste Sprache verhindert, dass kurze Äußerungen in einer falschen Sprache erkannt werden.",
+    modell: "Modellname bei einer OpenAI-kompatiblen API, z. B. whisper-1. Bei den anderen Anbietern ohne Bedeutung.",
+    cert_file: "Eigenes Zertifikat des Dienstes als Vertrauensanker, wenn er kein öffentlich beglaubigtes Zertifikat hat. „Zertifikat des Servers übernehmen“ speichert genau dieses Zertifikat nach Bestätigung des Fingerabdrucks; leer = öffentliche Zertifizierungsstellen.",
+    timeout: "Höchstdauer einer Erkennung beim Fern-Dienst bzw. bei der API in Sekunden. Danach gilt die Aufnahme als nicht erkannt.",
+  },
+  "hw:tts": {
+    aktiv: "Schaltet die Sprachausgabe ein: Skripte und der Geist können Text laut sprechen. Gerechnet wird lokal ohne Netz; die Stimme lädt beim ersten Gebrauch.",
+    stimme: "Stimme der Sprachausgabe. Größe und Voraussetzungen der Stimmen stehen unter dem Formular.",
+    tempo: "Sprechgeschwindigkeit, 1.0 = normal. Größer = schneller, kleiner = langsamer und deutlicher.",
+  },
+  "hw:vision": {
+    aktiv: "Schaltet die lokale Bildanalyse ein: Personen, Gesichter und Wiedererkennung mit OpenCV, ohne LLM. Die Modelle (≈ 75 MB) laden beim ersten Gebrauch; das Skript anwesenheit nutzt sie.",
+  },
+  llm: {
+    aktiv: "Schaltet das Fallback-LLM ein. Es springt nur ein, wenn das Default-LLM nicht erreichbar ist (Verbindungsfehler, Zeitüberschreitung, Serverfehler, 429); nach 60 s wird das Default wieder versucht.",
+    provider: "Schnittstelle des LLM-Anbieters. „OpenAI-kompatibel“ passt auch zu Ollama, vLLM, LiteLLM und vielen anderen Servern.",
+    model: "Name des Modells beim Anbieter; leer = das erste angebotene. Bietet der Anbieter nur ein Modell an, wird es automatisch verwendet, auch wenn der Name abweicht.",
+    api_url: "Basisadresse der API; leer = Standard des Anbieters. Für eigene Server z. B. https://rechner:8000/v1.",
+    api_key: "Zugangsschlüssel des Anbieters; er wird getrennt in config/secrets.toml gespeichert und nie angezeigt. Leer lassen = unverändert.",
+    system_prompt: "Text, der jeder Anfrage als Systemanweisung vorangestellt wird. Meist leer lassen – die Skripte bringen ihre eigenen Anweisungen mit.",
+    reasoning_effort: "Wie gründlich ein denkfähiges Modell vor der Antwort nachdenkt. Mehr Denktiefe = bessere Antworten bei schwierigen Aufgaben, aber mehr Tokens und längere Wartezeit.",
+    temperature: "Zufälligkeit der Antworten: 0 = möglichst gleichbleibend, höher = abwechslungsreicher. „auto“ überlässt die Wahl dem Anbieter bzw. Modell.",
+    prompt_tool_calling: "Beschreibt Werkzeuge im Prompt statt über die Tool-Schnittstelle des Anbieters. Nur einschalten, wenn das Modell oder der Server keine Tools unterstützt.",
+    max_tokens: "Obergrenze der Antwortlänge in Tokens, wenn ein Skript keine eigene angibt. Denkende Modelle brauchen viel Platz (oft 2000–3000 Tokens nur zum Nachdenken) – nicht zu knapp wählen.",
+    timeout: "Höchstdauer einer Anfrage an das LLM in Sekunden. Danach gilt der Anbieter als nicht erreichbar, und das Fallback-LLM springt ein, falls eingerichtet.",
+    cert_file: "Eigenes Zertifikat des LLM-Servers als Vertrauensanker, wenn er kein öffentlich beglaubigtes Zertifikat hat. Leer = öffentliche Zertifizierungsstellen.",
+    cert_check_hostname: "Prüft, ob der Name im Zertifikat zur Adresse passt. Nur abschalten, wenn ein eigener Zertifikatsanker auf eine IP-Adresse oder einen anderen Namen ausgestellt ist.",
+    anthropic_fallbacks: "Nur bei Anthropic: Ist das gewählte Modell gerade überlastet, darf Anthropic serverseitig auf ein Ersatzmodell ausweichen. Aus = in diesem Fall ein Fehler bzw. der Wechsel zum Fallback-LLM.",
+  },
+  limits: "Obergrenze für alle Skripte zusammen, 0 = keine Grenze. Hintergrundarbeit darf davon nur 80 % nutzen, der Rest bleibt für Gespräche mit dir reserviert.",
+};
+function hinweiseSetzen(wurzel = document) {
+  for (const form of wurzel.querySelectorAll("#config form.grid, form.grid[data-hw]")) {
+    const art = form.id || (form.dataset.hw ? "hw:" + form.dataset.hw : form.closest("[id^=llm-panel-]") ? "llm" : "");
+    const h = HINWEISE[art] || {};
+    for (const label of form.querySelectorAll(":scope > label")) {
+      const nach = label.nextElementSibling;
+      if (!nach) continue;
+      const felder = nach.matches("input,select,textarea") ? [nach] : [...nach.querySelectorAll("input[name],select[name],textarea[name]")];
+      if (!felder.length) {
+        const knopf = nach.querySelector("button[id]");
+        const text = nach.matches("[data-limits]") ? HINWEISE.limits : knopf && h["#" + knopf.id];
+        if (text) { label.title = text; label.classList.add("mit-hinweis"); if (knopf) knopf.title = text; }
+        continue;
+      }
+      const text = h[felder[0].name] || felder.find(f => f.title)?.title || label.title;
+      if (!text) continue;
+      label.title = text;
+      label.classList.add("mit-hinweis");
+      for (const f of felder) f.title = h[f.name] || text;
+    }
+  }
+  for (const i of wurzel.querySelectorAll("[data-limit]")) { const l = i.closest("label"); if (l) l.title = i.title = HINWEISE.limits; }
+}
+hinweiseSetzen();
 function llmPanel(sec, data) {
   const fb = sec === "llm_fallback";
   const panel = $(`#llm-panel-${sec}`);
@@ -1819,6 +1988,7 @@ function llmPanel(sec, data) {
     document.querySelectorAll(`#llm-panel-${sec} [data-limit]`).forEach(i => i.value = d.limits?.[i.dataset.limit] ?? 0);
   }
   makeFoldable(panel, fb && !data);
+  hinweiseSetzen(panel);
   $("[data-info=key]", panel).textContent = data ? (data.api_key_gesetzt ? "API-Key ist gesetzt" : "kein API-Key gesetzt") : "noch nicht eingerichtet";
   $("[data-act=save]", panel).onclick = async () => {
     const v = readForm(f);
@@ -2388,6 +2558,7 @@ $("#vb-wissen").onchange = () => loadVerbund();
 
 async function loadGeist() {
   loadVerbund();
+  loadSchule();
   if (!document.activeElement?.dataset?.person) loadPersonen();
   const suche = $("#g-suche").value.trim(), nr = ++geistAnfrage;
   const [g, vorgaben] = await Promise.all([act(() => rpc("geist.zustand", {ziele_filter: zieleFilter(), suche,
@@ -2468,7 +2639,7 @@ function entwicklungZeigen(e) {
       <span class="badge ${s.bestanden ? "ok" : (s.kennung === naechste ? "warn" : "")}">${s.bestanden ? "erreicht" : (s.kennung === naechste ? "als Nächstes" : "offen")}</span>
       <b>${i + 1}. ${esc(s.name)}</b> <span class="muted">– Vorbild: ${esc(s.vorbild)}</span>
       <div>${esc(s.ziel)}</div><div class="muted">Kriterium: ${esc(s.kriterium)} · Stand: ${esc(s.stand)}</div>
-      ${s.mensch ? `<div class="muted"><b>Du:</b> ${esc(s.mensch)}</div>` : ""}</li>`).join("");
+      ${s.mensch ? `<div class="muted"><b>Du:</b> ${typeof s.mensch === "string" ? esc(s.mensch) : "Diese Stufe braucht dich."}</div>` : ""}</li>`).join("");
   const er = objListe(e.erinnerungen);
   $("#g-entw-erinnerung").innerHTML = er.length ? `<details><summary class="muted">Letzte Erinnerungsprüfungen (${er.filter(x => x.richtig === true).length}/${er.length} richtig)</summary>
     <table>${er.slice().reverse().map(x => `<tr><td style="width:150px">${fmtTime(x.zeit)}</td><td><span class="badge ${x.richtig === true ? "ok" : "err"}">${x.richtig === true ? "richtig" : "falsch"}</span></td>
@@ -2484,7 +2655,7 @@ function erziehungZeigen(e) {
   $("#g-erz-start").disabled = !!st.laeuft;
   const s = objListe(e?.sitzungen);
   for (const d of document.querySelectorAll("#g-erz details[data-id]")) if (d.open) erzOffen.add(d.dataset.id); else erzOffen.delete(d.dataset.id);
-  $("#g-erz").innerHTML = s.map(x => `<details class="lang" data-id="${esc(x.id)}"${erzOffen.has(String(x.id)) ? " open" : ""}>
+  $("#g-erz").innerHTML = s.map(x => `<details class="eintrag" data-id="${esc(x.id)}"${erzOffen.has(String(x.id)) ? " open" : ""}>
       <summary>${fmtTime(x.start)} · <b>${esc(x.stufe_name || x.stufe)}</b> · ${esc(Number(x.wechsel) || 0)} Wechsel${x.von_hand ? " · von Hand" : ""}
         ${x.abbruch ? `<span class="badge warn">${esc(x.abbruch)}</span>` : (x.ende ? "" : '<span class="badge">läuft</span>')}
         ${x.zusammenfassung ? `<div class="muted">${esc(x.zusammenfassung)}</div>` : ""}</summary>
@@ -2495,6 +2666,53 @@ function erziehungZeigen(e) {
 }
 $("#g-erz-start").onclick = async () => {
   if (await act(() => rpc("geist.erziehung", {starten: true}), "Sitzung gestartet – dauert einige Minuten")) { loadGeist(); setTimeout(loadGeist, 60000); }
+};
+// 0.11.41 Schule – Lernaufträge, Prüfungen (Texte von Mensch, Prüfer und Geist: immer esc)
+const schOffen = new Set();
+const SCH_STATUS = {lernt: ["lernt", ""], bestanden: ["bestanden – Wiederholung steht aus", "warn"], behalten: ["behalten", "ok"],
+                    vergessen: ["vergessen – wird neu geprüft", "err"]};
+async function loadSchule() {
+  const s = await rpc("schule.liste").catch(() => null);
+  if (!s) return;
+  const st = s.status || {};
+  $("#sch-status").textContent = (st.laeuft ? "Prüfung läuft" : `heute ${Number(st.heute) || 0} von ${Number(st.pro_tag) || 0} Prüfungen`
+    + (st.warum_nicht ? ` · wartet: ${st.warum_nicht}` : "")) + (st.fehler ? ` · ${st.fehler}` : "");
+  for (const d of document.querySelectorAll("#sch-liste details[data-id]")) if (d.open) schOffen.add(d.dataset.id); else schOffen.delete(d.dataset.id);
+  const niveaus = s.niveaus && typeof s.niveaus === "object" ? s.niveaus : {};
+  $("#sch-liste").innerHTML = objListe(s.auftraege).map(a => {
+    const [stText, stKl] = SCH_STATUS[a.status] || [String(a.status || ""), ""];
+    const pr = objListe(a.pruefungen), letzte = pr[pr.length - 1];
+    const gruppen = {};
+    for (const f of objListe(a.fragen)) (gruppen[f.pruefung] ||= []).push(f);
+    return `<details class="eintrag" data-id="${esc(a.id)}"${schOffen.has(String(a.id)) ? " open" : ""}>
+      <summary><span class="badge ${stKl}">${esc(a.aktiv === false ? "pausiert" : stText)}</span>
+        <b>${a.art === "schwerpunkt" ? "Schwerpunkt" : "Sonderaufgabe"}:</b> ${esc(a.text)}
+        ${a.art === "schwerpunkt" ? `<span class="muted">· Niveau ${esc(a.niveau)}: ${esc(niveaus[a.niveau] || "")}</span>` : ""}
+        <div class="muted">${letzte ? `zuletzt ${fmtTime(letzte.zeit)}: ${esc(a.rueckmeldung || "")}` : "noch nicht geprüft"}
+          ${zahlOder(a.naechste_pruefung) !== null && a.aktiv !== false ? ` · nächste Prüfung ab ${fmtTime(a.naechste_pruefung)}` : ""}
+          ${a.kriterium ? ` · Kriterium: ${esc(a.kriterium)}` : ""}</div></summary>
+      <div class="row" style="margin:6px 0"><button class="btn" data-sch-pruefen="${esc(a.id)}">Jetzt prüfen</button>
+        <button class="btn" data-sch-aktiv="${esc(a.id)}" data-wert="${a.aktiv === false ? 1 : 0}">${a.aktiv === false ? "Fortsetzen" : "Pausieren"}</button>
+        <button class="btn" data-sch-weg="${esc(a.id)}">Entfernen</button></div>
+      ${pr.slice().reverse().map(p => `<div style="margin-top:8px"><b>${fmtTime(p.zeit)}</b> · ${p.art === "wiederholung" ? "Wiederholungsprüfung" : "Prüfung"}${p.niveau ? ` (Niveau ${esc(p.niveau)})` : ""}
+        · ${esc(p.richtig)} von ${esc(p.von)} richtig <span class="badge ${p.bestanden ? "ok" : "err"}">${p.bestanden ? "bestanden" : "nicht bestanden"}</span>
+        <table>${(gruppen[p.id] || []).map(f => `<tr><td style="width:90px"><span class="badge ${f.richtig ? "ok" : "err"}">${f.richtig ? "richtig" : "falsch"}</span></td>
+          <td class="umbruch"><div>${esc(f.frage)}</div><div class="muted">Erwartet: ${esc(f.erwartet)} · ${f.art === "exakt" ? "vom Controller verglichen" : "Prüfer: " + esc(f.grund || "")}</div>
+          <div>${langText(String(f.antwort || ""), 300)}</div></td></tr>`).join("")}</table></div>`).join("")}
+    </details>`;
+  }).join("") || '<div class="muted">Noch keine Lernaufträge.</div>';
+}
+$("#sch-neu").onclick = async () => {
+  const v = readForm($("#sch-form"));
+  if (await act(() => rpc("schule.setzen", v), "Lernauftrag vergeben – der Geist hat ein Lernziel bekommen")) { $("#sch-form").reset(); loadSchule(); }
+};
+$("#sch-liste").onclick = async e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.schPruefen && await act(() => rpc("schule.pruefen", {id: b.dataset.schPruefen}), "Prüfung gestartet – dauert einige Minuten")) setTimeout(loadSchule, 60000);
+  if (b.dataset.schAktiv && await act(() => rpc("schule.setzen", {id: b.dataset.schAktiv, aktiv: b.dataset.wert === "1"}), "Gespeichert")) loadSchule();
+  if (b.dataset.schWeg && confirm("Lernauftrag entfernen? Er wird archiviert; behaltene zählen weiter für die Stufe.")
+      && await act(() => rpc("schule.entfernen", {id: b.dataset.schWeg}), "Lernauftrag archiviert")) loadSchule();
 };
 function moeglichkeitenZeigen(m) {
   if (!m || typeof m !== "object") { $("#g-moegl").innerHTML = '<tr><td class="muted">Noch nicht erfasst.</td></tr>'; $("#g-moegl-skripte").textContent = ""; return; }
@@ -2741,8 +2959,8 @@ $("#g-ziel-send").onclick = async () => {
   const text = $("#g-ziel").value.trim();
   if (text && await act(() => rpc("geist.ziel", {text}), "Ziel vorgegeben")) { $("#g-ziel").value = ""; loadGeist(); }
 };
-setInterval(() => { if (currentTab === "dialog") loadChat(); }, 2000);
-setInterval(() => { if (currentTab === "geist") loadGeist(); }, 15000);
+setInterval(() => { if (dialogOffen()) loadChat(); }, 2000);
+setInterval(() => { if (currentTab === "geist" && !dialogOffen()) loadGeist(); }, 15000);
 
 // Hardware
 const QUELLEN = {sim: "Simulation", browser: "Browser"};

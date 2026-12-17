@@ -86,6 +86,7 @@ def test_stufen_bewerten():
         "erinnerungen": [{"richtig": True}] * 8 + [{"richtig": False}] * 2,
         "koennen": [{"vorhaben": "vorhaben:1"}, {"vorhaben": "vorhaben:2"}, {"vorhaben": "vorhaben:3"}],
         "ziele": [_ziel("mensch")] * 5 + [_ziel("mensch", geprueft="nicht prüfbar (LLM ohne Urteil)")] * 3,
+        "schule": [{"behalten_niveau": 1}] * 3,
     }
     s = {x["kennung"]: x for x in ew.bewerten(daten)}
     assert all(x["bestanden"] for x in s.values()), {k: x["stand"] for k, x in s.items()}

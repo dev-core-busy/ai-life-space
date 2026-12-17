@@ -306,10 +306,25 @@ def person_wahrgenommen(k: dict):
 
 
 # --------------------------------------------------------------------------- Dialog
-def handeln_sicher(text: str, person: str, verlauf: list, vor_kamera: str, schritte: int) -> list[str]:
+PRUEFUNG_WERKZEUGE = """- erinnern: im eigenen Gedächtnis suchen, eingabe = Stichworte
+- antworten: nichts (mehr) zu tun – jetzt antworten"""
+MERKEN_WERKZEUG = "\n- merken: Gelerntes dauerhaft im Gedächtnis ablegen (für spätere Prüfungen), eingabe = Text"
+
+
+def lern_werkzeuge(wer: str, daten: dict) -> tuple[str | None, set | None]:
+    """Schulprüfung: nur das eigene Gedächtnis – nicht nachschlagen. Unterricht und Rückmeldung: Gelerntes ablegen."""
+    if wer == "schule" and isinstance(daten.get("pruefung"), dict):
+        return PRUEFUNG_WERKZEUGE, {"erinnern"}
+    if wer in ("erzieher", "schule"):
+        return DIALOG_WERKZEUGE + MERKEN_WERKZEUG, DIALOG_AKTIONEN | {"merken"}
+    return None, None
+
+
+def handeln_sicher(text: str, person: str, verlauf: list, vor_kamera: str, schritte: int,
+                   werkzeuge: str | None = None, aktionen: set | None = None) -> list[str]:
     im_auftrag["person"] = person
     try:
-        return handeln(text, person, verlauf, vor_kamera, schritte)
+        return handeln(text, person, verlauf, vor_kamera, schritte, werkzeuge, aktionen)
     except lifespace.LifespaceError as exc:
         return [f"Handlung fehlgeschlagen: {exc.message}"]
     finally:
@@ -398,7 +413,8 @@ def _dialog(k: dict, st: dict):
         if getan:
             antwort, msgs, kontext_fertig = formulieren(text, person, getan, kontext, st, bild, verlauf, True)
     else:
-        getan = handeln_sicher(text, person, verlauf, "\n".join(filter(None, [vor_kamera, lw_kontext])), 3)
+        wz, akt = lern_werkzeuge(wer, k["daten"])
+        getan = handeln_sicher(text, person, verlauf, "\n".join(filter(None, [vor_kamera, lw_kontext])), 3, wz, akt)
         antwort, msgs, kontext_fertig = formulieren(text, person, getan, kontext, st, bild, verlauf, False)
     # Das Eigene des Geistes (ohne die festen Werte): Grundlage der Anteilsschätzung
     # (Vorgaben des Menschen sind so wenig Eigenes wie die festen Werte)
@@ -1529,7 +1545,7 @@ def ziel_verfolgen(k: dict, st: dict):
     if not isinstance(z, dict) or z.get("status") not in ZIEL_OFFEN:
         return
     energie = float(((kg.selbst("antrieb", {}) or {}).get("bedarf") or {}).get("energie", 0))
-    if energie >= 0.9 and z.get("quelle") not in ("mensch", "admin"):
+    if energie >= 0.9 and z.get("quelle") not in ("mensch", "admin", "schule"):
         return                                   # eigene Ziele warten – main() reiht offene Ziele regelmäßig neu ein
     if not kg.eingeschaltet("llm"):
         return                                   # ohne LLM kein Plan: warten statt Runden zu verbrauchen
@@ -1725,6 +1741,9 @@ EINLADUNG = {
                    "(„passt“, „daneben“) helfen mir dabei am meisten.",
     "fuersorge": "Ich möchte lernen, Aufgaben für dich zuverlässig zu erledigen. Gib mir gern einen konkreten Auftrag, "
                  "den ich mit meinen Werkzeugen erledigen kann – ich melde mich mit dem Ergebnis.",
+    "grundschule": "Ich bin bereit für die Schule: Gib mir unter Geist → Schule einen Lernauftrag – einen Schwerpunkt "
+                   "(ein Gebiet, das ich verstehen soll) oder eine Sonderaufgabe. Der Controller prüft mich dann und eine "
+                   "Woche später noch einmal mit neuen Fragen.",
 }
 
 

@@ -41,6 +41,7 @@ from .verbund import FAEHIGKEIT_MUSTER, CODE_MAX, Verbund, VerbundFehler, schlue
 from . import moeglichkeiten as moeglichkeiten_mod
 from .entwicklung import Entwicklung
 from .erziehung import Erziehung
+from .schule import SchulFehler, Schule
 from .innensicht import Innensicht
 from . import vorgaben as vorgaben_mod
 from .vorgaben import VorgabeFehler, Vorgaben, geschuetzt as vorgabe_geschuetzt
@@ -97,7 +98,12 @@ class Controller:
                                    sitzungen_pro_tag=lambda: self.cfg.geist.erzieher_sitzungen_pro_tag,
                                    wechsel=lambda: self.cfg.geist.erzieher_wechsel,
                                    mensch_da=lambda: self.approvals.anwesend(), ist_pausiert=lambda: bool(self.pause),
-                                   erinnerungen=self.entwicklung.fragen_waehlen)
+                                   erinnerungen=self.entwicklung.fragen_waehlen,
+                                   lernauftraege=lambda: self.schule.auftraege(nur_aktiv=True),
+                                   belegt=lambda: bool(self.schule.laeuft))
+        self.schule = Schule(self.store, lambda t, d: self.events.publish(t, d, von="controller"), self.llm,
+                             mensch_da=lambda: self.approvals.anwesend(), ist_pausiert=lambda: bool(self.pause),
+                             belegt=lambda: bool(self.erziehung.laeuft), budget_frei=self.erziehung.budget_frei)
         self.innensicht = Innensicht(self.store, self.hardware.modelle, cfg.data_dir,
                                      aktiv=lambda: bool(self.cfg.geist.innensicht), ist_pausiert=lambda: bool(self.pause),
                                      publish=lambda t, d: self.events.publish(t, d, von="controller"))
@@ -149,6 +155,7 @@ class Controller:
         self._tasks.append(asyncio.create_task(self.entwicklung.schleife(), name="entwicklung"))
         self._tasks.append(asyncio.create_task(self.innensicht.schleife(), name="innensicht"))
         self._tasks.append(asyncio.create_task(self.erziehung.schleife(), name="erziehung"))
+        self._tasks.append(asyncio.create_task(self.schule.schleife(), name="schule"))
         self._tasks.append(asyncio.create_task(self.einbettung.schleife(), name="einbettung"))
         self._tasks.append(asyncio.create_task(self.verbund.pruefschleife(), name="verbund"))
         self._tasks.append(asyncio.create_task(self.lebenszyklus.schleife(), name="lebenszyklus"))
@@ -267,8 +274,9 @@ class Controller:
         """Startet Skripte, deren Manifest-``ausloeser`` auf das Ereignis passt."""
         self._gespraech_merken(event)
         d = event.get("data") if isinstance(event.get("data"), dict) else {}
-        erzieher = "erzieher" in (d.get("von"), d.get("an"))          # eigener Verlauf (Tabelle erziehung), nie im Dialog
-        if event["topic"] in ("dialog.eingabe", "dialog.antwort") and not erzieher:
+        # Erzieher und Schule haben eigene Verläufe (Tabellen erziehung, schule_pruefung) – nie im Dialog
+        intern = bool({"erzieher", "schule"} & {d.get("von"), d.get("an")})
+        if event["topic"] in ("dialog.eingabe", "dialog.antwort") and not intern:
             try:
                 self.store.dialog_add(event, self.cfg.data_dir / "dialog-bilder")
             except Exception:  # noqa: BLE001 – der Verlauf darf die Zustellung nie stören
@@ -276,6 +284,7 @@ class Controller:
         if event["topic"] == "dialog.antwort":
             self.entwicklung.antwort_empfangen(event)
             self.erziehung.antwort_empfangen(event)
+            self.schule.antwort_empfangen(event)
         if event["topic"] == "dialog.eingabe" and event.get("von") == "admin" and not d.get("freigabe_antwort"):
             self.vorgaben.nachricht_merken(str(d.get("text") or ""))     # Chat der Oberfläche bzw. alsctl
         if event["topic"] in ("person.kommt", "person.da") and (event.get("von") or "").split("@")[0] == "anwesenheit":
@@ -736,6 +745,8 @@ class Controller:
         if self._ns(ctx, params) == SHARED and vorgabe_geschuetzt(params.get("key")):
             raise RpcError(protocol.CONTROLLER_ERROR, "Vorgaben setzt nur der Mensch – im Gespräch erkannte "
                            "über geist.vorgabe_melden (kognition.vorgabe_melden)")
+        if self._ns(ctx, params) == SHARED and str(params.get("key") or "").startswith(("schule:", "archiv:schule:")):
+            raise RpcError(protocol.CONTROLLER_ERROR, "Lernaufträge vergibt nur der Mensch, Prüfungen führt der Controller")
         if self._ns(ctx, params) == SHARED and str(params.get("key") or "") in self.CONTROLLER_SCHLUESSEL:
             raise RpcError(protocol.CONTROLLER_ERROR, f"{params.get('key')} misst und schreibt nur der Controller")
 
@@ -1037,6 +1048,10 @@ class Controller:
             "geist.entwicklung_pruefen": self._a_entwicklung_pruefen,
             "geist.innensicht": self._a_innensicht,
             "geist.erziehung": self._a_erziehung,
+            "schule.liste": self._a_schule_liste,
+            "schule.setzen": self._a_schule_setzen,
+            "schule.entfernen": self._a_schule_entfernen,
+            "schule.pruefen": self._a_schule_pruefen,
             "dashboard.daten": self._a_dashboard,
             "geist.ziel": self._a_geist_ziel,
             "geist.aufraeumen": self._a_geist_cleanup,
@@ -1524,6 +1539,39 @@ class Controller:
             await asyncio.sleep(0)
         return self.erziehung.anzeige(int((params or {}).get("n") or 20))
 
+    async def _a_schule_liste(self, ctx, params):
+        """Lernaufträge mit Prüfungen (Fragen, Musterlösungen, Antworten, Urteile) und Stand der Prüfungen."""
+        return self.schule.anzeige()
+
+    async def _a_schule_setzen(self, ctx, params):
+        """Lernauftrag anlegen (ohne ``id``: ``art`` schwerpunkt|aufgabe, ``text``, ``kriterium``) oder ändern."""
+        params = params or {}
+        try:
+            if not params.get("id"):
+                return await self.schule.anlegen(params.get("art"), params.get("text"), params.get("kriterium") or "")
+            aktiv = params.get("aktiv")
+            return await self.schule.aendern(str(params["id"]), text=params.get("text"), kriterium=params.get("kriterium"),
+                                             aktiv=None if aktiv is None else bool(aktiv))
+        except SchulFehler as exc:
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
+
+    async def _a_schule_entfernen(self, ctx, params):
+        """Lernauftrag archivieren (``archiv:schule:<id>``, behaltene zählen weiter für die Stufe)."""
+        if not self.schule.entfernen(str((params or {}).get("id") or "")):
+            raise RpcError(protocol.INVALID_PARAMS, "Lernauftrag nicht gefunden")
+        return {"ok": True}
+
+    async def _a_schule_pruefen(self, ctx, params):
+        """Prüfung sofort im Hintergrund beginnen (unabhängig von Fälligkeit, Tageszeit und Tagesgrenze)."""
+        aid = str((params or {}).get("id") or "")
+        if not self.schule._get(aid):
+            raise RpcError(protocol.INVALID_PARAMS, "Lernauftrag nicht gefunden")
+        if (grund := self.schule.grund_gegen_pruefung(von_hand=True)):
+            raise RpcError(-32000, grund)
+        self.schule.von_hand(aid)
+        await asyncio.sleep(0)
+        return self.schule.status()
+
     async def _a_entwicklung_pruefen(self, ctx, params):
         """Entwicklungsstufen sofort neu bewerten (sonst stündlich)."""
         return self._entwicklung_anzeige() if self.entwicklung.pruefen() else None
@@ -1928,7 +1976,7 @@ class Controller:
             self.sandbox._spawn(spaeter_schliessen())
         self.cfg.llm = new_llm
         self.cfg.llm_fallback = new_fb
-        self.internet.llm = self.llm
+        self.internet.llm = self.erziehung.llm = self.schule.llm = self.llm   # nie den alten Dienst behalten
         listen_neu = list(new_inet.blocklisten) != list(self.cfg.internet.blocklisten)
         eingeschaltet = new_inet.aktiv and not self.cfg.internet.aktiv
         self.cfg.internet = new_inet

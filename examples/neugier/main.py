@@ -113,12 +113,23 @@ def entwicklung_hinweis() -> str:
             + "Wähle wenn möglich ein Vorhaben, das mich dieser Stufe näherbringt.\n\n")
 
 
+def schwerpunkte_hinweis() -> str:
+    """Schwerpunkte meines Menschen (Geist → Schule) – Vorhaben bevorzugt dort (0.11.41)."""
+    sp = [a for a in kg.lernauftraege() if a.get("art") == "schwerpunkt"]
+    if not sp:
+        return ""
+    return ("MEINE SCHWERPUNKTE (von meinem Menschen gesetzt):\n"
+            + "\n".join(f"- {str(a.get('text'))[:200]} (Niveau {a.get('niveau')} von 5)" for a in sp[:5])
+            + "\nWähle das Vorhaben bevorzugt in einem dieser Gebiete – etwas, das ich danach nachweislich besser "
+              "verstehe oder kann (z. B. eine geprüfte Fähigkeit, die es anwendet).\n\n")
+
+
 def vorhaben_kontext() -> str:
     alle = kg.vorhaben(None, 40)
     koennen = [k for k in (kg.selbst("koennen", []) or []) if isinstance(k, dict)]
     faehigkeiten = [f for f in (kg.selbst("faehigkeiten", []) or []) if isinstance(f, dict)]
     juengste = [z for z in kg.ziele(None, 30) if isinstance(z.get("text"), str)]
-    return (kg.moeglichkeiten_block() + "\n\n" + entwicklung_hinweis() + "Was ich nachweislich schon kann:\n" + ("\n".join(f"- {k.get('text')}" for k in koennen[-15:]) or "- noch nichts")
+    return (kg.moeglichkeiten_block() + "\n\n" + entwicklung_hinweis() + schwerpunkte_hinweis() + "Was ich nachweislich schon kann:\n" + ("\n".join(f"- {k.get('text')}" for k in koennen[-15:]) or "- noch nichts")
             + "\nFrühere Vorhaben:\n" + ("\n".join(f"- [{v.get('status')}] {v['text']}" for v in alle[-15:]) or "- keine")
             + f"\nVorhandene Fähigkeiten ({len(faehigkeiten)}): "
             + ", ".join(str(f.get("name", "")) for f in faehigkeiten[-60:])

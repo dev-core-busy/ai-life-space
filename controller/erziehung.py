@@ -55,6 +55,11 @@ UEBUNGEN = {
     "ausdauer": "Begleite sein laufendes Vorhaben (unten): Lass dir den nächsten Meilenstein und den nächsten "
                 "konkreten Schritt nennen, frag nach Belegen für Erreichtes, hilf beim Zerlegen, wenn er feststeckt. "
                 "Wenn er kein Vorhaben hat: Frag, was er danach können und vorführen will.",
+    "grundschule": "Unterrichte ihn in seinem Lernauftrag (unten). Erkläre nicht alles vor: Lass ihn zuerst sagen, was er "
+                   "schon weiß, frag nach, korrigiere Fehler genau, gib ihm kleine Aufgaben und lass ihn das Wichtigste "
+                   "mit seinem Werkzeug „merken“ ablegen. Bei Auswendiglernen: abfragen, auch einzelne Teile. Bei einem "
+                   "Schwerpunkt: Verständnis auf dem genannten Niveau (Anwendung, Abschätzung, typische Fehler). Du kennst "
+                   "die Prüfungsfragen nicht – übe das Können, nicht einzelne Antworten.",
 }
 
 ROLLE = """Du bist der Erzieher eines künstlichen Geistes, der in ai-life-space lebt (einer Laufzeitumgebung mit Gedächtnis,
@@ -78,10 +83,11 @@ def _zahl(v) -> float | None:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
-def stufe_waehlen(entwicklung: dict, sitzungen: list[dict], jetzt: float) -> dict | None:
-    """Offene Stufe, die eine KI begleiten kann – die in den letzten 7 Tagen am seltensten geübte zuerst."""
-    offen = [s for s in entwicklung.get("stufen") or [] if isinstance(s, dict) and not s.get("bestanden")
-             and s.get("kennung") in UEBUNGEN]
+def stufe_waehlen(entwicklung: dict, sitzungen: list[dict], jetzt: float, lernauftraege: bool = False) -> dict | None:
+    """Offene Stufe, die eine KI begleiten kann – die in den letzten 7 Tagen am seltensten geübte zuerst.
+    Unterricht (Grundschule) gibt es nur zu Lernaufträgen des Menschen – auch wenn die Stufe schon bestanden ist."""
+    offen = [s for s in entwicklung.get("stufen") or [] if isinstance(s, dict) and s.get("kennung") in UEBUNGEN
+             and (not s.get("bestanden") if s.get("kennung") != "grundschule" else lernauftraege)]
     if not offen:
         return None
     juengst = [x.get("stufe") for x in sitzungen if isinstance(x, dict) and jetzt - (_zahl(x.get("start")) or 0) < 7 * 86400]
@@ -100,11 +106,14 @@ def nachricht_aus(text: str) -> tuple[str, bool]:
 class Erziehung:
     def __init__(self, store: Store, publish: Callable[[str, dict], Awaitable], llm, aktiv: Callable[[], bool],
                  sitzungen_pro_tag: Callable[[], int], wechsel: Callable[[], int], mensch_da: Callable[[], bool],
-                 ist_pausiert: Callable[[], bool], erinnerungen: Callable[[int], list[dict]] | None = None):
+                 ist_pausiert: Callable[[], bool], erinnerungen: Callable[[int], list[dict]] | None = None,
+                 lernauftraege: Callable[[], list[dict]] | None = None, belegt: Callable[[], bool] = lambda: False):
         self.store, self.publish, self.llm = store, publish, llm
         self.aktiv, self.sitzungen_pro_tag, self.wechsel = aktiv, sitzungen_pro_tag, wechsel
         self.mensch_da, self.ist_pausiert = mensch_da, ist_pausiert
         self.erinnerungen = erinnerungen or (lambda n: [])
+        self.lernauftraege = lernauftraege or (lambda: [])
+        self.belegt = belegt                      # z. B. eine laufende Schulprüfung
         self.laeuft: str | None = None
         self.fehler = ""
         self._antwort: asyncio.Future | None = None
@@ -138,6 +147,8 @@ class Erziehung:
         jetzt = jetzt or time.time()
         if self.laeuft:
             return "Es läuft schon eine Sitzung"
+        if self.belegt():
+            return "Es läuft gerade eine Schulprüfung"
         if self.ist_pausiert():
             return "System pausiert"
         if not getattr(getattr(self.llm, "cfg", None), "aktiv", True):
@@ -182,7 +193,15 @@ class Erziehung:
                 return text
         return ""
 
-    def kontext(self, stufe: dict) -> tuple[str, list[float]]:
+    def auftrag_waehlen(self) -> dict | None:
+        """Lernauftrag für den Unterricht: der zuletzt am seltensten unterrichtete."""
+        auftraege = [a for a in self.lernauftraege() if isinstance(a, dict) and a.get("id")]
+        if not auftraege:
+            return None
+        juengst = [x.get("auftrag") for x in self.sitzungen()[-20:]]
+        return min(auftraege, key=lambda a: (juengst.count(a["id"]), _zahl(a.get("erstellt")) or 0))
+
+    def kontext(self, stufe: dict, auftrag: dict | None = None) -> tuple[str, list[float]]:
         """Lage für den Erzieher: Stufe, Übung, Rückblick, ggf. Erinnerungsübung bzw. laufendes Vorhaben."""
         teile = [f"Heutige Stufe: {stufe.get('name')} – {stufe.get('ziel')}\nKriterium: {stufe.get('kriterium')}\n"
                  f"Stand: {stufe.get('stand')}", "Übung: " + UEBUNGEN[stufe["kennung"]]]
@@ -201,6 +220,11 @@ class Erziehung:
                                  f"„{str(f.get('text'))[:600]}“")
                     geuebt.append(float(f["ts"]))
                     break
+        if stufe["kennung"] == "grundschule" and auftrag:
+            from .schule import kurz
+            teile.append("Lernauftrag seines Menschen für heute: " + kurz(auftrag)
+                         + (f"\nHinweis des Menschen: {auftrag.get('kriterium')}" if auftrag.get("kriterium") else "")
+                         + (f"\nLetzte Prüfung: {auftrag.get('rueckmeldung')}" if auftrag.get("rueckmeldung") else ""))
         if stufe["kennung"] == "ausdauer":
             vorhaben = []
             for k in self.store.mem_keys(SHARED, "vorhaben:"):
@@ -219,18 +243,20 @@ class Erziehung:
                 raise RuntimeError(grund)
             return None
         entwicklung = self.store.mem_get(SHARED, "selbst:entwicklung")
-        stufe = stufe_waehlen(entwicklung if isinstance(entwicklung, dict) else {}, self.sitzungen(), jetzt)
+        auftrag = self.auftrag_waehlen()
+        stufe = stufe_waehlen(entwicklung if isinstance(entwicklung, dict) else {}, self.sitzungen(), jetzt, bool(auftrag))
         if not stufe:
             if von_hand:
                 raise RuntimeError("Keine offene Stufe, die ein KI-Erzieher begleiten kann")
             return None
         sid = uuid.uuid4().hex[:10]
         self.laeuft = sid
-        lage, geuebt = self.kontext(stufe)
+        lage, geuebt = self.kontext(stufe, auftrag)
         verlauf: list[dict] = [{"role": "system", "content": ROLLE + "\n\n" + lage},
                                {"role": "user", "content": "(Die Sitzung beginnt. Schreib deine erste Nachricht an den Geist.)"}]
         eintrag = {"id": sid, "start": jetzt, "stufe": stufe["kennung"], "stufe_name": stufe.get("name"),
-                   "von_hand": von_hand, "wechsel": 0}
+                   "von_hand": von_hand, "wechsel": 0,
+                   **({"auftrag": auftrag["id"]} if stufe["kennung"] == "grundschule" and auftrag else {})}
         abbruch = ""
         try:
             for runde in range(self.wechsel()):
