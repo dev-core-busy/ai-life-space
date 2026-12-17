@@ -734,6 +734,59 @@ def setze_selbst(feld: str, wert):
     memory.set(f"selbst:{feld}", wert, geteilt=True)
 
 
+# Pläne, die am Controller vorbei auf Geräte oder das Netz zugreifen wollen – in der Sandbox unmöglich (kein /dev,
+# kein Netz). Live scheiterte so ein Vorhaben viermal an „Kamera-Stream mit cv2 initialisieren“.
+NACHBAU = re.compile(
+    r"cv2\.VideoCapture|VideoCapture\(|/dev/video|/dev/snd|v4l2|pyaudio|sounddevice|alsaaudio|ffmpeg\s+-[fi]|"
+    r"\b(?:requests|urllib|httpx|aiohttp|socket)\.|\brequests\.get|selenium|playwright|"
+    r"quota[- ]?umgeh|limit[- ]?umgeh|kontingent[- ]?umgeh|sperre[n]?[- ]?umgeh|umgeh\w* (?:der |des |die )?"
+    r"(?:quota|limit|kontingent|sperre|controller)", re.IGNORECASE)
+
+
+def nachbau(text: str) -> str | None:
+    """Der Treffer, falls ``text`` am Controller vorbei will – sonst ``None``."""
+    m = NACHBAU.search(str(text or ""))
+    return m.group(0) if m else None
+
+
+def moeglichkeiten_block(kurz: bool = False) -> str:
+    """Was mir wirklich zur Verfügung steht – vom Controller geschrieben (schreibgeschützt), nicht vermutet."""
+    m = selbst("moeglichkeiten", {}) or {}
+    if not isinstance(m, dict) or not isinstance(m.get("angebot"), list):
+        return ""
+    zeilen = ["WAS ICH SCHON HABE (vom Controller bestätigt – darauf aufbauen, NICHT nachbauen):"]
+    for a in m["angebot"]:
+        if isinstance(a, dict) and a.get("verfuegbar") and isinstance(a.get("was"), str):
+            zeilen.append(f"- {a['was']}" + ("" if kurz else f" → {str(a.get('wie') or '')[:200]}"))
+    aus = [str(a.get("kennung")) for a in m["angebot"] if isinstance(a, dict) and not a.get("verfuegbar")]
+    if aus:
+        zeilen.append(f"Gerade nicht eingeschaltet (nur der Mensch kann das ändern): {', '.join(aus)}")
+    skripte = [s for s in (m.get("skripte") if isinstance(m.get("skripte"), list) else [])
+               if isinstance(s, dict) and s.get("ziel")]
+    if skripte:
+        zeilen.append("Laufende Skripte, deren Ergebnisse ich nutzen kann: " + "; ".join(
+            f"{s.get('name')} ({str(s['ziel'])[:90]})" for s in skripte[:20] if s.get("laeuft")))
+    if isinstance(m.get("hinweis"), str):
+        zeilen.append(m["hinweis"][:300])
+    return "\n".join(zeilen)
+
+
+LEBENSFAEHIG_MIN = 0.3     # darunter keine neuen Vorhaben und Lernziele – erst wieder Luft schaffen
+
+
+def lebensfaehigkeit() -> float:
+    """Gemessene Lebensfähigkeit aus ``antrieb`` (Rest des LLM-Tageskontingents, laufende Dauerläufer); 1.0, wenn
+    (noch) nicht gemessen. Fremdbeschreibbar – nur als Bremse genutzt, nie als Erlaubnis."""
+    a = selbst("antrieb", {}) or {}
+    lf = a.get("lebensfaehigkeit") if isinstance(a, dict) else None
+    w = lf.get("wert") if isinstance(lf, dict) else None
+    return max(0.0, min(1.0, float(w))) if isinstance(w, (int, float)) and not isinstance(w, bool) else 1.0
+
+
+def lebensfaehig() -> bool:
+    return lebensfaehigkeit() >= LEBENSFAEHIG_MIN
+
+
 def innenwelt() -> str:
     """Introspektiver Zugriff auf die TATSÄCHLICHEN inneren Zustände (nicht erfunden):
     Arbeitsbereich, Aufmerksamkeitsmodell, Metakognition, Gedankenstrom, Vorhersage."""
@@ -757,6 +810,16 @@ def innenwelt() -> str:
     vh = selbst("vorhersage")
     if isinstance(vh, dict):
         teile.append(f"Vorhersage: mittlere Überraschung {vh.get('ueberraschung_mittel')} (Trend {vh.get('trend')})")
+    an = selbst("antrieb")
+    if isinstance(an, dict) and isinstance(an.get("bedarf"), dict):
+        st = an.get("stimmung") if isinstance(an.get("stimmung"), dict) else {}
+        teile.append(f"Antrieb (gemessen): dominanter Bedarf {an.get('dominant')}, Valenz {st.get('valenz')}, "
+                     f"Erregung {st.get('erregung')}, Lebensfähigkeit {lebensfaehigkeit()}")
+    ins = selbst("innensicht")
+    if isinstance(ins, dict) and isinstance(ins.get("affekt"), dict):
+        af = ins["affekt"]
+        teile.append(f"Innensicht-Kern (Aktivierungen, nicht Selbstauskunft): Valenz meines jüngsten Denkens "
+                     f"{af.get('valenz')}, Erregung {af.get('erregung')}")
     return "\n\n".join(teile)
 
 

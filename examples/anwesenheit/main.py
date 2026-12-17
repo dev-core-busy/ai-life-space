@@ -5,7 +5,7 @@ mit YuNet, Gesichtsmerkmale mit SFace) im Takt von 1–3 s ab, ordnet Gesichter 
 legt Unbekannte an, sobald sie mehrfach stabil zu sehen sind, und hält den Zustand aktuell.
 
 Geteiltes Gedächtnis:
-  gesicht:<id>   {name, merkmale: [Proben], bild (Gesicht, JPEG base64), erstellt, zuletzt, gesehen}
+  gesicht:<id>   {name, merkmale: [Proben], bild (Gesicht, JPEG base64), erstellt, zuletzt, gesehen, tage}
                  Namen vergibt der Mensch (Oberfläche) oder der Geist im Gespräch – hier nie.
   anwesenheit    {anwesend, seit, koerper, gesichter, personen: [{id, name, seit, zuletzt}], aktualisiert}
   metrik:anwesenheit  Zähler (Analysen, Gesichter, zugeordnet, mehrdeutig, neu)
@@ -94,6 +94,11 @@ class Zuordnung:
         p = self.personen[pid]
         p["zuletzt"] = jetzt
         p["gesehen"] = int(p.get("gesehen") or 0) + 1
+        tag = time.strftime("%Y-%m-%d", time.localtime(jetzt))
+        tage = [t for t in p.get("tage") or [] if isinstance(t, str)] if isinstance(p.get("tage"), list) else []
+        if tag not in tage:                     # an welchen Tagen erkannt (Entwicklungsstufe „Wiedererkennen“)
+            p["tage"] = (tage + [tag])[-60:]
+            self.geaendert.add(pid)
         proben = p.setdefault("merkmale", [])
         if s < PROBE_VIELFALT and len(proben) < PROBEN_MAX:
             proben.append(g["merkmale"])

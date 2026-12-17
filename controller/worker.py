@@ -24,8 +24,9 @@ class WorkerFehler(Exception):
 
 class Worker:
     def __init__(self, modul: str, args: list[str], *, leerlauf_s: float = 600, timeout_s: float = 120,
-                 name: str = ""):
+                 name: str = "", python: str | None = None):
         self.modul, self.args = modul, args
+        self.python = python                  # eigene Umgebung (z. B. Innensicht mit torch), sonst die des Controllers
         self.leerlauf_s, self.timeout_s = leerlauf_s, timeout_s
         self.name = name or modul
         self._proc: asyncio.subprocess.Process | None = None
@@ -41,7 +42,7 @@ class Worker:
 
     async def _starten(self):
         self._proc = await asyncio.create_subprocess_exec(
-            sys.executable, "-m", self.modul, *self.args, cwd=str(ROOT), stdin=asyncio.subprocess.PIPE,
+            self.python or sys.executable, "-m", self.modul, *self.args, cwd=str(ROOT), stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, limit=1 << 24)
         asyncio.create_task(self._stderr(self._proc))
         if not self._waechter or self._waechter.done():
@@ -60,7 +61,7 @@ class Worker:
             if time.monotonic() - self._zuletzt > self.leerlauf_s and not self._lock.locked():
                 await self.stop()
 
-    async def anfrage(self, daten: dict) -> dict:
+    async def anfrage(self, daten: dict, timeout_s: float | None = None) -> dict:
         async with self._lock:
             self._zuletzt = time.monotonic()
             if not self.laeuft:
@@ -68,7 +69,7 @@ class Worker:
             try:
                 self._proc.stdin.write(json.dumps(daten).encode() + b"\n")
                 await self._proc.stdin.drain()
-                zeile = await asyncio.wait_for(self._proc.stdout.readline(), self.timeout_s)
+                zeile = await asyncio.wait_for(self._proc.stdout.readline(), timeout_s or self.timeout_s)
             except (asyncio.TimeoutError, ConnectionError) as exc:
                 await self.stop()
                 self.fehler = f"{self.name} antwortet nicht"

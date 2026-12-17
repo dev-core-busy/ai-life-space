@@ -25,7 +25,10 @@ def vorbereiten(monkeypatch, episoden, vorher=None):
     monkeypatch.setattr(a.kg, "setze_selbst", lambda feld, wert: selbst.__setitem__(feld, wert))
     monkeypatch.setattr(a.lifespace.llm, "verbrauch",
                         lambda: {"verbrauch": {"hour": {"tokens": 0}}, "limits": {"tokens_per_hour": 1000}})
-    monkeypatch.setattr(a.lifespace.events, "publish", lambda *a, **k: None)
+    gesendet = []
+    monkeypatch.setattr(a.lifespace.events, "publish", lambda topic, daten=None, **k: gesendet.append((topic, daten)))
+    monkeypatch.setattr(a.lifespace.process, "list", lambda: [{"name": n, "running": True} for n in a.DAUERLAEUFER])
+    selbst["_gesendet"] = gesendet
     return a, selbst
 
 
@@ -41,7 +44,7 @@ def test_kontakt_bedarf_verbund_abgeschwaecht():
 def test_antrieb_zaehlt_verbund(monkeypatch):
     a, selbst = vorbereiten(monkeypatch, [{"typ": "verbund", "erstellt": JETZT - 60}])
     a.main()
-    assert selbst["antrieb"]["bedarf"]["kontakt"] == 0.501
+    assert selbst["antrieb"]["bedarf_roh"]["kontakt"] == 0.501
     assert selbst["antrieb"]["kontakt_zuletzt"] == {"mensch": 0.0, "verbund": JETZT - 60}
 
 
@@ -50,5 +53,45 @@ def test_antrieb_merkt_gespraech_ausserhalb_des_fensters(monkeypatch):
     vorher = {"kontakt_zuletzt": {"mensch": JETZT - 3 * 3600, "verbund": "kaputt"}}
     a, selbst = vorbereiten(monkeypatch, [{"typ": "gedanke", "erstellt": JETZT - 10}], vorher)
     a.main()
-    assert selbst["antrieb"]["bedarf"]["kontakt"] == 0.25
+    assert selbst["antrieb"]["bedarf_roh"]["kontakt"] == 0.25
     assert selbst["antrieb"]["kontakt_zuletzt"]["verbund"] == 0.0
+
+
+def test_gewoehnung_macht_chronischen_mangel_wieder_unterscheidbar():
+    a = lade()
+    assert a.gefuehlt(1.0, 1.0) == 0.8                       # chronisch am Anschlag: spürbar, aber nicht 1,0
+    assert a.gefuehlt(0.5, 1.0) < 0.35                       # Besserung hebt sich deutlich ab
+    assert a.gefuehlt(0.8, 0.3) > 0.85                       # plötzlicher Mangel wiegt mehr als sein Rohwert
+    b = a.basis_neu(1.0, 0.0, 24 * 3600)                     # nach einer Zeitkonstante ~63 % angepasst
+    assert 0.3 < b < 0.4 and a.basis_neu("kaputt", 0.4, 60) == 0.4
+
+
+def test_lebensfaehigkeit_aus_kontingent_und_dauerlaeufern():
+    a = lade()
+    alle = set(a.DAUERLAEUFER)
+    v = {"verbrauch": {"day": {"tokens": 900}}, "limits": {"tokens_per_day": 1000}}
+    assert a.lebensfaehigkeit(v, alle)["wert"] == 0.1
+    assert a.lebensfaehigkeit({"verbrauch": {}, "limits": {}}, alle)["wert"] == 1.0
+    assert a.lebensfaehigkeit(None, alle - {"geist", "strom", "vorhersage"})["wert"] == 0.5
+    assert a.lebensfaehigkeit({"verbrauch": "kaputt", "limits": 3}, alle)["wert"] == 1.0
+
+
+def test_blockade_meldet_lange_unerfuellten_bedarf_einmal(monkeypatch):
+    vorher = {"zeit": JETZT - 60, "gesaettigt": {"wachstum": JETZT - 25 * 3600}}
+    a, selbst = vorbereiten(monkeypatch, [], vorher)       # keine Vorhaben → Wachstum roh 1,0
+    a.main()
+    themen = [t for t, _ in selbst["_gesendet"]]
+    assert "reflexion.anstoss" in themen and selbst["antrieb"]["gesaettigt"]["wachstum"] == JETZT - 25 * 3600
+    selbst["_gesendet"].clear()
+    a.main()                                                # gleich danach: nicht noch einmal
+    assert "reflexion.anstoss" not in [t for t, _ in selbst["_gesendet"]]
+    assert len(selbst["antrieb"]["verlauf"]) == 1           # stündlich, nicht minütlich
+
+
+def test_lebensfaehigkeit_bremst_neugier(monkeypatch):
+    from lifespace import kognition as kg
+    werte = {"antrieb": {"lebensfaehigkeit": {"wert": 0.1}}}
+    monkeypatch.setattr(kg, "selbst", lambda feld, standard=None: werte.get(feld, standard))
+    assert kg.lebensfaehigkeit() == 0.1 and not kg.lebensfaehig()
+    werte["antrieb"] = {"lebensfaehigkeit": {"wert": "viel"}}
+    assert kg.lebensfaehigkeit() == 1.0                      # fremdbeschreibbar: Unsinn bremst nicht und erlaubt nichts

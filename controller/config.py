@@ -118,7 +118,7 @@ class SandboxConfig:
         self.nice = min(self.nice, 19)
 
 
-GEIST_FIELDS = ("eigene_ziele_pro_tag", "semantische_suche")
+GEIST_FIELDS = ("eigene_ziele_pro_tag", "semantische_suche", "innensicht")
 
 
 @dataclass
@@ -127,11 +127,14 @@ class GeistConfig:
     ein Skript kann sie weder umgehen noch selbst hochsetzen."""
     eigene_ziele_pro_tag: int = 10        # selbst gesetzte Ziele je Tag (Schutz vor Rückkopplungsschleifen)
     semantische_suche: bool = True        # Gedächtnissuche auch nach Bedeutung (lokales Einbettungsmodell, ~135 MB)
+    innensicht: bool = False              # Innensicht-Kern (Qwen2.5-0.5B, ~1 GB Modell + ~1 GB Umgebung, ~1,3 GB RAM)
 
     def __post_init__(self):
-        if isinstance(self.semantische_suche, str):
-            self.semantische_suche = self.semantische_suche.strip().lower() in ("1", "true", "ja", "an", "on")
-        self.semantische_suche = bool(self.semantische_suche)
+        for feld in ("semantische_suche", "innensicht"):
+            wert = getattr(self, feld)
+            if isinstance(wert, str):
+                wert = wert.strip().lower() in ("1", "true", "ja", "an", "on")
+            setattr(self, feld, bool(wert))
         try:
             self.eigene_ziele_pro_tag = int(self.eigene_ziele_pro_tag)
         except (TypeError, ValueError) as exc:

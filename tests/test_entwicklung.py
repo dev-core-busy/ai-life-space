@@ -1,0 +1,146 @@
+"""0.11.38: Selbstmodell der Möglichkeiten und Entwicklungsplan – beides misst der Controller, Skripte lesen nur."""
+
+import asyncio
+import time
+import uuid
+
+import pytest
+
+import lifespace
+from controller import entwicklung as ew
+from controller import moeglichkeiten
+from controller.store import SHARED
+from lifespace import kognition as kg
+from lifespace.client import LifespaceError
+
+
+@pytest.fixture
+def ext(make_config, controller_factory, monkeypatch):
+    cfg = make_config(allow_unidentified=True)
+    rc = controller_factory(cfg)
+    monkeypatch.setenv("LIFESPACE_SOCKET", str(cfg.ipc_socket))
+    monkeypatch.setattr(lifespace.client, "_default", None)
+    monkeypatch.setattr(lifespace.events, "_registered_on", None)
+    yield rc
+    if lifespace.client._default:
+        lifespace.client._default.close()
+
+
+# ------------------------------------------------------------------------------------------------ Möglichkeiten
+def test_moeglichkeiten_aus_dem_zustand():
+    hw = {"kamera": {"aktiv": True, "bewegung": True}, "vision": {"aktiv": True, "installiert": True},
+          "mikrofon": {"aktiv": False}, "stt": {"anbieter": "lokal"}, "lautsprecher": {"aktiv": True}}
+    skripte = [{"name": "anwesenheit", "running": True, "manifest": {"ziel": "Wer ist da?"},
+                "herkunft": {"art": "werksstand"}}, "kaputt", {"ohne": "name"}]
+    m = moeglichkeiten.erstellen(hw, skripte, ["numpy", "numpy", "python-chess"])
+    frei = {a["kennung"]: a["verfuegbar"] for a in m["angebot"]}
+    assert frei["kamera"] and frei["bildanalyse"] and frei["bewegung"] and frei["lautsprecher"]
+    assert not frei["mikrofon"] and not frei["verbund"]
+    assert m["skripte"] == [{"name": "anwesenheit", "ziel": "Wer ist da?", "laeuft": True, "herkunft": "werksstand"}]
+    assert m["pakete"] == ["numpy", "python-chess"]
+    m = moeglichkeiten.erstellen({"kamera": "kaputt"}, [], [], innensicht={"aktiv": True, "bereit": False})
+    frei = {a["kennung"]: a["verfuegbar"] for a in m["angebot"]}
+    assert not frei["kamera"] and not frei["bildanalyse"] and frei["innensicht"] is False
+
+
+def test_nachbau_erkennt_wege_am_controller_vorbei():
+    # live: „Native cv2/subprocess-Stream mit 1-Sekunden-Chunks zur Quota-Umgehung“
+    assert kg.nachbau("Native cv2/subprocess-Stream mit 1-Sekunden-Chunks zur Quota-Umgehung")
+    assert kg.nachbau("cap = cv2.VideoCapture(0)")
+    assert kg.nachbau("Bild von /dev/video0 lesen")
+    assert kg.nachbau("requests.get('https://example.org')")
+    assert kg.nachbau("Limit-Umgehung durch viele kleine Anfragen") and kg.nachbau("Umgehung der Sperre")
+    assert kg.nachbau("Mit der Kamera Gegenstände zählen und das Ergebnis vorführen") is None
+    assert kg.nachbau("python-chess installieren und gegen einen Zufallsspieler gewinnen") is None
+    assert kg.nachbau(None) is None
+
+
+def test_controller_schreibt_moeglichkeiten_und_schuetzt_sie(ext):
+    ext.run(ext.controller.moeglichkeiten_schreiben())
+    m = lifespace.memory.get("selbst:moeglichkeiten", geteilt=True)
+    assert m and any(a["kennung"] == "internet" for a in m["angebot"])
+    block = kg.moeglichkeiten_block()
+    assert "NICHT nachbauen" in block and "Webseiten lesen" in block
+    for key in ("selbst:moeglichkeiten", "selbst:entwicklung", "selbst:innensicht"):
+        with pytest.raises(LifespaceError, match="nur der Controller"):
+            lifespace.memory.set(key, {"gefaelscht": True}, geteilt=True)
+        with pytest.raises(LifespaceError, match="nur der Controller"):
+            lifespace.memory.delete(key, geteilt=True)
+    lifespace.memory.set("selbst:moeglichkeiten-notiz", 1, geteilt=True)      # nur genau diese Schlüssel
+
+
+# ------------------------------------------------------------------------------------------------ Entwicklung
+def _ziel(quelle, status="erreicht", geprueft="belegt durch Werkzeugausgabe"):
+    return {"quelle": quelle, "status": status, "geprueft": geprueft}
+
+
+def test_stufen_bewerten():
+    leer = ew.bewerten({})
+    assert len(leer) == len(ew.STUFEN) and not any(s["bestanden"] for s in leer)
+    proben = [{"t": i, "k": 0.9 if i % 5 else 0.2, "ok": 1 if i % 5 else 0} for i in range(40)]
+    daten = {
+        "vorhersage": {"kontingenz_trefferquote": 0.7, "kontingenz_proben": 60},
+        "gesichter": [{"name": "Anna", "tage": ["2026-12-01", "2026-12-02", "2026-12-02", "2026-12-05"]},
+                      {"tage": ["a", "b", "c", "d"]}],                       # unbenannt zählt nicht
+        "dialog_proben": proben,
+        "erinnerungen": [{"richtig": True}] * 8 + [{"richtig": False}] * 2,
+        "koennen": [{"vorhaben": "vorhaben:1"}, {"vorhaben": "vorhaben:2"}, {"vorhaben": "vorhaben:3"}],
+        "ziele": [_ziel("mensch")] * 5 + [_ziel("mensch", geprueft="nicht prüfbar (LLM ohne Urteil)")] * 3,
+    }
+    s = {x["kennung"]: x for x in ew.bewerten(daten)}
+    assert all(x["bestanden"] for x in s.values()), {k: x["stand"] for k, x in s.items()}
+    assert s["wiedererkennen"]["wert"] == 3
+    daten["ziele"] = [_ziel("mensch")] * 4 + [_ziel("neugier")] * 10
+    daten["erinnerungen"] = [{"richtig": True}] * 5 + [{"richtig": "ja"}] * 10      # fremdbeschreibbar
+    daten["dialog_proben"] = [{"t": i, "k": 0.5, "ok": i % 2} for i in range(40)]    # rät nur
+    s = {x["kennung"]: x for x in ew.bewerten(daten)}
+    assert not s["fuersorge"]["bestanden"] and not s["autobiografie"]["bestanden"]
+    assert not s["bezug"]["bestanden"] and not s["perspektive"]["bestanden"]
+
+
+def test_dialog_proben_sammeln_ohne_doppelte():
+    kal = {"proben": [{"q": "dialog", "k": 0.8, "ok": 1, "t": 10}, {"q": "selbstpruefung:x", "k": 0.5, "ok": 0, "t": 11},
+                      {"q": "dialog", "k": "viel", "ok": 1, "t": 12}, {"q": "dialog", "k": 0.3, "ok": 0, "t": 13}]}
+    p = ew.dialog_proben_sammeln([], kal)
+    assert [x["t"] for x in p] == [10, 13]
+    assert ew.dialog_proben_sammeln(p, kal) == p                  # beim nächsten Lauf nicht doppelt
+    assert ew.dialog_proben_sammeln("kaputt", "kaputt") == []
+
+
+def test_erinnerung_richtig():
+    original = "Kannst du mir das Rezept für Zwetschgenkuchen mit Streuseln heraussuchen?"
+    assert ew.erinnerung_richtig(original, "Du wolltest ein Rezept für Zwetschgenkuchen mit Streuseln.")
+    assert not ew.erinnerung_richtig(original, "Es ging um das Wetter am Wochenende.")
+    assert not ew.erinnerung_richtig("", "irgendwas")
+
+
+def test_entwicklung_pruefen_und_erinnerungstest(ext):
+    c = ext.controller
+    marke = uuid.uuid4().hex[:6]
+    alt = time.time() - 3 * 86400
+    c.store.dialog_add({"topic": "dialog.eingabe", "von": "admin", "ts": alt,
+                        "data": {"von": "admin", "text": f"Bitte merk dir: Mein Fahrrad {marke} hat einen platten Reifen."}})
+    fragen = c.entwicklung.fragen_waehlen(50)
+    frage = next(f for f in fragen if marke in f["text"])
+    assert frage["von"] == "admin"
+
+    gesendet = []
+
+    async def publish(topic, daten):
+        gesendet.append(daten)                                    # der „Geist“ erinnert sich richtig
+        c.entwicklung.antwort_empfangen({"topic": "dialog.antwort", "data": {
+            "an": "pruefstand", "text": f"Es ging um dein Fahrrad {marke} mit dem platten Reifen."}})
+
+    c.entwicklung.publish = publish
+    c.entwicklung.fragen_waehlen = lambda n: [frage]
+    ergebnisse = ext.run(c.entwicklung.erinnerung_testen(warten_s=5))
+    assert gesendet and gesendet[0]["von"] == "pruefstand" and "Erinnerungsprüfung" in gesendet[0]["text"]
+    assert marke not in gesendet[0]["text"]                       # die Frage verrät den Inhalt nicht
+    assert ergebnisse and ergebnisse[0]["richtig"] is True
+
+    z = c.entwicklung.pruefen()
+    assert z["von"] == len(ew.STUFEN) and z["naechste"]["kennung"] == z["stufen"][z["stufe"]]["kennung"]
+    gelesen = lifespace.memory.get("selbst:entwicklung", geteilt=True)
+    assert gelesen["naechste"]["name"]
+    anzeige = ext.run(asyncio.sleep(0, result=c._entwicklung_anzeige()))
+    assert "intern" not in anzeige and "stufen" in anzeige

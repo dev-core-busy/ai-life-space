@@ -101,12 +101,24 @@ VORHABEN_SELBSTBEZUG = re.compile(
     r"überraschungsrate|latenz|antwortlänge|pausenrhythmus", re.IGNORECASE)
 
 
+def entwicklung_hinweis() -> str:
+    """Die nächste Entwicklungsstufe (vom Controller gemessen) als Richtung für neue Vorhaben."""
+    e = kg.selbst("entwicklung", {}) or {}
+    n = e.get("naechste") if isinstance(e, dict) and isinstance(e.get("naechste"), dict) else None
+    if not n or not isinstance(n.get("name"), str):
+        return ""
+    return (f"MEINE NÄCHSTE ENTWICKLUNGSSTUFE: {n['name']} – {str(n.get('ziel') or '')[:300]}\n"
+            f"Erfüllt, wenn: {str(n.get('kriterium') or '')[:300]} (Stand: {str(n.get('stand') or '')[:200]})\n"
+            + ("Dafür brauche ich meinen Menschen – ein Vorhaben kann ihn dazu einladen.\n" if n.get("mensch") else "")
+            + "Wähle wenn möglich ein Vorhaben, das mich dieser Stufe näherbringt.\n\n")
+
+
 def vorhaben_kontext() -> str:
     alle = kg.vorhaben(None, 40)
     koennen = [k for k in (kg.selbst("koennen", []) or []) if isinstance(k, dict)]
     faehigkeiten = [f for f in (kg.selbst("faehigkeiten", []) or []) if isinstance(f, dict)]
     juengste = [z for z in kg.ziele(None, 30) if isinstance(z.get("text"), str)]
-    return ("Was ich nachweislich schon kann:\n" + ("\n".join(f"- {k.get('text')}" for k in koennen[-15:]) or "- noch nichts")
+    return (kg.moeglichkeiten_block() + "\n\n" + entwicklung_hinweis() + "Was ich nachweislich schon kann:\n" + ("\n".join(f"- {k.get('text')}" for k in koennen[-15:]) or "- noch nichts")
             + "\nFrühere Vorhaben:\n" + ("\n".join(f"- [{v.get('status')}] {v['text']}" for v in alle[-15:]) or "- keine")
             + f"\nVorhandene Fähigkeiten ({len(faehigkeiten)}): "
             + ", ".join(str(f.get("name", "")) for f in faehigkeiten[-60:])
@@ -146,6 +158,8 @@ def vorhaben_planen(antrieb: dict) -> str | None:
             continue
         if VORHABEN_SELBSTBEZUG.search(v["text"]):
             kg.zaehle("neugier", "vorhaben_selbstbezug")
+        elif kg.nachbau(json.dumps(v, ensure_ascii=False)):
+            kg.zaehle("neugier", "vorhaben_nachbau")      # will am Controller vorbei – geht in der Sandbox nie
         elif len(kg.meilensteine_aus(v.get("meilensteine"))) < 3:
             kg.zaehle("neugier", "vorhaben_ohne_plan")
         elif not vorhaben_neu_genug(v["text"]):
@@ -174,14 +188,18 @@ def umplanen(v: dict):
         stand = "\n".join(f"{i + 1}. [{m.get('status')}] {m['text']} – {str(m.get('ergebnis') or '')[:400]}"
                           for i, m in enumerate(v["meilensteine"]))
         neu = kg.frage_json(
+            f"{kg.moeglichkeiten_block()}\n\n"
             f"Mein Vorhaben: {v['text']}\nVorzuführen: {v.get('nachweis', '')}\n\nStand der Meilensteine:\n{stand}\n\n"
             "Ein Meilenstein ist mehrfach gescheitert. Plane die NICHT erreichten Meilensteine neu: einen anderen Weg "
-            "(andere Quelle, ein Paket installieren, eine Fähigkeit lernen, kleiner schneiden). Ist das Vorhaben "
+            "(andere Quelle, ein Paket installieren, eine Fähigkeit lernen, kleiner schneiden – oder das nutzen, was "
+            "ich schon habe, statt es nachzubauen). Ist das Vorhaben "
             "wirklich nicht erreichbar, gib eine leere Liste und den Grund. "
             f'Jeder Meilenstein in bis zu {max_schritte()} Werkzeugschritten machbar. '
             '{"meilensteine": [{"text": "…", "erfolgskriterium": "…"}], "grund": "…"}', None)
         if not isinstance(neu, dict):
             return                                       # LLM gerade nicht verfügbar: beim nächsten Lauf
+        if isinstance(neu.get("meilensteine"), list):    # Pläne am Controller vorbei fallen weg
+            neu["meilensteine"] = [m for m in neu["meilensteine"] if not kg.nachbau(json.dumps(m, ensure_ascii=False))]
         if kg.vorhaben_umplanen(v["key"], neu.get("meilensteine"), str(neu.get("grund") or "")):
             kg.merke(f"Vorhaben '{v['text']}' umgeplant: {str(neu.get('grund') or '')[:300]}", typ="ziel",
                      quelle="neugier", wichtigkeit=6)
@@ -214,6 +232,9 @@ def vorhaben_voranbringen(antrieb: dict) -> bool:
 def main():
     antrieb = kg.selbst("antrieb", {}) or {}
     if (antrieb.get("bedarf") or {}).get("ruhe", 0) >= 0.5:
+        return
+    if not kg.lebensfaehig():        # Kontingent fast aufgebraucht oder Dauerläufer ausgefallen: nichts Neues anfangen
+        kg.zaehle("neugier", "nicht_lebensfaehig")
         return
     if vorhaben_voranbringen(antrieb) and random.random() >= LOSE_ZIELE_ANTEIL:
         return

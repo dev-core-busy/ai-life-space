@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 ZOO = "https://github.com/opencv/opencv_zoo/raw/main/models"
 PIPER = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
 E5 = "https://huggingface.co/Xenova/multilingual-e5-small/resolve/761b726dd34fb83930e26aab4e9ac3899aa1fa78"
+QWEN05 = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/resolve/7ae557604adf67be50417f59c2c2f167def9a775"
 POCKET = ("https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/resolve/"
           "0fc18535ef60b43603130f82832a2b6dbbe6b04b/languages/german")
 
@@ -57,6 +58,19 @@ POCKET_PROGRAMM = {
 
 
 KATALOG: dict[str, tuple[Datei, ...]] = {
+    # Innensicht-Kern (0.11.38): kleines offenes Modell (Apache-2.0), dessen Aktivierungen gelesen werden
+    "innensicht": (
+        Datei("innensicht/model.safetensors", f"{QWEN05}/model.safetensors",
+              "fdf756fa7fcbe7404d5c60e26bff1a0c8b8aa1f72ced49e7dd0210fe288fb7fe", 988_097_824),
+        Datei("innensicht/config.json", f"{QWEN05}/config.json",
+              "18e18afcaccafade98daf13a54092927904649e1dd4eba8299ab717d5d94ff45", 659),
+        Datei("innensicht/generation_config.json", f"{QWEN05}/generation_config.json",
+              "e558847a8b4402616f1273797b015104dc266fe4b520056fca88823ba8f8ebe6", 242),
+        Datei("innensicht/tokenizer.json", f"{QWEN05}/tokenizer.json",
+              "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539", 7_031_645),
+        Datei("innensicht/tokenizer_config.json", f"{QWEN05}/tokenizer_config.json",
+              "5b5d4f65d0acd3b2d56a35b56d374a36cbc1c8fa5cf3b3febbbfabf22f359583", 7_305),
+    ),
     "einbettung": (
         Datei("einbettung/model_quantized.onnx", f"{E5}/onnx/model_quantized.onnx",
               "f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193", 118_308_185),

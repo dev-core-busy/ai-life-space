@@ -38,6 +38,9 @@ from .sandbox import SandboxError, SandboxManager
 from .store import SHARED, Store, StoreError
 from .updater import RESTART_EXIT_CODE, UpdateError, Updater
 from .verbund import FAEHIGKEIT_MUSTER, CODE_MAX, Verbund, VerbundFehler, schluessel_erzeugen
+from . import moeglichkeiten as moeglichkeiten_mod
+from .entwicklung import Entwicklung
+from .innensicht import Innensicht
 from . import vorgaben as vorgaben_mod
 from .vorgaben import VorgabeFehler, Vorgaben, geschuetzt as vorgabe_geschuetzt
 from .vision import VisionFehler
@@ -86,6 +89,11 @@ class Controller:
                                    approvals=self.approvals)
         self.lebenszyklus = Lebenszyklus(cfg, self.store, self.sandbox, self.optimizer,
                                          lambda t, d: self.events.publish(t, d, von="controller"))
+        self.entwicklung = Entwicklung(self.store, lambda t, d: self.events.publish(t, d, von="controller"),
+                                       llm_bereit=lambda: bool(self.llm.cfg.aktiv), ist_pausiert=lambda: bool(self.pause))
+        self.innensicht = Innensicht(self.store, self.hardware.modelle, cfg.data_dir,
+                                     aktiv=lambda: bool(self.cfg.geist.innensicht), ist_pausiert=lambda: bool(self.pause),
+                                     publish=lambda t, d: self.events.publish(t, d, von="controller"))
         self.sandbox.on_start = self._on_script_start
         self.sandbox.on_exit = self._on_script_exit
         self.ipc = RpcServer(
@@ -130,6 +138,9 @@ class Controller:
         self._tasks.append(asyncio.create_task(self._dauerbetrieb(), name="dauerbetrieb"))
         self._tasks.append(asyncio.create_task(self._messreihen(), name="messreihen"))
         self._tasks.append(asyncio.create_task(self._vorgaben_pruefen(), name="vorgaben-pruefen"))
+        self._tasks.append(asyncio.create_task(self._selbstkenntnis(), name="selbstkenntnis"))
+        self._tasks.append(asyncio.create_task(self.entwicklung.schleife(), name="entwicklung"))
+        self._tasks.append(asyncio.create_task(self.innensicht.schleife(), name="innensicht"))
         self._tasks.append(asyncio.create_task(self.einbettung.schleife(), name="einbettung"))
         self._tasks.append(asyncio.create_task(self.verbund.pruefschleife(), name="verbund"))
         self._tasks.append(asyncio.create_task(self.lebenszyklus.schleife(), name="lebenszyklus"))
@@ -153,6 +164,7 @@ class Controller:
         await self.sandbox.stop_all()
         await self.hardware.stop()
         await self.einbettung.stop()
+        await self.innensicht.stop()
         await self.ipc.close()
         await self.admin.close()
         await self.llm.close()
@@ -252,6 +264,8 @@ class Controller:
             except Exception:  # noqa: BLE001 – der Verlauf darf die Zustellung nie stören
                 log.exception("Gesprächsverlauf speichern")
         d = event.get("data") if isinstance(event.get("data"), dict) else {}
+        if event["topic"] == "dialog.antwort":
+            self.entwicklung.antwort_empfangen(event)
         if event["topic"] == "dialog.eingabe" and event.get("von") == "admin" and not d.get("freigabe_antwort"):
             self.vorgaben.nachricht_merken(str(d.get("text") or ""))     # Chat der Oberfläche bzw. alsctl
         if event["topic"] in ("person.kommt", "person.da") and (event.get("von") or "").split("@")[0] == "anwesenheit":
@@ -421,6 +435,36 @@ class Controller:
             except Exception:  # noqa: BLE001 – Messung darf den Controller nie stören
                 log.exception("Messreihe")
             await asyncio.sleep(self.MESS_INTERVALL_S)
+
+    SELBSTKENNTNIS_S = 600
+    PAKETE_S = 1800
+
+    async def moeglichkeiten_schreiben(self) -> dict:
+        """``selbst:moeglichkeiten`` aus dem eigenen Zustand (Hardware, Skripte, Pakete) – siehe moeglichkeiten.py."""
+        jetzt = time.time()
+        if jetzt - getattr(self, "_pakete_zeit", 0.0) > self.PAKETE_S:
+            try:
+                self._pakete = [str(p.get("name")) for p in await self.packages.list() if isinstance(p, dict)]
+            except Exception:  # noqa: BLE001 – ohne Paketliste geht es auch
+                self._pakete = getattr(self, "_pakete", [])
+            self._pakete_zeit = jetzt
+        innensicht = self.innensicht.status()
+        inventar = moeglichkeiten_mod.erstellen(self.hardware.status(), self._scripts_view(),
+                                                getattr(self, "_pakete", []),
+                                                verbund_aktiv=bool(self.cfg.verbund.aktiv), innensicht=innensicht)
+        alt = self.store.mem_get(SHARED, moeglichkeiten_mod.SCHLUESSEL)
+        if not isinstance(alt, dict) or {**alt, "zeit": 0} != {**inventar, "zeit": 0}:   # nur bei Änderung (Lernstand)
+            await self._mem_call(self.store.mem_set, SHARED, moeglichkeiten_mod.SCHLUESSEL, inventar)
+        return inventar
+
+    async def _selbstkenntnis(self):
+        """Was der Controller über den Geist weiß und für ihn festhält: Möglichkeiten (alle 10 min)."""
+        while True:
+            try:
+                await self.moeglichkeiten_schreiben()
+            except Exception:  # noqa: BLE001 – darf den Controller nie stören
+                log.exception("Möglichkeiten")
+            await asyncio.sleep(self.SELBSTKENNTNIS_S)
 
     async def _vorgaben_pruefen(self):
         """Erfüllungsstand der Vorgaben – der Controller prüft selbst, damit sich der Geist keine Noten gibt."""
@@ -674,10 +718,15 @@ class Controller:
         return await self._mem_call(self.store.mem_get, self._ns(ctx, params), params.get("key"),
                                     params.get("default"))
 
+    # Was der Controller selbst misst, muss stimmen: Skripte dürfen es lesen, nie schreiben (0.11.38)
+    CONTROLLER_SCHLUESSEL = frozenset({"selbst:moeglichkeiten", "selbst:entwicklung", "selbst:innensicht"})
+
     def _mem_schreibschutz(self, ctx, params):
         if self._ns(ctx, params) == SHARED and vorgabe_geschuetzt(params.get("key")):
             raise RpcError(protocol.CONTROLLER_ERROR, "Vorgaben setzt nur der Mensch – im Gespräch erkannte "
                            "über geist.vorgabe_melden (kognition.vorgabe_melden)")
+        if self._ns(ctx, params) == SHARED and str(params.get("key") or "") in self.CONTROLLER_SCHLUESSEL:
+            raise RpcError(protocol.CONTROLLER_ERROR, f"{params.get('key')} misst und schreibt nur der Controller")
 
     async def _mem_set(self, ctx, params):
         self._mem_schreibschutz(ctx, params)
@@ -974,6 +1023,8 @@ class Controller:
             "update.pruefen": self._a_upd_check,
             "update.installieren": self._a_upd_install,
             "geist.zustand": self._a_geist,
+            "geist.entwicklung_pruefen": self._a_entwicklung_pruefen,
+            "geist.innensicht": self._a_innensicht,
             "dashboard.daten": self._a_dashboard,
             "geist.ziel": self._a_geist_ziel,
             "geist.aufraeumen": self._a_geist_cleanup,
@@ -1415,7 +1466,44 @@ class Controller:
                 "aufmerksamkeit": g("selbst:aufmerksamkeit"), "metakognition": g("selbst:metakognition"),
                 "vorhersage": g("selbst:vorhersage"), "indikatoren": g("selbst:indikatoren"),
                 "indikatoren_verlauf": g("selbst:indikatoren_verlauf", []),
+                "entwicklung": self._entwicklung_anzeige(), "moeglichkeiten": g("selbst:moeglichkeiten"),
+                "innensicht": self._innensicht_anzeige(),
                 "zahlen": self._gedaechtnis_zahlen(keys)}
+
+    def _entwicklung_anzeige(self) -> dict | None:
+        e = self.store.mem_get(SHARED, "selbst:entwicklung")
+        if not isinstance(e, dict):
+            return None
+        intern = e.get("intern") if isinstance(e.get("intern"), dict) else {}
+        return {**{k: v for k, v in e.items() if k != "intern"},
+                "erinnerungen": (intern.get("erinnerungen") or [])[-10:], "fehler": self.entwicklung.fehler}
+
+    def _innensicht_anzeige(self) -> dict | None:
+        i = self.store.mem_get(SHARED, "selbst:innensicht")
+        i = {k: v for k, v in (i if isinstance(i, dict) else {}).items()
+             if k not in ("affekt_verlauf", "kohaerenz_paare", "wahrnehmung_offen", "introspektion_laeufe")}
+        return {**i, "status": self.innensicht.status()}
+
+    async def _a_innensicht(self, ctx, params):
+        """Innensicht-Kern: Zustand, oder von Hand ``art`` = lesen | introspektion | konsolidieren anstoßen."""
+        art = (params or {}).get("art")
+        if art:
+            if not self.innensicht.bereit():
+                raise RpcError(-32000, "Innensicht ist aus oder noch nicht eingerichtet")
+            if art == "lesen":
+                await self.innensicht.lesen()
+            elif art == "introspektion":
+                await self.innensicht.introspektion()
+            elif art == "konsolidieren":
+                if await self.innensicht.konsolidieren() is None:
+                    raise RpcError(-32000, "Zu wenig neue eigene Erfahrung für eine Konsolidierung")
+            else:
+                raise RpcError(-32602, "art: lesen, introspektion oder konsolidieren")
+        return self._innensicht_anzeige()
+
+    async def _a_entwicklung_pruefen(self, ctx, params):
+        """Entwicklungsstufen sofort neu bewerten (sonst stündlich)."""
+        return self._entwicklung_anzeige() if self.entwicklung.pruefen() else None
 
     @staticmethod
     def _gedaechtnis_zahlen(keys: list[str]) -> dict:

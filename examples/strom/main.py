@@ -27,7 +27,8 @@ def leerlauf_s() -> float:
     b = a.get("bedarf") or {}
     if b.get("ruhe", 0) >= 0.5:
         return 900
-    return 90 + 510 * float(b.get("energie", 0))        # wenig Energie → langsamer denken
+    langsam = 1.0 if kg.lebensfaehig() else 3.0          # Lebensfähigkeit gering → deutlich sparsamer
+    return (90 + 510 * float(b.get("energie", 0))) * langsam   # wenig Energie → langsamer denken
 
 
 def anlass_im_leerlauf() -> str:

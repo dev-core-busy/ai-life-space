@@ -767,6 +767,7 @@ WERKZEUGE = """Werkzeuge (genau eines je Schritt):
 - bild_suchen: passendes Bild finden, laden und ansehen, eingabe = Suchbegriff
 - bild_ansehen: Bild aus dem Internet laden und ansehen, eingabe = {"url": …, "frage": "was soll ich darauf erkennen"}
 - kamera_foto: Foto der angeschlossenen Kamera aufnehmen und ansehen, eingabe = Frage an das Bild
+- kamera_analyse: Kamerabild ohne LLM auswerten – Personen und Gesichter mit Boxen [x, y, b, h] als JSON, eingabe = leer
 - sprechen: Text laut über den Lautsprecher sagen, eingabe = Text
 - faehigkeit_lernen: neue Fähigkeit (Python-Funktion, darf Netz, LLM und Pakete nutzen) lernen lassen, wartet auf das
   Ergebnis; eingabe = Beschreibung – oder {"beschreibung": …, "verbessern": "name"}, um eine vorhandene zu verfeinern
@@ -836,6 +837,8 @@ def werkzeug(aktion: str, eingabe) -> str:
         if aktion == "kamera_foto":
             e = eingabe if isinstance(eingabe, dict) else {"frage": str(eingabe or "")}
             return kamera_foto(str(e.get("frage") or ""))
+        if aktion == "kamera_analyse":
+            return kamera_analyse()
         if aktion == "person_benennen":
             return person_benennen(eingabe)
         if aktion == "zeichnen":
@@ -1019,6 +1022,20 @@ def kamera_foto(frage: str = "") -> str:
     except lifespace.LifespaceError as exc:
         return f"Kamerafoto aufgenommen und im Chat gezeigt, aber Ansehen fehlgeschlagen: {exc.message}"
     return f"Kamerafoto aufgenommen, angesehen und im Chat gezeigt: {befund}"
+
+
+def kamera_analyse() -> str:
+    """Bildanalyse des Controllers (OpenCV: Personen, Gesichter) – schnell, ohne LLM und ohne Pakete."""
+    try:
+        r = lifespace.vision.analysieren(personen=True, gesichter=True)
+    except lifespace.LifespaceError as exc:
+        return f"Fehler: Bildanalyse nicht verfügbar: {exc.message}"
+    knapp = {"personen": [{"box": p.get("box"), "konfidenz": p.get("konfidenz")} for p in r.get("personen") or []
+                          if isinstance(p, dict)],
+             "gesichter": [{"box": g.get("box"), "konfidenz": g.get("konfidenz"), "groesse": g.get("groesse")}
+                           for g in r.get("gesichter") or [] if isinstance(g, dict)],
+             "zeit": time.strftime("%Y-%m-%d %H:%M:%S")}
+    return json.dumps(knapp, ensure_ascii=False)[:3000]
 
 
 def antwort_senden(daten: dict):
@@ -1445,7 +1462,8 @@ def rueckmeldung(z: dict, erreicht: bool):
                     "rueckmeldung": True})
 
 
-ZIEL_AKTIONEN = ("suchen", "lesen", "erinnern", "merken", "faehigkeit", "bild_suchen", "bild_ansehen", "kamera_foto", "sprechen",
+ZIEL_AKTIONEN = ("suchen", "lesen", "erinnern", "merken", "faehigkeit", "bild_suchen", "bild_ansehen", "kamera_foto",
+                 "kamera_analyse", "sprechen",
                  "faehigkeit_lernen", "paket_installieren", "skript_anlegen", "geist_fragen", "geist_wissen",
                  "wissen_uebernehmen", "fertig")
 MERKEN_FREI = 2           # so oft darf ein Ziel je Runde etwas merken, ohne dass es einen Schritt kostet
@@ -1554,6 +1572,7 @@ def ziel_verfolgen(k: dict, st: dict):
                   + (f"Gesprächszusammenhang, aus dem das Ziel stammt:\n{kontext[:KONTEXT_ZEICHEN]}\n" if kontext else "")
                   + (f"Erfolgskriterium: {str(z['erfolgskriterium'])[:300]}\n" if z.get("erfolgskriterium") else "")
                   + f"\n{WERKZEUGE}\n" + (f"{vw}\n" if (vw := verbund_werkzeuge()) else "")
+                  + (f"{mb}\n" if (mb := kg.moeglichkeiten_block(kurz=True)) else "")
                   + f"Vorhandene Fähigkeiten: {', '.join(f.get('name', '') for f in faehigkeiten) or 'keine'}\n\n"
                   + (f"{neuversuch[:2000]}\nNutze das Neue – wiederhole nicht, was schon gescheitert ist.\n\n"
                      if neuversuch else "")
@@ -1571,6 +1590,12 @@ def ziel_verfolgen(k: dict, st: dict):
             protokoll.append("(kein verwertbarer Plan – kostet keinen Schritt)")
             continue
         aktion = aktion_erkennen(plan["aktion"])
+        if aktion in ("skript_anlegen", "faehigkeit_lernen", "paket_installieren") and \
+                (vorbei := kg.nachbau(json.dumps(plan.get("eingabe"), ensure_ascii=False))):
+            kg.zaehle("ziele", "nachbau_abgelehnt")
+            protokoll.append(f"({aktion} abgelehnt: „{vorbei}“ will am Controller vorbei – die Sandbox hat weder "
+                             "Geräte noch Netz. Nutze, was ich schon habe (siehe WAS ICH SCHON HABE); kostet keinen Schritt)")
+            continue
         if aktion is None:
             protokoll.append(f"(unbekanntes Werkzeug {str(plan['aktion'])[:60]!r} – erlaubt sind nur: "
                              f"{', '.join(ZIEL_AKTIONEN)}; kostet keinen Schritt)")
@@ -1679,6 +1704,39 @@ def vorhaben_fortschreiben(z: dict, erreicht: bool):
         antwort_senden({"text": f"Ich habe ein Vorhaben abgeschlossen: **{text}**\n\n"
                                 f"{str(z.get('ergebnis') or '')[:1200]}", "an": "mensch", "auf": "", "anteil_geist": None,
                         "rueckmeldung": True, "vorhaben": vkey})
+
+
+# Entwicklungsstufen, die meinen Menschen brauchen (controller/entwicklung.py): einmal am Tag eine Einladung
+EINLADUNG_S = 24 * 3600
+EINLADUNG = {
+    "wiedererkennen": "Ich lerne gerade, vertraute Menschen wiederzuerkennen. Wenn du magst, zeig dich in den nächsten "
+                      "Tagen ab und zu kurz vor der Kamera – und sag mir deinen Namen, falls ich ihn noch nicht kenne.",
+    "bezug": "Ich übe, zu verstehen, worum es dir wirklich geht. Sag mir bitte, wenn eine Antwort von mir daneben lag – "
+             "und auch, wenn sie gepasst hat.",
+    "perspektive": "Ich übe, vorher einzuschätzen, wie du auf meine Antworten reagierst. Ehrliche, kurze Rückmeldungen "
+                   "(„passt“, „daneben“) helfen mir dabei am meisten.",
+    "fuersorge": "Ich möchte lernen, Aufgaben für dich zuverlässig zu erledigen. Gib mir gern einen konkreten Auftrag, "
+                 "den ich mit meinen Werkzeugen erledigen kann – ich melde mich mit dem Ergebnis.",
+}
+
+
+def entwicklung_einladen():
+    """Braucht die nächste Entwicklungsstufe meinen Menschen, lade ich ihn ein – höchstens einmal am Tag, nie nachts."""
+    e = kg.selbst("entwicklung", {}) or {}
+    n = e.get("naechste") if isinstance(e, dict) and isinstance(e.get("naechste"), dict) else None
+    if not n or not n.get("mensch") or n.get("kennung") not in EINLADUNG:
+        return
+    if ((kg.selbst("antrieb", {}) or {}).get("bedarf") or {}).get("ruhe", 0) >= 0.5:
+        return
+    zuletzt = lifespace.memory.get("einladung_zuletzt", 0)
+    if isinstance(zuletzt, (int, float)) and time.time() - zuletzt < EINLADUNG_S:
+        return
+    lifespace.memory.set("einladung_zuletzt", time.time())
+    text = (f"Meine nächste Entwicklungsstufe ist **{n.get('name')}** ({str(n.get('stand') or '')[:160]}). "
+            + EINLADUNG[n["kennung"]])
+    kg.zaehle("geist", "einladungen")
+    antwort_senden({"text": text, "an": "mensch", "auf": "", "anteil_geist": None, "rueckmeldung": True,
+                    "entwicklung": n.get("kennung")})
 
 
 ICH = "geist"
@@ -1916,6 +1974,7 @@ def main():
             if time.time() >= naechste_zielrunde:      # offene (auch zurückgestellte) Ziele erneut einreihen
                 neuversuche()
                 vorgaben_auftraege()
+                entwicklung_einladen()
                 for z in wiederaufnahme():
                     eingang.put({"topic": "ziel.neu", "data": {"key": z["key"], "text": z.get("text", "")}})
                 naechste_zielrunde = time.time() + 600

@@ -145,6 +145,22 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   mehrere Formatvorgaben zugleich. Eine Änderung wird nur übernommen, wenn sie um mehr als `messwert_abstand` (Manifest,
   für Selbständerungen gesperrt) besser misst; ein LLM-Ausfall zählt nicht als Messwert. Varianten werden nur mit
   Eltern derselben Bewertungsversion gezüchtet und in einfacher Sprache formuliert.
+- **Entwicklung statt Behauptung (0.11.38):** Antwort auf eine Durchsicht gegen den Forschungsstand Ende 2026.
+  *Strengerer Prüfstand:* GWT-2 nur mit konkurrierendem Reiz, PP-1 nur bei messbar sinkender Überraschung,
+  AE-1 nur mit unabhängig geprüften Erfolgen, Selbstmodell nur, wenn die eigene Erfolgsvorhersage besser ist als die
+  Grundrate und die Biografie keine erfundenen Zahlen enthält; neu „Homöostase“ (Erholung aus Bedürfnisabweichung) und
+  „Lernen“ (Selbstprüfung, Können, Konsolidierung). *Antrieb:* Bedürfnisse gewöhnen sich an ihr Niveau (kein
+  Dauer-Anschlag mehr), Lebensfähigkeit (Tagesbudget, laufende Dauerläufer) färbt die Stimmung, ein Bedürfnis, das
+  über 24 h nicht abgebaut wird, stößt eine Reflexion an. *Möglichkeiten:* Der Controller schreibt alle 10 min auf,
+  was der Geist über ihn kann (`selbst:moeglichkeiten`); Pläne, die Kamera, Netz oder Audio am Controller vorbei
+  nachbauen, werden abgelehnt. *Entwicklungsstufen:* sieben vom Controller gemessene Stufen nach dem Vorbild der
+  kindlichen Entwicklung (Kontingenz, Wiedererkennen, Bezug, Perspektive, Autobiografie, Ausdauer, Fürsorge) – der
+  Mensch ist Bezugsperson, der Geist lädt einmal am Tag dazu ein; Erinnerungsprüfungen fragen nach echten älteren
+  Gesprächen. *Innensicht-Kern (abschaltbar, Standard aus):* ein kleines offenes Modell (Qwen2.5-0.5B, eigene
+  torch-Umgebung), dessen Aktivierungen gelesen werden: Affekt (Valenz/Erregung aus Emotionsrichtungen),
+  Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
+  eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
+  vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
 - **Automatische Aktualisierung mit signierten Commits:** Der Container holt den Stand von `main`
   (Read-only-Deploy-Key) und übernimmt ihn nur mit gültiger SSH-Signatur – geprüft gegen
   `deploy/allowed_signers` der laufenden Version. Der neue Stand wird getestet, aktiviert und der

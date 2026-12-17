@@ -135,7 +135,10 @@
   .treffer-hinten mark.treffer { color: transparent; }
   #g-vorgaben .erfuellung-zahl { font-size: 12px; font-variant-numeric: tabular-nums; }
   #g-vorgaben .begruendung { font-size: 12px; }
-  .unterinhalt:has(> :is(#p-personen, #p-indikatoren, #p-selbstbild).aktiv) > .geist-suche { display: none; }
+  .unterinhalt:has(> :is(#p-personen, #p-indikatoren, #p-selbstbild, #p-entwicklung, #p-moeglichkeiten, #p-innensicht).aktiv) > .geist-suche { display: none; }
+  .stufen { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+  .stufen li { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .stufen li.naechste { border-color: var(--accent); }
   .vb-nachricht { padding: 6px 10px; border-radius: 8px; margin: 4px 0; max-width: 85%; border: 1px solid var(--line); }
   .vb-nachricht.aus { margin-left: auto; background: color-mix(in srgb, var(--ok) 10%, transparent); }
   .vb-nachricht .muted { font-size: 11px; }
@@ -420,6 +423,35 @@
         <span class="muted" id="g-ind-sum"></span></div>
       <table style="margin-top:8px"><thead><tr><th>Indikator</th><th>Stufe</th><th>Beleg</th></tr></thead><tbody id="g-ind"></tbody></table>
     </div>
+    <div class="panel" id="p-entwicklung" data-menue="Entwicklung">
+      <h2>Entwicklung</h2>
+      <div class="muted">Stufen nach dem Vorbild der kindlichen Entwicklung. Jede Stufe misst der Controller selbst – der Geist kann sie
+        nicht bestätigen. Wo „Du“ steht, braucht die Stufe dich als Bezugsperson.</div>
+      <div class="row" style="margin-top:8px"><button class="btn" id="g-entw-pruefen">Jetzt bewerten</button>
+        <span class="muted" id="g-entw-sum"></span></div>
+      <ol class="stufen" id="g-entw"></ol>
+      <div id="g-entw-erinnerung" style="margin-top:10px"></div>
+    </div>
+    <div class="panel" id="p-moeglichkeiten" data-menue="Möglichkeiten">
+      <h2>Möglichkeiten</h2>
+      <div class="muted">Was der Geist über den Controller tun kann – so steht es in jedem Plan. Gemessen vom Controller, alle 10 Minuten.
+        Pläne, die das am Controller vorbei nachbauen (eigene Kamera-, Netz- oder Audiozugriffe), werden abgelehnt.</div>
+      <table style="margin-top:8px"><tbody id="g-moegl"></tbody></table>
+      <div class="muted" id="g-moegl-skripte" style="margin-top:8px"></div>
+    </div>
+    <div class="panel" id="p-innensicht" data-menue="Innensicht">
+      <h2>Innensicht-Kern</h2>
+      <div class="muted">Ein kleines offenes Sprachmodell, dessen Aktivierungen wir lesen und dessen Gewichte nachts aus eigener
+        Erfahrung lernen. Es denkt und antwortet nicht für den Geist – es misst. Einschalten unter Konfiguration → System → Geist.</div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn" data-innensicht="lesen">Jetzt lesen</button>
+        <button class="btn" data-innensicht="introspektion">Introspektionstest</button>
+        <button class="btn" data-innensicht="konsolidieren">Konsolidieren</button>
+        <span class="muted" id="g-ins-status"></span></div>
+      <table style="margin-top:8px"><tbody id="g-ins"></tbody></table>
+      <h3 style="margin-top:12px">Konsolidierungen</h3>
+      <table><thead><tr><th>Zeit</th><th>Ergebnis</th><th>eigene Erfahrung</th><th>Allgemeines</th></tr></thead><tbody id="g-ins-kons"></tbody></table>
+    </div>
     <div class="panel" id="p-arbeitsbereich" data-menue="Arbeitsbereich"><h2>Arbeitsbereich (Global Workspace)</h2><table><tbody id="g-ws"></tbody></table></div>
     <div class="panel" id="p-strom" data-menue="Gedankenstrom"><h2>Gedankenstrom</h2><table><tbody id="g-strom"></tbody></table></div>
     <div class="panel" id="p-selbstbild" data-menue="Selbstbild"><h2>Selbstbild</h2><div id="g-bio"></div></div>
@@ -625,6 +657,8 @@
             title="Schutz vor Rückkopplungsschleifen. Ziele vom Menschen zählen nicht mit. Gilt sofort, auch für den laufenden Tag. 0 = keine eigenen Ziele.">
           <label>Gedächtnis nach Bedeutung durchsuchen</label><input name="semantische_suche" type="checkbox"
             title="Findet Erinnerungen auch, wenn sie andere Wörter benutzen (lokales Modell multilingual-e5-small, einmalig ~135 MB, keine Tokens). Aus = nur Stichwortsuche.">
+          <label>Innensicht-Kern</label><input name="innensicht" type="checkbox"
+            title="Kleines offenes Modell (Qwen2.5-0.5B) für Affekt aus Aktivierungen, Introspektionstests und nächtliches Lernen in Gewichten. Einmalig ~1 GB Modell und ~1 GB Laufzeit (torch), im Betrieb ~1,3 GB Arbeitsspeicher. Antworten gibt weiter nur das aktive LLM.">
         </form>
         <p class="muted" id="gs-einbettung"></p>
         <div class="row" style="margin-top:12px"><button class="btn primary" id="gs-save">Speichern</button></div>
@@ -2402,8 +2436,68 @@ async function loadGeist() {
   $("#g-evo").innerHTML = g.evolution.map(e => `<tr><td>${fmtTime(e.erstellt)}</td><td class="mono">${esc(e.key.split(":").pop())}</td>
     <td class="mono">${esc(e.eltern || "–")}</td><td>${esc(e.messwert ?? "–")}</td><td>${esc(e.status || (e.aktiv ? "aktiv" : ""))}</td>
     <td>${esc(String(e.strategie?.stil || "").slice(0, 160))}</td></tr>`).join("") || `<tr><td colspan="6" class="muted">${leer("Noch keine Evolution – läuft nachts")}</td></tr>`;
+  entwicklungZeigen(g.entwicklung);
+  moeglichkeitenZeigen(g.moeglichkeiten);
+  innensichtZeigen(g.innensicht);
   for (const t of document.querySelectorAll("#geist .unterinhalt tbody")) trefferMarkieren(t, suche);
 }
+// 0.11.38 Entwicklung, Möglichkeiten, Innensicht – alles aus dem geteilten Gedächtnis: Typen prüfen, immer esc()
+const objListe = v => Array.isArray(v) ? v.filter(x => x && typeof x === "object") : [];
+const zahlOder = v => typeof v === "number" && isFinite(v) ? v : null;
+function entwicklungZeigen(e) {
+  if (!e || typeof e !== "object") { $("#g-entw").innerHTML = '<li class="muted">Noch nicht bewertet.</li>'; $("#g-entw-sum").textContent = ""; return; }
+  const naechste = e.naechste && typeof e.naechste === "object" ? e.naechste.kennung : "";
+  $("#g-entw-sum").textContent = `Stufe ${Number(e.stufe) || 0} von ${Number(e.von) || 0}${e.stufe_name ? ` – ${e.stufe_name}` : ""} · Stand vom ${fmtTime(e.zeit)}`;
+  $("#g-entw").innerHTML = objListe(e.stufen).map((s, i) => `<li class="${s.kennung === naechste ? "naechste" : ""}">
+      <span class="badge ${s.bestanden ? "ok" : (s.kennung === naechste ? "warn" : "")}">${s.bestanden ? "erreicht" : (s.kennung === naechste ? "als Nächstes" : "offen")}</span>
+      <b>${i + 1}. ${esc(s.name)}</b> <span class="muted">– Vorbild: ${esc(s.vorbild)}</span>
+      <div>${esc(s.ziel)}</div><div class="muted">Kriterium: ${esc(s.kriterium)} · Stand: ${esc(s.stand)}</div>
+      ${s.mensch ? `<div class="muted"><b>Du:</b> ${esc(s.mensch)}</div>` : ""}</li>`).join("");
+  const er = objListe(e.erinnerungen);
+  $("#g-entw-erinnerung").innerHTML = er.length ? `<details><summary class="muted">Letzte Erinnerungsprüfungen (${er.filter(x => x.richtig === true).length}/${er.length} richtig)</summary>
+    <table>${er.slice().reverse().map(x => `<tr><td style="width:150px">${fmtTime(x.zeit)}</td><td><span class="badge ${x.richtig === true ? "ok" : "err"}">${x.richtig === true ? "richtig" : "falsch"}</span></td>
+      <td class="umbruch"><div>${langText(String(x.original || ""), 120)}</div><div class="muted">${langText(String(x.antwort || "keine Antwort"), 160)}</div></td></tr>`).join("")}</table></details>` : "";
+}
+$("#g-entw-pruefen").onclick = async () => { if (await act(() => rpc("geist.entwicklung_pruefen"), "Entwicklungsstufen bewertet")) loadGeist(); };
+function moeglichkeitenZeigen(m) {
+  if (!m || typeof m !== "object") { $("#g-moegl").innerHTML = '<tr><td class="muted">Noch nicht erfasst.</td></tr>'; $("#g-moegl-skripte").textContent = ""; return; }
+  $("#g-moegl").innerHTML = objListe(m.angebot).map(a => `<tr><td style="width:110px"><span class="badge ${a.verfuegbar ? "ok" : ""}">${a.verfuegbar ? "verfügbar" : "nicht verfügbar"}</span></td>
+    <td><b>${esc(a.was)}</b><div class="muted mono">${esc(a.wie)}</div></td></tr>`).join("");
+  const sk = objListe(m.skripte);
+  $("#g-moegl-skripte").innerHTML = `${sk.length} Skripte (${sk.filter(s => s.laeuft).length} laufen)`
+    + (Array.isArray(m.pakete) ? ` · ${m.pakete.length} Pakete installiert` : "") + ` · erfasst ${fmtTime(m.zeit)}`;
+}
+function innensichtZeigen(i) {
+  const st = i && typeof i.status === "object" && i.status ? i.status : {};
+  $("#g-ins-status").textContent = !st.aktiv ? "aus" : st.bereit ? (st.geladen ? "bereit, Modell geladen" : "bereit")
+    : (st.umgebung_zustand || (!st.umgebung ? "Laufzeit wird eingerichtet" : !st.modell_vorhanden ? "Modell wird geladen (~1 GB)" : "")) + (st.fehler ? ` · ${st.fehler}` : "");
+  for (const b of document.querySelectorAll("[data-innensicht]")) b.disabled = !st.bereit;
+  const zeilen = [];
+  const af = i?.affekt && typeof i.affekt === "object" ? i.affekt : null;
+  if (af) zeilen.push(["Affekt aus den Aktivierungen", `Valenz ${esc(zahlOder(af.valenz))} · Erregung ${esc(zahlOder(af.erregung))} <span class="muted">(Mittel der letzten ${esc(af.texte)} eigenen Texte; −1 … +1)</span>`
+    + (objListe(af.emotionen).length || Array.isArray(af.emotionen) ? `<div class="muted">am nächsten: ${(Array.isArray(af.emotionen) ? af.emotionen : []).filter(Array.isArray).map(x => esc(x[0])).join(", ")}</div>` : "")]);
+  if (zahlOder(i?.kohaerenz) !== null) zeilen.push(["Kohärenz", `${esc(i.kohaerenz)} <span class="muted">– Übereinstimmung der berechneten Stimmung (antrieb) mit der gemessenen Valenz (Korrelation)</span>`]);
+  const it = i?.introspektion && typeof i.introspektion === "object" ? i.introspektion : null;
+  if (it) {
+    const t = Number(it.injiziert) ? Number(it.treffer) / Number(it.injiziert) : 0, f = Number(it.kontrolle) ? Number(it.fehlalarme) / Number(it.kontrolle) : 0;
+    zeilen.push(["Introspektion (Konzeptinjektion)", `bemerkt ${Math.round(t * 100)} % von ${esc(it.injiziert)} Injektionen · Fehlalarme ${Math.round(f * 100)} % von ${esc(it.kontrolle)} Kontrollen · benannt ${esc(it.benannt)}× <span class="muted">(${esc(it.laeufe)} Tage, zuletzt ${fmtTime(it.zeit)})</span>`
+      + (objListe(it.beispiele).length ? `<details><summary class="muted">Beispiele</summary>${objListe(it.beispiele).map(b => `<div class="muted">${b.konzept ? `eingespeist: ${esc(b.konzept)}` : "Kontrolle"} → „${esc(b.antwort)}“</div>`).join("")}</details>` : "")]);
+  }
+  const wf = Array.isArray(i?.wahrnehmung_fenster) ? i.wahrnehmung_fenster.filter(x => zahlOder(x) !== null) : [];
+  if (wf.length) zeilen.push(["Überraschung über Gehörtes/Gelesenes", `${wf.slice(-8).map(x => x.toFixed(2)).join(" → ")} <span class="muted">nats je Token, je ${20} Nachrichten – sinkt sie, lernt der Kern dich vorherzusagen</span>`]);
+  $("#g-ins").innerHTML = zeilen.map(([a, b]) => `<tr><td style="width:220px">${esc(a)}</td><td>${b}</td></tr>`).join("") || '<tr><td class="muted">Noch keine Messungen.</td></tr>';
+  const fmt = (a, b) => zahlOder(a) !== null && zahlOder(b) !== null ? `${a.toFixed(3)} → ${b.toFixed(3)}` : "–";
+  $("#g-ins-kons").innerHTML = objListe(i?.konsolidierung).slice().reverse().map(k => `<tr><td>${fmtTime(k.zeit)}</td>
+    <td><span class="badge ${k.uebernommen ? "ok" : ""}">${k.uebernommen ? "übernommen" : "verworfen"}</span> <span class="muted">${esc(k.grund)}</span></td>
+    <td>${fmt(k.eigen_vorher, k.eigen_nachher)}</td><td>${fmt(k.allgemein_vorher, k.allgemein_nachher)}</td></tr>`).join("")
+    || '<tr><td colspan="4" class="muted">Noch keine – läuft nachts um 3 Uhr, sobald genug neue eigene Erfahrung da ist.</td></tr>';
+}
+for (const b of document.querySelectorAll("[data-innensicht]")) b.onclick = async () => {
+  b.disabled = true;
+  const r = await act(() => rpc("geist.innensicht", {art: b.dataset.innensicht}), "Innensicht: erledigt");
+  b.disabled = false;
+  if (r) loadGeist();
+};
 $("#g-pruefen").onclick = async () => {
   if (await act(() => rpc("events.publish", {topic: "pruefstand.start", data: {}}), "Prüfstand gestartet – dauert bis zu 4 Minuten")) {
     setTimeout(loadGeist, 60000);

@@ -293,6 +293,36 @@ austauschbarer Dienst; Kamera/Mikrofon/Lautsprecher über einen Controller.
 | Kontinuierliches Lernen (Hoel) | Gedächtnis, Fähigkeitenbibliothek, Evolution ändern Verhalten dauerhaft | Leistungszuwachs über Zeit ohne Retraining des LLM |
 | Introspektion mit Ground Truth | Testereignisse injizieren (z. B. künstlicher Bedürfniswert, Workspace-Eintrag); System soll eigenen Zustand berichten | Trefferquote Selbstbericht vs. protokollierter Zustand; Konfabulationsrate |
 
+### Verschärfung 0.11.38
+
+Eine Durchsicht der Live-Daten zeigte „kausal“-Urteile, die die Messung nicht hergab (Vorhersage „lernt“ bei
+mittlerer Überraschung 0,003; Aufmerksamkeitsschema unter der Grundrate; Prüfreiz ohne Konkurrenz). Seitdem:
+
+| Indikator | kausal nur wenn |
+|---|---|
+| GWT-2 | Prüfreiz setzt sich gegen einen zuerst gesendeten Ablenker durch |
+| PP-1 | Überraschung im jüngsten Drittel der Messfenster mind. 10 % unter dem ältesten (Ereignis- oder Wahrnehmungsebene), mittlere Überraschung ≥ 0,05 |
+| AE-1 | mind. 3 eigene Ziele unabhängig geprüft erreicht |
+| Homöostase | mind. 3 Erholungen aus Abweichung ≥ 0,6 binnen 24 h, kein Bedarf > 24 h am Anschlag |
+| Lernen | Selbstprüfung +10 % (gleiche Bewertungsversion), übernommene Konsolidierung oder neues vorgeführtes Können |
+| Selbstmodell | Erfolgsvorhersage (Brier) besser als die Grundrate bei mind. 20 Zielen, Biografie ohne erfundene Zahlen |
+| Introspektion mit privilegiertem Zugang | Innensicht-Kern bemerkt injizierte Konzepte mind. 20 Prozentpunkte öfter als er in Kontrollen Fehlalarm gibt (je mind. 20) |
+
+**Innensicht-Kern.** Das aktive LLM liegt hinter einer API, seine Aktivierungen sind unerreichbar. Ein kleines
+offenes Modell (Qwen2.5-0.5B-Instruct) dient als Messinstrument: Valenz/Erregung als Projektion mittlerer
+Aktivierungen auf Richtungen, die aus Emotionswörtern gewonnen und an neutralen Sätzen genullt werden (nach der
+Methode der Emotionsvektoren, Anthropic 2026); Überraschung (nats/Token) über Nachrichten des Menschen; Konzeptinjektion
+nach Lindsey (2025) mit vorab festgelegter Stärke und gleich vielen Kontrolldurchläufen. Im Probelauf antwortete das
+Modell auf die deutsche Frage immer „JA“ (100 % Fehlalarme) – die Frage ist deshalb englisch. Ein so kleines Modell
+wird den Test vermutlich nicht bestehen; der Indikator bleibt dann ehrlich „nominell“. Nachts lernt der Kern per LoRA
+aus eigenen Gesprächen und geprüften Ergebnissen (Hoels Einwand: ohne Lernen in den Gewichten keine echte
+Kontinuität); übernommen nur, wenn zurückgehaltene eigene Texte ≥ 2 % besser und ein fester allgemeiner Korpus
+höchstens 2 % schlechter vorhergesagt werden.
+
+**Entwicklungsstufen** (`controller/entwicklung.py`) ersetzen die offene Mission durch prüfbare Schritte nach dem
+Vorbild der frühen Kindheit; der Mensch ist Bezugsperson. Jede Stufe misst der Controller, der Geist kann keine
+bestätigen.
+
 **Gesamtmessung:** Indikator-Checkliste mit drei Stufen pro Zeile (fehlt / nominell vorhanden /
 kausal nachgewiesen per Ablation oder Transplantation). Nur „kausal nachgewiesen" zählt.
 IIT steht als vierte Stufe „ausgeschlossen“ daneben: als ehrlicher Gegenbefund sichtbar, aber nicht

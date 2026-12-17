@@ -20,8 +20,10 @@ BEOBACHTET = ["dialog.*", "mikrofon.*", "kamera.*", "wahrnehmung.*", "ziel.*", "
               "selbstoptimierung.*", "freigabe.*"]
 HANDLUNGEN = {"dialog.antwort", "ziel.neu", "faehigkeit.ausfuehren", "faehigkeit.lernen"}
 FOLGE_S = 120
+FENSTER_GROESSE = 50       # Überraschungen je Messfenster (für den Lerntrend des Prüfstands)
+FENSTER_MAX = 24
 eingang: queue.Queue = queue.Queue()
-modell = {"raten": {}, "kontingenzen": {}, "treffer": [], "ueberraschungen": []}
+modell = {"raten": {}, "kontingenzen": {}, "treffer": [], "ueberraschungen": [], "fenster": [], "im_fenster": []}
 offen: deque = deque(maxlen=50)          # (Handlung, Zeit, Vorhersage)
 
 
@@ -37,7 +39,8 @@ def speichere():
     tr = modell["treffer"][-100:]
     kg.setze_selbst("vorhersage", {"ueberraschung_mittel": mittel(u), "trend": trend, "proben": len(u),
                                    "kontingenz_trefferquote": mittel(tr), "kontingenz_proben": len(tr),
-                                   "kontingenzen": len(modell["kontingenzen"])})
+                                   "kontingenzen": len(modell["kontingenzen"]),
+                                   "fenster": modell["fenster"][-FENSTER_MAX:]})
     modell["ueberraschungen"], modell["treffer"] = u, tr
     kg.setze_selbst("vorhersage_modell", modell)
 
@@ -57,6 +60,10 @@ def ereignis(ev: dict):
     ueber = min(1.0, -math.log(max(p, 1e-4)) / 9.2)           # normiert auf 0…1
     modell["raten"][k] = {"rate": round(0.9 * erwartet + 0.1 * (1 / abstand_min), 5), "zuletzt": jetzt}
     modell["ueberraschungen"].append(round(ueber, 3))
+    modell.setdefault("im_fenster", []).append(ueber)
+    if len(modell["im_fenster"]) >= FENSTER_GROESSE:          # abgeschlossenes Messfenster: Mittelwert festhalten
+        modell.setdefault("fenster", []).append(round(sum(modell["im_fenster"]) / len(modell["im_fenster"]), 4))
+        modell["fenster"], modell["im_fenster"] = modell["fenster"][-FENSTER_MAX:], []
     if ueber >= 0.7 and not t.startswith("skript."):
         lifespace.events.publish("vorhersage.ueberraschung", {"quelle": t, "staerke": round(ueber, 2)})
         lifespace.events.publish("ws.kandidat", {"typ": "vorhersage", "salienz": round(0.3 + 0.4 * ueber, 2),

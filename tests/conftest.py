@@ -50,6 +50,12 @@ def keine_einbettungsschleife(monkeypatch):
         import asyncio
         await asyncio.Event().wait()
     monkeypatch.setattr("controller.einbettung.Einbettung.schleife", ruhe)
+    # ebenso der Innensicht-Kern (würde sonst eine torch-Umgebung einrichten und ~1 GB Modell laden)
+    monkeypatch.setattr("controller.innensicht.Innensicht.schleife", ruhe)
+    # Möglichkeiten und Entwicklung schreiben beim Start ins geteilte Gedächtnis – das änderte zwischen zwei Commits
+    # eines Git-Tests den Lernstand (Tests teilen SQLite und Git je Worker). Tests rufen sie gezielt auf.
+    monkeypatch.setattr("controller.app.Controller._selbstkenntnis", ruhe)
+    monkeypatch.setattr("controller.entwicklung.Entwicklung.schleife", ruhe)
 
 
 @pytest.fixture

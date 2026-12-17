@@ -95,6 +95,18 @@ def selbstpruefung():
     zustand(gewissheit=pk, gewissheit_roh=p, grund=f"Selbstprüfung {kategorie}: {'richtig' if ok else 'falsch'}")
     brier(p, ok, f"selbstpruefung:{kategorie}", pk)
     kg.zaehle("metakognition", "selbstpruefung_richtig" if ok else "selbstpruefung_falsch")
+    verlauf_merken(ok, kategorie)
+
+
+VERLAUF_MAX = 400
+
+
+def verlauf_merken(ok: bool, kategorie: str):
+    """Ergebnisse der eingefrorenen Aufgaben über die Zeit – daran misst der Prüfstand, ob ich dazulerne."""
+    v = lifespace.memory.get("metrik:selbstpruefung_verlauf", [], geteilt=True)
+    v = [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
+    v.append({"zeit": time.time(), "ok": ok, "kategorie": kategorie, "version": bewertung.BEWERTUNG_VERSION})
+    lifespace.memory.set("metrik:selbstpruefung_verlauf", v[-VERLAUF_MAX:], geteilt=True)
 
 
 def verarbeite(ev: dict):

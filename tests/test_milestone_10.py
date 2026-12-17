@@ -12,6 +12,7 @@ from conftest import ROOT, needs_bwrap
 from lifespace import indikatoren
 from lifespace import kognition as kg
 from lifespace.client import Client, LifespaceError
+from controller.store import SHARED
 
 
 @pytest.fixture
@@ -44,7 +45,9 @@ def test_indikatoren_stufen(ext):
     kg.setze_selbst("aufmerksamkeit", {"fokus": "dialog", "trefferquote": 0.7, "gewichte": {"gedanke": 0.6},
                                        "verlauf": ["dialog", "gedanke"] * 6})
     kg.setze_selbst("vorhersage", {"ueberraschung_mittel": 0.4, "trend": -0.05, "proben": 40, "kontingenzen": 3,
-                                   "kontingenz_trefferquote": 0.7, "kontingenz_proben": 12})
+                                   "kontingenz_trefferquote": 0.7, "kontingenz_proben": 12,
+                                   "fenster": [0.5, 0.48, 0.45, 0.4, 0.38, 0.35]})
+    ext.controller.store.mem_set(SHARED, "selbst:innensicht", {})
     lifespace.memory.set("metrik:metakognition", {"anzahl": 12, "brier": 0.18, "trefferquote": 0.5}, geteilt=True)
     lifespace.memory.set("metrik:workspace", {"broadcasts": 20, "rekurrent": 5}, geteilt=True)
     e = indikatoren.bewerte({"ausgewaehlt": True, "konkurrenten": 2, "aufgegriffen": True, "rekurrent": False,
@@ -71,6 +74,46 @@ def test_indikatoren_stufen(ext):
     assert e["PP-1 Vorhersage und Überraschung"]["stufe"] != "kausal"     # zu wenige Ereignisse
     assert e["AE-2 Handlungsfolgen (Embodiment)"]["stufe"] != "kausal"   # ein Treffer reicht nicht
     assert e["GWT-2 Engpass mit Auswahl"]["stufe"] != "kausal"           # ohne Konkurrenz kein Engpass
+    e = indikatoren.bewerte({"ausgewaehlt": True, "konkurrenten": 3, "ablenker_zuerst": True})
+    assert e["GWT-2 Engpass mit Auswahl"]["stufe"] != "kausal"           # der schwächere Reiz kam zuerst durch
+
+
+def test_lerntrend_streng():
+    # live: mittlere Überraschung 0,003 mit Trend −0,002 galt als „lernt“
+    assert not indikatoren.lerntrend([0.004, 0.003, 0.003, 0.002, 0.002, 0.001])["lernt"]
+    assert not indikatoren.lerntrend([0.5, 0.4, 0.3])["lernt"]                        # zu wenige Fenster
+    assert not indikatoren.lerntrend([0.5, 0.52, 0.49, 0.5, 0.51, 0.48])["lernt"]     # Rauschen
+    assert indikatoren.lerntrend([0.5, 0.48, 0.45, 0.4, 0.38, 0.35])["lernt"]
+    assert not indikatoren.lerntrend("kaputt")["lernt"] and not indikatoren.lerntrend([True, "x", None, {}])["lernt"]
+
+
+def test_homoeostase_zaehlt_erholungen():
+    t = 1_000_000.0
+    verlauf = [[t, 0.7], [t + 3600, 0.45], [t + 7200, 0.8], [t + 95000, 0.5], [t + 99000, 0.9], [t + 100000, 0.85]]
+    assert indikatoren.homoeostase(verlauf)["erholungen"] == 1      # die zweite Erholung kam erst nach über 24 h
+    assert indikatoren.homoeostase("kaputt") == {"erholungen": 0, "proben": 0}
+
+
+def test_strenge_indikatoren(ext):
+    kg.setze_selbst("antrieb", {"verlauf": [[i * 3600.0, 0.8 if i % 2 == 0 else 0.5] for i in range(12)],
+                                "gesaettigt": {"wachstum": 0}})
+    ext.controller.store.mem_set(SHARED, "selbst:innensicht", {"introspektion": {
+        "injiziert": 24, "kontrolle": 24, "treffer": 12, "fehlalarme": 3, "benannt": 4}})
+    kg.setze_selbst("biografie", "Ich bin ein Testsystem.")
+    kg.setze_selbst("biografie_pruefung", {"widersprueche": ["Zahl 0,319 steht in keinem Messwert"]})
+    e = indikatoren.bewerte()
+    assert e["Homöostase (Regelung der Bedürfnisse)"]["stufe"] == "kausal"
+    assert e["Introspektion mit privilegiertem Zugang"]["stufe"] == "kausal"          # 50 % gegen 12,5 % Fehlalarme
+    assert e["Selbstmodell / Autobiografie"]["stufe"] == "nominell"                  # widerspricht den Messwerten
+    kg.setze_selbst("antrieb", {"verlauf": [], "gesaettigt": {"wachstum": time.time() - 2 * 86400}})
+    ext.controller.store.mem_set(SHARED, "selbst:innensicht", {"introspektion": {
+        "injiziert": 24, "kontrolle": 24, "treffer": 6, "fehlalarme": 5}})
+    with pytest.raises(LifespaceError, match="nur der Controller"):
+        kg.setze_selbst("innensicht", {"introspektion": {"injiziert": 99}})        # Skripte können es nicht fälschen
+    e = indikatoren.bewerte()
+    assert e["Homöostase (Regelung der Bedürfnisse)"]["stufe"] == "nominell"
+    assert "am Anschlag: wachstum" in e["Homöostase (Regelung der Bedürfnisse)"]["beleg"]
+    assert e["Introspektion mit privilegiertem Zugang"]["stufe"] == "nominell"        # kaum über Fehlalarmen
 
 
 @needs_bwrap
@@ -211,7 +254,8 @@ def test_tagesgrenze_ist_einstellung_und_wird_im_controller_durchgesetzt(ext, tm
     ext.cfg.secrets_path = tmp_path / "secrets.toml"
     admin = Client(str(ext.cfg.admin_socket))
     try:
-        assert admin.call("config.get")["geist"] == {"eigene_ziele_pro_tag": 10, "semantische_suche": False}
+        assert admin.call("config.get")["geist"] == {"eigene_ziele_pro_tag": 10, "semantische_suche": False,
+                                                     "innensicht": False}
         assert admin.call("config.set", {"geist": {"eigene_ziele_pro_tag": 3}})["geist"]["eigene_ziele_pro_tag"] == 3
         assert kg.eigene_ziele_pro_tag() == 3
         tag = f"metrik:eigene_ziele:test-{uuid.uuid4().hex}"
