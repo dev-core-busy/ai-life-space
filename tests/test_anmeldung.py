@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from controller import anmeldung as anm_mod
 from controller.anmeldung import Anmeldung
@@ -43,14 +44,15 @@ def test_ohne_sitzung_gesperrt(web):
 
 def test_erste_anmeldung_setzt_passwort(web):
     anm = web.ctrl.anmeldung
-    assert web.get("/api/anmeldung").json() == {"eingerichtet": False, "angemeldet": False}
+    assert web.get("/api/anmeldung").json() == {"eingerichtet": False, "angemeldet": False, "rolle": None}
     assert web.post("/api/anmelden", json={"benutzer": "admin", "passwort": "geheim-123"}).status_code == 401
     assert web.post("/api/einrichten", json={"benutzer": "jemand", "passwort": "geheim-123"}).status_code == 401
     assert web.post("/api/einrichten", json={"benutzer": "admin", "passwort": "kurz"}).status_code == 400
     r = web.post("/api/einrichten", json={"benutzer": "admin", "passwort": "geheim-123"})
     assert r.status_code == 200 and COOKIE in r.cookies
     assert anm.pfad.stat().st_mode & 0o777 == 0o600
-    assert web.get("/api/anmeldung").json() == {"eingerichtet": True, "angemeldet": True}
+    assert web.get("/api/anmeldung").json() == {"eingerichtet": True, "angemeldet": True, "rolle": "admin",
+                                                "gast_eingerichtet": False}
     # danach nie wieder über die Einrichtung
     assert web.post("/api/einrichten", json={"benutzer": "admin", "passwort": "anderes-123"}).status_code == 409
     assert anm.pruefe_passwort("geheim-123")
@@ -123,3 +125,88 @@ def test_bremse_nach_fehlversuchen(web, monkeypatch):
     jetzt = time.time()
     monkeypatch.setattr(anm_mod.time, "time", lambda: jetzt + anm_mod.FEHLVERSUCHE_FENSTER_S + 1)
     assert web.post("/api/anmelden", json={"benutzer": "admin", "passwort": "geheim-123"}).status_code == 200
+
+
+# --------------------------------------------------------------------------- Gast (nur ansehen, 0.11.44)
+# Alles, was der Gast NICHT darf. Neue Admin-Methode → hier oder in web.LESEN eintragen (bewusste Entscheidung).
+GESPERRT = {
+    "anmeldung.gast_entfernen", "anmeldung.gast_setzen", "anmeldung.passwort_setzen", "anmeldung.status", "config.set",
+    "dialog.loeschen", "events.publish", "freigabe.entscheiden", "geist.aufraeumen", "geist.entwicklung_pruefen",
+    "geist.vorgabe_entfernen", "geist.vorgabe_setzen", "geist.vorgaben_pruefen", "geist.ziel", "git.commit",
+    "git.rollback", "internet.listen_aktualisieren", "internet.pruefen", "internet.urteil_setzen", "kamera.foto",
+    "lautsprecher.sagen", "lautsprecher.stopp", "lautsprecher.testton", "lebenszyklus.pruefen", "leinwand.fehler",
+    "leinwand.zustand", "llm.test", "mikrofon.test", "mikrofon.weckwort_pruefen", "mikrofon.weckwort_test",
+    "modelle.laden", "mount.mount", "mount.umount", "oberstufe.facharbeit_entfernen", "oberstufe.facharbeit_setzen",
+    "oberstufe.starten", "optimierung.zuruecknehmen", "packages.install", "personen.benennen", "personen.loeschen",
+    "schule.entfernen", "schule.pruefen", "schule.setzen", "script.pause", "script.resume", "script.start",
+    "script.stop", "stt.transkribieren", "stt.zertifikat_holen", "system.fortsetzen", "system.pause",
+    "update.installieren", "update.pruefen", "verbund.pruefen", "verbund.schluessel_erzeugen", "vision.analysieren",
+    "web.fetch", "web.search", "zeitplan.ausfuehren"}
+
+
+def test_jede_methode_bewusst_eingeordnet(make_config):
+    from controller.app import Controller
+    from controller.web import LESEN
+    alle = set(Controller(make_config(), web=False).admin_methods)
+    assert not set(LESEN) & GESPERRT
+    assert set(LESEN) <= alle and GESPERRT <= alle
+    assert alle - set(LESEN) - GESPERRT == set(), "neue Admin-Methode: in web.LESEN oder GESPERRT eintragen"
+
+
+def test_gast_konto_und_sitzungen(tmp_path):
+    anm = Anmeldung(tmp_path)
+    with pytest.raises(ValueError):
+        anm.setze_gast_passwort("gast-passwort")          # erst muss der Admin eingerichtet sein
+    anm.setze_passwort("geheim-123")
+    assert anm.anmelden("gast", "gast-passwort") is None and not anm.gast_eingerichtet
+    with pytest.raises(ValueError):
+        anm.setze_gast_passwort("kurz")
+    anm.setze_gast_passwort("gast-passwort")
+    assert anm.anmelden(" gast ", "gast-passwort") == "gast" and anm.anmelden("admin", "geheim-123") == "admin"
+    assert anm.anmelden("gast", "geheim-123") is None and anm.anmelden("admin", "gast-passwort") is None
+    assert anm.anmelden("jemand", "geheim-123") is None and anm.anmelden(None, "x") is None
+    g, a = anm.neue_sitzung("gast"), anm.neue_sitzung()
+    assert anm.rolle(g) == "gast" and anm.rolle(a) == "admin"
+    assert anm.rolle(g[2:]) is None and anm.rolle("g." + a) is None        # Rollen nicht vertauschbar
+    assert Anmeldung(tmp_path).rolle(g) == "gast"                           # übersteht einen Neustart
+    anm.setze_gast_passwort("anderes-gast")                                 # beendet nur Gast-Sitzungen
+    assert anm.rolle(g) is None and anm.rolle(a) == "admin"
+    g = anm.neue_sitzung("gast")
+    anm.setze_passwort("neu-geheim-1")                                      # beendet beide …
+    assert anm.rolle(g) is None and anm.rolle(a) is None
+    assert anm.anmelden("gast", "anderes-gast") == "gast"                   # … der Gast-Zugang bleibt
+    g = anm.neue_sitzung("gast")
+    anm.gast_entfernen()
+    assert anm.rolle(g) is None and anm.anmelden("gast", "anderes-gast") is None and anm.eingerichtet
+
+
+def test_gast_darf_nur_ansehen(web):
+    anm = web.ctrl.anmeldung
+    anm.setze_passwort("geheim-123")
+    anm.setze_gast_passwort("gast-passwort")
+    r = web.post("/api/anmelden", json={"benutzer": "gast", "passwort": "gast-passwort"})
+    assert r.status_code == 200 and r.json()["rolle"] == "gast"
+    assert web.get("/api/anmeldung").json() == {"eingerichtet": True, "angemeldet": True, "rolle": "gast"}
+    assert 'id="abmelden"' in web.get("/").text
+    rpc = lambda m, p=None: web.post("/api/rpc", json={"method": m, "params": p or {}})  # noqa: E731
+    assert rpc("controller.status").status_code == 200 and rpc("geist.erziehung").status_code == 200
+    for m, p in (("script.start", {"name": "geist"}), ("events.publish", {"topic": "dialog.eingabe"}),
+                 ("config.set", {}), ("geist.erziehung", {"starten": True}), ("geist.innensicht", {"art": "lesen"}),
+                 ("anmeldung.gast_setzen", {"passwort": "x" * 9}), ("gibt.es_nicht", {})):
+        r = rpc(m, p)
+        assert r.status_code == 403 and "Nur lesen" in r.json()["error"]["message"], m
+    assert web.aufrufe == ["controller.status", "geist.erziehung"]
+    assert web.post("/api/passwort", json={"alt": "geheim-123", "neu": "uebernommen-1"}).status_code == 403
+    assert anm.pruefe_passwort("geheim-123")
+    keks = {"Cookie": f"{COOKIE}={web.cookies[COOKIE]}"}
+    with web.websocket_connect("/api/live", headers=keks) as ws:         # Live-Status sieht er
+        assert ws.receive_json() == {"version": "x"}
+    with pytest.raises(WebSocketDisconnect) as aus:                       # Gerät anmelden nicht
+        with web.websocket_connect("/api/geraet", headers=keks) as ws:
+            ws.receive_json()
+    assert aus.value.code == 4403
+    # der Admin verwaltet den Gast-Zugang über die Oberfläche
+    web.cookies.clear()
+    web.post("/api/anmelden", json={"benutzer": "admin", "passwort": "geheim-123"})
+    assert web.get("/api/anmeldung").json()["gast_eingerichtet"] is True
+    assert rpc("anmeldung.gast_setzen", {"passwort": "x" * 9}).status_code == 200

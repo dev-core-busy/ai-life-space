@@ -10,6 +10,8 @@
 
 Alles außer der Anmeldeseite und ``/api/anmeldung*`` verlangt eine Sitzung (``controller/anmeldung.py``).
 Ohne Sitzung liefert ``GET /`` die Anmeldeseite (Status 200 – die Supervisor-Prüfung bleibt gültig).
+Der Benutzer ``gast`` darf nur die Methoden aus ``LESEN`` aufrufen (Positivliste: neue Methoden sind für ihn
+gesperrt, bis sie hier stehen), kein Passwort ändern und diesen Browser nicht als Gerät anmelden.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from lifespace import protocol
 
 from . import leinwand
-from .anmeldung import SITZUNG_S
+from .anmeldung import BENUTZER, GAST, SITZUNG_S
 from .hardware import HardwareError
 from .ipc import RpcError
 from .verbund import BODY_MAX as VERBUND_BODY_MAX, PFAD as VERBUND_PFAD
@@ -37,6 +39,27 @@ OFFEN = {"/", "/api/anmeldung", "/api/anmelden", "/api/abmelden", "/api/einricht
 # Darf nur lokal (alsctl) bzw. über /api/passwort mit altem Passwort geändert werden:
 NUR_ADMIN_SOCKET = {"anmeldung.passwort_setzen", "anmeldung.status"}
 FEHLER_PAUSE_S = 1.0
+# Was der Gast aufrufen darf – nur Ansehen. Wert: Parameter, mit denen dieselbe Methode etwas auslöst (gesperrt).
+# Bewusst NICHT dabei, obwohl es nach Lesen klingt: llm.test (kostet Tokens), internet.pruefen (ruft Seiten ab),
+# update.pruefen, verbund.pruefen, mikrofon.*/lautsprecher.* (Geräte), geist.entwicklung_pruefen,
+# leinwand.zustand/leinwand.fehler (schreiben), events.publish (Chat), anmeldung.* (Zugang).
+LESEN: dict[str, frozenset] = {m: frozenset(p) for m, p in {
+    "controller.status": (), "update.status": (), "dashboard.daten": (), "hardware.status": (), "llm.status": (),
+    "llm.models": (), "mount.status": (), "config.get": (), "internet.status": (), "verbund.status": (),
+    "script.list": (), "script.manifest": (), "script.logs": (), "optimierung.list": (), "packages.list": (),
+    "git.status": (), "git.log": (), "git.diff": (),
+    "events.recent": (), "audit.tail": (), "freigabe.offen": (), "freigabe.liste": (),
+    "internet.verlauf": (), "internet.urteile": (), "verbund.verlauf": (),
+    "geist.zustand": (), "geist.vorgaben": (), "geist.einbettung": (), "memory.overview": (), "personen.liste": (),
+    "geist.innensicht": ("art",), "geist.erziehung": ("starten",), "schule.liste": (), "oberstufe.liste": (),
+    "dialog.verlauf": (), "leinwand.laden": (), "leinwand.nachrichten": (),
+}.items()}
+
+
+def gast_darf(method: str, params: dict) -> bool:
+    verboten = LESEN.get(method)
+    return verboten is not None and not any(params.get(k) for k in verboten)
+
 HALLO_TIMEOUT_S = 10.0
 
 
@@ -76,11 +99,17 @@ def create_app(controller) -> FastAPI:
     app = FastAPI(title="ai-life-space Controller", docs_url=None, redoc_url=None, openapi_url=None)
     anm = controller.anmeldung
 
-    def angemeldet(conn) -> bool:
-        return anm.sitzung_gueltig(conn.cookies.get(COOKIE))
+    def rolle(conn) -> str | None:
+        return anm.rolle(conn.cookies.get(COOKIE))
 
-    def mit_sitzung(request: Request, antwort: JSONResponse) -> JSONResponse:
-        antwort.set_cookie(COOKIE, anm.neue_sitzung(), max_age=SITZUNG_S, httponly=True,
+    def angemeldet(conn) -> bool:
+        return rolle(conn) is not None
+
+    def nur_lesen(text: str) -> JSONResponse:
+        return JSONResponse({"error": {"code": 403, "message": f"Nur lesen: {text} ist für den Gast gesperrt"}}, 403)
+
+    def mit_sitzung(request: Request, antwort: JSONResponse, wer: str = BENUTZER) -> JSONResponse:
+        antwort.set_cookie(COOKIE, anm.neue_sitzung(wer), max_age=SITZUNG_S, httponly=True,
                            samesite="strict", secure=_https(request), path="/")
         return antwort
 
@@ -99,7 +128,9 @@ def create_app(controller) -> FastAPI:
 
     @app.get("/api/anmeldung")
     async def anmeldung_status(request: Request):
-        return {"eingerichtet": anm.eingerichtet, "angemeldet": angemeldet(request)}
+        wer = rolle(request)
+        return {"eingerichtet": anm.eingerichtet, "angemeldet": wer is not None, "rolle": wer,
+                **({"gast_eingerichtet": anm.gast_eingerichtet} if wer == BENUTZER else {})}
 
     @app.post("/api/anmelden")
     async def anmelden(request: Request):
@@ -107,9 +138,9 @@ def create_app(controller) -> FastAPI:
         if warten:
             return JSONResponse({"error": f"Zu viele Fehlversuche – in {warten} s wieder möglich"}, 429)
         body = await _json(request)
-        if anm.pruefe_benutzer(body.get("benutzer")) and anm.pruefe_passwort(body.get("passwort")):
+        if (wer := anm.anmelden(body.get("benutzer"), body.get("passwort"))):
             anm.erfolg()
-            return mit_sitzung(request, JSONResponse({"ok": True}))
+            return mit_sitzung(request, JSONResponse({"ok": True, "rolle": wer}), wer)
         anm.fehlversuch()
         await asyncio.sleep(FEHLER_PAUSE_S)
         return JSONResponse({"error": "Benutzer oder Passwort falsch"}, 401)
@@ -137,6 +168,8 @@ def create_app(controller) -> FastAPI:
 
     @app.post("/api/passwort")
     async def passwort_aendern(request: Request):
+        if rolle(request) != BENUTZER:
+            return nur_lesen("Passwort ändern")
         body = await _json(request)
         if not anm.pruefe_passwort(body.get("alt")):
             anm.fehlversuch()
@@ -193,6 +226,8 @@ def create_app(controller) -> FastAPI:
         if not isinstance(method, str) or not isinstance(params, dict):
             return JSONResponse({"error": {"code": protocol.INVALID_REQUEST,
                                            "message": "method (Text) und params (Objekt) erwartet"}}, 400)
+        if rolle(request) == GAST and not gast_darf(method, params):
+            return nur_lesen(method)
         if method in NUR_ADMIN_SOCKET:
             return JSONResponse({"error": {"code": protocol.METHOD_NOT_FOUND,
                                            "message": f"{method} nur über alsctl"}}, 404)
@@ -222,6 +257,9 @@ def create_app(controller) -> FastAPI:
         Bilder) und ``{"typ": "fertig", "id": n}`` nach einer Wiedergabe."""
         if not angemeldet(ws) or not _gleicher_ursprung(ws.headers):
             await ws.close(code=4401)
+            return
+        if rolle(ws) == GAST:                      # Kamera/Mikrofon des Gastes speisten Daten ins System ein
+            await ws.close(code=4403)
             return
         await ws.accept()
         browser = controller.hardware.browser

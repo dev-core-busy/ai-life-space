@@ -161,6 +161,8 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Gast-Zugang (0.11.44):** Zweiter Benutzer `gast` für die Weboberfläche: alles ansehen, nichts ändern, starten
+  oder löschen (siehe „Anmeldung“ unten).
 - **Geduld mit dem Geist (0.11.43):** Erzieher, Schule, Oberstufe und Erinnerungstest warten bis zu 10 Minuten, bis der Geist
   anfängt (er meldet `dialog.denkt`), und danach bis zu 20 Minuten auf die fertige Antwort (`controller/geistantwort.py`).
   Vorher gaben sie nach 5 Minuten auf – auf einem ausgelasteten LLM braucht schon ein kurzer Aufruf so lange. Meldungen
@@ -312,6 +314,12 @@ direkt setzen: `scripts/alsctl passwort` bzw. im Container
 `docker exec -it ai-life-space /app/.venv/bin/python -m controller passwort`. Ein neues Passwort
 beendet alle Sitzungen (Cookie, 30 Tage gültig). Fehlversuche werden gebremst.
 
+**Gast (nur ansehen):** Benutzer `gast` sieht alles, kann aber nichts ändern, starten oder löschen, nicht chatten
+und den Browser nicht als Kamera oder Mikrofon anmelden. Das Passwort setzt der Admin unter „Konfiguration → System →
+Anmeldung → Gast-Zugang“ oder mit `scripts/alsctl passwort --gast` (abschalten: `--gast-entfernen`). Gesperrt wird im
+Server über eine Positivliste der Lesemethoden – neue Methoden sind für den Gast gesperrt, bis sie dort stehen. Der Gast
+sieht auch Gespräche, Personen, Internet-Verlauf und Logs; Geheimnisse (Schlüssel, Passwörter) nie.
+
 Zugriff aus dem Tailscale-Netz, ohne den Port nach außen zu öffnen:
 `sudo tailscale serve --bg --http=8080 http://127.0.0.1:8080` → `http://<rechnername>:8080/`.
 
@@ -346,7 +354,7 @@ scripts/alsctl llm-test          # Testanfrage an das LLM
 scripts/alsctl pip-install numpy # Paket für die Skripte
 scripts/alsctl mount-status      # Netzlaufwerk   (mount, umount)
 scripts/alsctl audit -n 20       # Audit-Log (-t llm_usage | package_log)
-scripts/alsctl passwort          # Passwort der Weboberfläche setzen
+scripts/alsctl passwort          # Passwort der Weboberfläche setzen (--gast: Gast, nur ansehen)
 ```
 
 Im Container: `docker exec ai-life-space /app/.venv/bin/python -m controller <befehl>`.

@@ -28,6 +28,17 @@
               color: var(--muted); cursor: pointer; font: inherit; font-size: 12px; }
   header h1, header .version, #live, #theme, #abmelden, .schalter-kopf { white-space: nowrap; flex-shrink: 0; }
   .schalter-kopf { display: flex; gap: 4px; margin-left: 8px; }
+  /* Gast (nur ansehen): Aktionen ausgeblendet, Schalter ohne Wirkung – gesperrt ist es im Server */
+  #nur-lesen { display: none; white-space: nowrap; flex-shrink: 0; }
+  body.nur-lesen #nur-lesen { display: inline-block; }
+  body.nur-lesen .btn.primary, body.nur-lesen .btn.danger, body.nur-lesen .schreibt, body.nur-lesen #pause-btn,
+  body.nur-lesen #p-anmeldung, body.nur-lesen #chat-in, body.nur-lesen #chat-mik,
+  body.nur-lesen .untermenue button[data-unter="ausloesen"],
+  body.nur-lesen :is([onclick^="rpcAct"], [onclick^="setVerdict"], [onclick^="optRestore"], [data-urteil],
+    [data-innensicht], [data-aktion], [data-act="test"], [data-loeschen], [data-vb-pruefen], [data-vb-entfernen],
+    [data-vb-bearbeiten], [data-sch-weg], [data-sch-pruefen], [data-sch-aktiv], [data-person-speichern],
+    [data-person-loeschen], [data-ob-weg], [data-ob-bewerten], [data-vorgabe-weg]) { display: none !important; }
+  body.nur-lesen .schalter-kopf button { pointer-events: none; }
   #geraete-kopf, #dienste-kopf { display: contents; }
   .schalter-kopf button { background: none; border: 1px solid var(--line); border-radius: 6px; padding: 0; width: 30px; height: 28px;
                          color: var(--muted); cursor: pointer; }
@@ -316,6 +327,7 @@
   <span class="schalter-kopf"><span id="geraete-kopf">
     <button data-geraet="mikrofon"></button><button data-geraet="lautsprecher"></button><button data-geraet="kamera"></button>
   </span><span id="dienste-kopf"><button data-dienst="internet"></button><button data-dienst="llm"></button><button data-dienst="verbund"></button></span></span>
+  <span id="nur-lesen" class="badge warn" title="Angemeldet als Gast: alles ansehen, nichts ändern, starten oder löschen">Nur lesen</span>
   <button id="theme" title="Farbschema wechseln"></button>
   <button id="abmelden" title="Von der Weboberfläche abmelden">Abmelden</button>
   <div id="kamera-box">
@@ -722,6 +734,15 @@
         </form>
         <div class="row" style="margin-top:12px"><button class="btn primary" id="pw-save">Passwort ändern</button>
           <span class="muted">Beendet alle anderen Sitzungen. Vergessen? Auf dem Rechner <code>alsctl passwort</code>.</span></div>
+        <h3 style="margin-top:20px">Gast-Zugang <span class="muted" style="font-weight:400">– nur ansehen</span></h3>
+        <p class="muted">Benutzer <code>gast</code> sieht alles, kann aber nichts ändern, starten oder löschen, nicht
+          chatten und diesen Browser nicht als Kamera oder Mikrofon anmelden. <span id="gast-stand"></span></p>
+        <form class="grid" id="gast-form" autocomplete="off">
+          <label>Gast-Passwort (mind. 8 Zeichen)</label><input name="neu" type="password" autocomplete="new-password" minlength="8">
+          <label>Wiederholen</label><input name="neu2" type="password" autocomplete="new-password" minlength="8">
+        </form>
+        <div class="row" style="margin-top:12px"><button class="btn primary" id="gast-save">Gast-Passwort setzen</button>
+          <button class="btn danger" id="gast-aus" hidden>Gast-Zugang entfernen</button></div>
       </div>
       <p class="muted mono" id="config-file"></p>
       </div>
@@ -960,6 +981,30 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 const fmtTime = ts => ts ? new Date(ts * 1000).toLocaleString("de-DE") : "–";
 let state = null, logName = null;
 
+// Rolle der Sitzung: admin oder gast (nur ansehen – gesperrt wird im Server, hier nur ausgeblendet)
+const ANMELDUNG = fetch("/api/anmeldung").then(r => r.json()).catch(() => ({}));
+let NUR_LESEN = false;
+const SCHREIB_KNOEPFE = ["g-entw-pruefen", "g-erz-start", "ob-kritik", "g-vorgaben-pruefen", "in-check", "in-update",
+  "nl-mount", "nl-umount", "up-check", "vb-schluessel", "ger-trennen", "hw-ton", "hw-ton-stopp", "hw-stt-cert",
+  "hw-tts-test", "hw-vision-test"];
+ANMELDUNG.then(a => {
+  if (a.rolle !== "gast") return gastStand(a);
+  NUR_LESEN = true;
+  document.body.classList.add("nur-lesen");
+  SCHREIB_KNOEPFE.forEach(id => $("#" + id)?.classList.add("schreibt"));
+  // Formularfelder sperren – auch solche, die erst später aufgebaut werden (LLM-Profile, Partner …)
+  const sperren = w => w.querySelectorAll("form input, form select, form textarea").forEach(e => e.disabled = true);
+  sperren(document);
+  new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(n => {
+    if (n.nodeType !== 1) return;
+    if (n.matches("input, select, textarea") && n.closest("form")) n.disabled = true; else sperren(n);
+  }))).observe(document.body, {childList: true, subtree: true});
+});
+function gastStand(a) {
+  if (!("gast_eingerichtet" in a)) return;
+  $("#gast-stand").textContent = a.gast_eingerichtet ? "Gast-Zugang ist eingerichtet." : "Kein Gast-Zugang eingerichtet.";
+  $("#gast-aus").hidden = !a.gast_eingerichtet;
+}
 async function rpc(method, params = {}) {
   const r = await fetch("/api/rpc", {method: "POST", headers: {"Content-Type": "application/json"},
                                      body: JSON.stringify({method, params})});
@@ -1287,6 +1332,17 @@ $("#pw-save").onclick = async () => {
   const f = $("#pw-form"), w = n => f.elements[n].value;
   if (w("neu") !== w("neu2")) { toast("Die neuen Passwörter stimmen nicht überein", true); return; }
   if (await act(() => postJson("/api/passwort", {alt: w("alt"), neu: w("neu")}), "Passwort geändert")) f.reset();
+};
+$("#gast-save").onclick = async () => {
+  const f = $("#gast-form"), w = n => f.elements[n].value;
+  if (w("neu") !== w("neu2")) { toast("Die Passwörter stimmen nicht überein", true); return; }
+  if (await act(() => rpc("anmeldung.gast_setzen", {passwort: w("neu")}), "Gast-Passwort gesetzt – Benutzer „gast“")) {
+    f.reset(); gastStand({gast_eingerichtet: true});
+  }
+};
+$("#gast-aus").onclick = async () => {
+  if (!confirm("Gast-Zugang entfernen? Angemeldete Gäste werden sofort abgemeldet.")) return;
+  if (await act(() => rpc("anmeldung.gast_entfernen"), "Gast-Zugang entfernt")) gastStand({gast_eingerichtet: false});
 };
 $("#abmelden").onclick = async () => {
   try { await postJson("/api/abmelden", {}); } finally { location.reload(); }
@@ -1857,6 +1913,10 @@ const HINWEISE = {
     neu: "Neues Passwort mit mindestens 8 Zeichen. Nach dem Speichern werden alle bestehenden Anmeldungen beendet, auch auf anderen Geräten.",
     neu2: "Das neue Passwort noch einmal. Das schützt vor Tippfehlern, die dich sonst aussperren würden.",
   },
+  "gast-form": {
+    neu: "Passwort für den Benutzer „gast“, mindestens 8 Zeichen. Wer es kennt, sieht alles: Gespräche, Personen, Internet-Verlauf, Logs und Konfiguration (ohne Geheimnisse).",
+    neu2: "Das Gast-Passwort noch einmal. Ein neues Gast-Passwort beendet alle bisherigen Gast-Anmeldungen, deine eigene bleibt bestehen.",
+  },
   "vb-form": {
     name_herkunft: "Fester Teil der Identität: Der Geist bekommt das bei jedem Gespräch mit und muss es nicht erst in seinen Erinnerungen suchen. Hier steht, woher der Name kommt – etwa wer ihn wann gewählt hat und was er bedeutet.",
     aktiv: "Hauptschalter für den Austausch mit anderen Installationen, auch über das Symbol in der Kopfzeile. Aus = nichts geht hinaus, und Anfragen von außen werden abgewiesen.",
@@ -2272,7 +2332,7 @@ window.addEventListener("message", ev => {
   if (!s) return;
   if (d.typ === "hoehe" && typeof d.px === "number") {
     f.style.height = Math.round(Math.max(120, Math.min(d.px + 2, innerHeight * 0.75))) + "px";
-  } else if (d.typ === "speichern" && typeof d.zustand === "string" && d.zustand.length <= 262144) {
+  } else if (d.typ === "speichern" && !NUR_LESEN && typeof d.zustand === "string" && d.zustand.length <= 262144) {
     clearTimeout(s.speichern);                // gesammelt: höchstens alle 0,4 s
     s.speichern = setTimeout(() => {
       let zustand; try { zustand = JSON.parse(d.zustand); } catch { return; }
@@ -2282,7 +2342,7 @@ window.addEventListener("message", ev => {
     lwSenden(f, s, d);
   } else if (d.typ === "fehler" && typeof d.text === "string") {
     lwFehlerZeigen(f, d.text.slice(0, 1000));
-    rpc("leinwand.fehler", {id, text: d.text.slice(0, 1000)}).catch(() => {});
+    if (!NUR_LESEN) rpc("leinwand.fehler", {id, text: d.text.slice(0, 1000)}).catch(() => {});
   }
 });
 async function lwAbgleich() {                 // neue Nachrichten des Geistes an die angezeigten Leinwände
@@ -3426,6 +3486,7 @@ function gerAufraeumen() {
   $("#ger-video").srcObject = null;
 }
 async function gerVerbinden() {
+  if ((await ANMELDUNG).rolle === "gast") return;          // Gast meldet diesen Browser nie als Gerät an
   const geraete = gerWahl();
   if (!geraete.length) return toast("Mindestens ein Gerät auswählen", true);
   const medien = geraete.includes("mikrofon") || geraete.includes("kamera");

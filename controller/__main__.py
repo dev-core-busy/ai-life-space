@@ -91,7 +91,9 @@ def main(argv=None):
     au = sub.add_parser("audit")
     au.add_argument("-t", "--table", default="ipc_log")
     au.add_argument("-n", type=int, default=20)
-    sub.add_parser("passwort")
+    pw = sub.add_parser("passwort")
+    pw.add_argument("--gast", action="store_true", help="Passwort des Gastes (nur ansehen) statt des Admins")
+    pw.add_argument("--gast-entfernen", action="store_true", help="Gast-Zugang abschalten")
     args = p.parse_args(argv)
 
     cfg = config_mod.load(args.config)
@@ -108,9 +110,18 @@ def main(argv=None):
     if args.cmd == "passwort":
         import getpass
 
-        neu = getpass.getpass("Neues Passwort für die Weboberfläche: ")
+        if args.gast_entfernen:
+            _admin_call(cfg, "anmeldung.gast_entfernen", {})
+            print("Gast-Zugang entfernt.")
+            return
+        wer = "des Gastes (nur ansehen)" if args.gast else "für die Weboberfläche"
+        neu = getpass.getpass(f"Neues Passwort {wer}: ")
         if neu != getpass.getpass("Wiederholen: "):
             sys.exit("Die Eingaben stimmen nicht überein")
+        if args.gast:
+            _admin_call(cfg, "anmeldung.gast_setzen", {"passwort": neu})
+            print("Gast-Passwort gesetzt – Benutzername „gast“, bisherige Gast-Sitzungen sind beendet.")
+            return
         _admin_call(cfg, "anmeldung.passwort_setzen", {"passwort": neu})
         print("Passwort gesetzt – alle bisherigen Sitzungen sind beendet.")
         return

@@ -3,9 +3,13 @@
 * Passwort als scrypt-Hash in ``data/web-anmeldung.json`` (0600) zusammen mit dem
   Sitzungsschlüssel. Ein neues Passwort erzeugt einen neuen Schlüssel – alle alten
   Sitzungen enden damit.
-* Ein Benutzer: ``admin``. Ist noch kein Passwort gesetzt, legt er es bei der ersten
+* Benutzer ``admin``. Ist noch kein Passwort gesetzt, legt er es bei der ersten
   Anmeldung fest. Zurücksetzen: ``alsctl passwort`` über den lokalen Admin-Socket.
-* Sitzung = ``<ablauf>.<hmac>`` im Cookie; nichts davon liegt auf dem Server.
+* Benutzer ``gast`` (0.11.44): darf alles ansehen, nichts ändern (Positivliste in ``web.py``). Ohne Passwort
+  gibt es ihn nicht; das Passwort setzt der Admin. Eigener Sitzungsschlüssel – ein neues Gast-Passwort
+  beendet nur die Gast-Sitzungen, ein neues Admin-Passwort beendet beide.
+* Sitzung = ``<ablauf>.<hmac>`` (admin) bzw. ``g.<ablauf>.<hmac>`` (gast) im Cookie; nichts davon liegt
+  auf dem Server.
 * Fehlversuche werden global gebremst (unabhängig von der Absenderadresse, die hinter
   einem Proxy fälschbar wäre).
 """
@@ -30,6 +34,7 @@ FEHLVERSUCHE_MAX = 10          # je Fenster, danach Sperre bis zum Ende des Fens
 FEHLVERSUCHE_FENSTER_S = 600
 SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1}
 BENUTZER = "admin"
+GAST = "gast"
 
 
 def _hash(passwort: str, salz: bytes, n: int, r: int, p: int) -> bytes:
@@ -66,45 +71,95 @@ class Anmeldung:
     def eingerichtet(self) -> bool:
         return bool(self._daten)
 
-    def setze_passwort(self, passwort: str):
+    @property
+    def gast_eingerichtet(self) -> bool:
+        return bool(self._daten.get("gast"))
+
+    @staticmethod
+    def _neu(passwort: str) -> dict:
         if not isinstance(passwort, str) or len(passwort) < MIN_LAENGE:
             raise ValueError(f"Das Passwort muss mindestens {MIN_LAENGE} Zeichen haben")
         salz = secrets.token_bytes(16)
-        daten = {"hash": _hash(passwort, salz, **SCRYPT).hex(), "salz": salz.hex(), **SCRYPT,
-                 "schluessel": secrets.token_hex(32), "geaendert": int(time.time())}
+        return {"hash": _hash(passwort, salz, **SCRYPT).hex(), "salz": salz.hex(), **SCRYPT,
+                "schluessel": secrets.token_hex(32), "geaendert": int(time.time())}
+
+    def _speichern(self, daten: dict):
         with self._lock:
             _schreiben(self.pfad, json.dumps(daten))
             self._daten = daten
+
+    def setze_passwort(self, passwort: str):
+        """Admin-Passwort. Neuer Schlüssel für beide Rollen: alle Sitzungen enden, auch die des Gastes."""
+        daten = self._neu(passwort)
+        if (gast := self._daten.get("gast")):
+            daten["gast"] = {**gast, "schluessel": secrets.token_hex(32)}
+        self._speichern(daten)
         log.info("Passwort der Weboberfläche gesetzt – alle bisherigen Sitzungen sind beendet")
+
+    def setze_gast_passwort(self, passwort: str):
+        if not self._daten:
+            raise ValueError("Zuerst muss das Admin-Passwort gesetzt sein")
+        self._speichern({**self._daten, "gast": self._neu(passwort)})
+        log.info("Gast-Passwort gesetzt – bisherige Gast-Sitzungen sind beendet")
+
+    def gast_entfernen(self):
+        self._speichern({k: v for k, v in self._daten.items() if k != "gast"})
+        log.info("Gast-Zugang entfernt")
 
     def pruefe_benutzer(self, benutzer) -> bool:
         return isinstance(benutzer, str) and hmac.compare_digest(benutzer.strip().encode(), BENUTZER.encode())
 
-    def pruefe_passwort(self, passwort: str) -> bool:
-        d = self._daten
+    @staticmethod
+    def _passt(d: dict | None, passwort) -> bool:
         if not d or not isinstance(passwort, str):
             return False
         try:
             ist = _hash(passwort, bytes.fromhex(d["salz"]), int(d["n"]), int(d["r"]), int(d["p"]))
-        except (KeyError, ValueError):
+        except (KeyError, ValueError, TypeError):
             return False
         return hmac.compare_digest(ist.hex(), d["hash"])
 
-    # --- Sitzungen ------------------------------------------------------------
-    def _sig(self, ablauf: str) -> str:
-        return hmac.new(bytes.fromhex(self._daten["schluessel"]), ablauf.encode(), "sha256").hexdigest()
+    def pruefe_passwort(self, passwort: str) -> bool:
+        """Admin-Passwort."""
+        return self._passt(self._daten, passwort)
 
-    def neue_sitzung(self) -> str:
+    def anmelden(self, benutzer, passwort) -> str | None:
+        """Rolle (``admin`` | ``gast``) bei passendem Benutzer und Passwort, sonst None."""
+        if not isinstance(benutzer, str):
+            return None
+        name = benutzer.strip().encode()
+        if hmac.compare_digest(name, BENUTZER.encode()):
+            return BENUTZER if self.pruefe_passwort(passwort) else None
+        if hmac.compare_digest(name, GAST.encode()):
+            return GAST if self._passt(self._daten.get("gast"), passwort) else None
+        return None
+
+    # --- Sitzungen ------------------------------------------------------------
+    def _sig(self, ablauf: str, rolle: str = BENUTZER) -> str:
+        d = self._daten if rolle == BENUTZER else self._daten["gast"]
+        return hmac.new(bytes.fromhex(d["schluessel"]), f"{rolle}:{ablauf}".encode() if rolle != BENUTZER
+                        else ablauf.encode(), "sha256").hexdigest()
+
+    def neue_sitzung(self, rolle: str = BENUTZER) -> str:
         ablauf = str(int(time.time()) + SITZUNG_S)
-        return f"{ablauf}.{self._sig(ablauf)}"
+        return f"{ablauf}.{self._sig(ablauf)}" if rolle == BENUTZER else f"g.{ablauf}.{self._sig(ablauf, GAST)}"
+
+    def rolle(self, wert: str | None) -> str | None:
+        """Rolle einer gültigen Sitzung, sonst None."""
+        if not self._daten or not isinstance(wert, str) or "." not in wert:
+            return None
+        rolle = BENUTZER
+        if wert.startswith("g."):
+            if not self.gast_eingerichtet:
+                return None
+            rolle, wert = GAST, wert[2:]
+        ablauf, _, sig = wert.partition(".")
+        if not ablauf.isdigit() or int(ablauf) < time.time():
+            return None
+        return rolle if hmac.compare_digest(sig, self._sig(ablauf, rolle)) else None
 
     def sitzung_gueltig(self, wert: str | None) -> bool:
-        if not self._daten or not wert or "." not in wert:
-            return False
-        ablauf, sig = wert.split(".", 1)
-        if not ablauf.isdigit() or int(ablauf) < time.time():
-            return False
-        return hmac.compare_digest(sig, self._sig(ablauf))
+        return self.rolle(wert) is not None
 
     # --- Bremse gegen Durchprobieren -------------------------------------------
     def gesperrt_s(self) -> int:

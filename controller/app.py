@@ -1058,6 +1058,8 @@ class Controller:
             "update.status": self._a_upd_status,
             "anmeldung.status": self._a_anm_status,
             "anmeldung.passwort_setzen": self._a_anm_setzen,
+            "anmeldung.gast_setzen": self._a_anm_gast_setzen,
+            "anmeldung.gast_entfernen": self._a_anm_gast_entfernen,
             "update.pruefen": self._a_upd_check,
             "update.installieren": self._a_upd_install,
             "geist.zustand": self._a_geist,
@@ -1437,7 +1439,19 @@ class Controller:
 
     # Nur über den lokalen Admin-Socket (web.NUR_ADMIN_SOCKET sperrt sie in /api/rpc).
     async def _a_anm_status(self, ctx, params):
-        return {"eingerichtet": self.anmeldung.eingerichtet}
+        return {"eingerichtet": self.anmeldung.eingerichtet, "gast_eingerichtet": self.anmeldung.gast_eingerichtet}
+
+    async def _a_anm_gast_setzen(self, ctx, params):
+        """Passwort des Gastes (nur ansehen, nichts ändern); beendet bisherige Gast-Sitzungen."""
+        try:
+            self.anmeldung.setze_gast_passwort(params.get("passwort"))
+        except ValueError as exc:
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
+        return {"ok": True}
+
+    async def _a_anm_gast_entfernen(self, ctx, params):
+        self.anmeldung.gast_entfernen()
+        return {"ok": True}
 
     async def _a_anm_setzen(self, ctx, params):
         try:
