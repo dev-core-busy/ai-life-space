@@ -21,6 +21,7 @@ from typing import Callable
 
 from lifespace import kognition
 
+from .geistantwort import BEGINN_S, GeistAntwort
 from .store import SHARED, Store
 
 log = logging.getLogger(__name__)
@@ -30,7 +31,6 @@ PRUEF_ABSTAND_S = 3600
 ERINNERUNG_ABSTAND_S = 24 * 3600     # Erinnerungstest höchstens einmal am Tag …
 ERINNERUNG_FRAGEN = 3                # … mit so vielen Fragen
 ERINNERUNG_ALTER_S = 2 * 86400       # nur Gespräche, die mindestens so alt sind
-ERINNERUNG_WARTEN_S = 300
 ERINNERUNG_MIN, ERINNERUNG_QUOTE = 9, 0.7
 DIALOG_PROBEN_MAX = 300
 BEZUG_MIN, BEZUG_QUOTE = 20, 0.75
@@ -192,7 +192,7 @@ class Entwicklung:
                  ist_pausiert: Callable[[], bool], oberstufe_stand: Callable[[], dict] | None = None):
         self.store, self.publish = store, publish
         self.llm_bereit, self.ist_pausiert = llm_bereit, ist_pausiert
-        self._antwort: asyncio.Future | None = None
+        self._warten = GeistAntwort("pruefstand")
         self.fehler = ""
         self.oberstufe_stand = oberstufe_stand or (lambda: {})
 
@@ -247,9 +247,7 @@ class Entwicklung:
     # -- Erinnerungstest -----------------------------------------------------
     def antwort_empfangen(self, event: dict):
         """Vom Controller für jedes ``dialog.antwort`` aufgerufen: die Antwort auf die laufende Erinnerungsfrage."""
-        d = _obj(event.get("data"))
-        if self._antwort and not self._antwort.done() and d.get("an") == "pruefstand":
-            self._antwort.set_result(str(d.get("text") or ""))
+        self._warten.ereignis(event)
 
     def fragen_waehlen(self, n: int) -> list[dict]:
         grenze = time.time() - ERINNERUNG_ALTER_S
@@ -267,22 +265,14 @@ class Entwicklung:
         random.shuffle(kandidaten)
         return kandidaten[:n]
 
-    async def erinnerung_testen(self, warten_s: float = ERINNERUNG_WARTEN_S) -> list[dict]:
+    async def erinnerung_testen(self, warten_s: float = BEGINN_S) -> list[dict]:
         ergebnisse = []
         for f in self.fragen_waehlen(ERINNERUNG_FRAGEN):
             wann = time.strftime("%d.%m.%Y gegen %H:%M Uhr", time.localtime(f["ts"]))
-            loop = asyncio.get_running_loop()
-            self._antwort = loop.create_future()
-            await self.publish("dialog.eingabe", {
+            antwort = await self._warten.fragen(self.publish, {
                 "von": "pruefstand", "erinnerung": True,
                 "text": f"Erinnerungsprüfung: Worum ging es in der Nachricht von {f['von']} am {wann}? Schlag in "
-                        "deinem Gedächtnis nach und antworte in einem Satz mit dem Inhalt – rate nicht."})
-            try:
-                antwort = await asyncio.wait_for(self._antwort, warten_s)
-            except asyncio.TimeoutError:
-                antwort = None
-            finally:
-                self._antwort = None
+                        "deinem Gedächtnis nach und antworte in einem Satz mit dem Inhalt – rate nicht."}, warten_s)
             if antwort is None:
                 continue                          # keine Antwort (beschäftigt): zählt nicht
             ergebnisse.append({"zeit": time.time(), "gefragt": f["ts"], "richtig": erinnerung_richtig(f["text"], antwort),

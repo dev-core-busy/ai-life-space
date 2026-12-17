@@ -26,6 +26,7 @@ from typing import Awaitable, Callable
 
 from lifespace import kognition
 
+from .geistantwort import BEGINN_S
 from .schule import Schule, SchulFehler
 from .store import SHARED, Store
 
@@ -157,7 +158,7 @@ class Oberstufe:
         sp = [a["text"] for a in self.schule.auftraege(nur_aktiv=True) if a.get("art") == "schwerpunkt"]
         return random.choice(sp) if sp and random.random() < 0.6 else random.choice(THEMEN)
 
-    async def kritik(self, von_hand: bool = False, warten_s: float = 300) -> dict:
+    async def kritik(self, von_hand: bool = False, warten_s: float = BEGINN_S) -> dict:
         if (grund := self.schule.grund_gegen_pruefung(von_hand=von_hand)):
             raise SchulFehler(grund)
         if not von_hand and self.kritik_heute() >= KRITIK_PRO_TAG:

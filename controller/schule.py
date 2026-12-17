@@ -28,6 +28,7 @@ from typing import Awaitable, Callable
 
 from lifespace import kognition
 
+from .geistantwort import BEGINN_S, GeistAntwort
 from .store import SHARED, Store
 
 log = logging.getLogger(__name__)
@@ -49,7 +50,6 @@ NIVEAUS = {1: "Grundlagen (Grundschule)", 2: "Zusammenhänge (Mittelstufe)", 3: 
 PRUEFUNGEN_PRO_TAG = 4
 PRUEF_ABSTAND_S = 600
 STUNDEN = range(7, 22)
-ANTWORT_WARTEN_S = 300
 FRUEHERE_FRAGEN_MAX = 40
 
 
@@ -113,7 +113,7 @@ class Schule:
         self.mensch_da, self.ist_pausiert, self.belegt, self.budget_frei = mensch_da, ist_pausiert, belegt, budget_frei
         self.laeuft: str | None = None
         self.fehler = ""
-        self._antwort: asyncio.Future | None = None
+        self._warten = GeistAntwort(VON)
         self._hand: asyncio.Task | None = None
 
     # -- Aufträge --------------------------------------------------------------
@@ -286,22 +286,12 @@ class Schule:
         return out
 
     def antwort_empfangen(self, event: dict):
-        d = event.get("data") if isinstance(event.get("data"), dict) else {}
-        if self._antwort and not self._antwort.done() and d.get("an") == VON:
-            self._antwort.set_result(str(d.get("text") or ""))
+        self._warten.ereignis(event)
 
     async def _fragen(self, text: str, daten: dict, warten_s: float) -> str | None:
-        loop = asyncio.get_running_loop()
-        self._antwort = loop.create_future()
-        await self.publish("dialog.eingabe", {"von": VON, "text": text, **daten})
-        try:
-            return await asyncio.wait_for(self._antwort, warten_s)
-        except asyncio.TimeoutError:
-            return None
-        finally:
-            self._antwort = None
+        return await self._warten.fragen(self.publish, {"von": VON, "text": text, **daten}, warten_s)
 
-    async def pruefen(self, aid: str, von_hand: bool = False, warten_s: float = ANTWORT_WARTEN_S) -> dict:
+    async def pruefen(self, aid: str, von_hand: bool = False, warten_s: float = BEGINN_S) -> dict:
         if (grund := self.grund_gegen_pruefung(von_hand=von_hand)):
             raise SchulFehler(grund)
         a = self._get(aid)

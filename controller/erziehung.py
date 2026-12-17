@@ -25,6 +25,7 @@ from typing import Awaitable, Callable
 
 from lifespace import kognition
 
+from .geistantwort import BEGINN_S, GeistAntwort
 from .store import SHARED, Store
 
 log = logging.getLogger(__name__)
@@ -35,7 +36,6 @@ PRUEF_ABSTAND_S = 900
 SITZUNG_ABSTAND_S = 3 * 3600
 STUNDEN = range(7, 22)                 # tagsüber – nachts ruht der Geist
 BUDGET_ANTEIL = 0.5                    # nur, solange weniger als die Hälfte des Stundenkontingents verbraucht ist
-ANTWORT_WARTEN_S = 300
 SITZUNGEN_MERKEN = 100
 GEUEBT_MAX = 200
 
@@ -121,7 +121,7 @@ class Erziehung:
         self.belegt = belegt                      # z. B. eine laufende Schulprüfung
         self.laeuft: str | None = None
         self.fehler = ""
-        self._antwort: asyncio.Future | None = None
+        self._warten = GeistAntwort(VON)
         self._hand: asyncio.Task | None = None
 
     # -- Zustand -------------------------------------------------------------
@@ -186,9 +186,7 @@ class Erziehung:
 
     # -- Ablauf --------------------------------------------------------------
     def antwort_empfangen(self, event: dict):
-        d = event.get("data") if isinstance(event.get("data"), dict) else {}
-        if self._antwort and not self._antwort.done() and d.get("an") == VON:
-            self._antwort.set_result(str(d.get("text") or ""))
+        self._warten.ereignis(event)
 
     async def _llm(self, messages: list[dict]) -> str:
         for _ in range(2):                       # denkende Modelle: leere Antwort bei Längenabbruch einmal wiederholen
@@ -247,7 +245,7 @@ class Erziehung:
             teile.append("Laufende Vorhaben:\n" + ("\n".join(vorhaben) if vorhaben else "keines"))
         return "\n\n".join(teile), geuebt
 
-    async def sitzung(self, von_hand: bool = False, warten_s: float = ANTWORT_WARTEN_S) -> dict | None:
+    async def sitzung(self, von_hand: bool = False, warten_s: float = BEGINN_S) -> dict | None:
         jetzt = time.time()
         if (grund := self.grund_gegen_sitzung(jetzt, von_hand)):
             if von_hand:
@@ -282,17 +280,12 @@ class Erziehung:
                 self.store.erziehung_add(sid, VON, text)
                 eintrag["wechsel"] = runde + 1
                 verlauf.append({"role": "assistant", "content": text})
-                loop = asyncio.get_running_loop()
-                self._antwort = loop.create_future()
-                await self.publish("dialog.eingabe", {"von": VON, "text": text,
-                                                      "erziehung": {"sitzung": sid, "runde": runde + 1, "letzte": letzte}})
-                try:
-                    antwort = await asyncio.wait_for(self._antwort, warten_s)
-                except asyncio.TimeoutError:
+                antwort = await self._warten.fragen(self.publish, {
+                    "von": VON, "text": text, "erziehung": {"sitzung": sid, "runde": runde + 1, "letzte": letzte}},
+                    warten_s)
+                if antwort is None:
                     abbruch = "Geist hat nicht geantwortet"
                     break
-                finally:
-                    self._antwort = None
                 self.store.erziehung_add(sid, "geist", antwort)
                 verlauf.append({"role": "user", "content": antwort[:3000]})
                 if letzte:

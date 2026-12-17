@@ -161,6 +161,12 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Geduld mit dem Geist (0.11.43):** Erzieher, Schule, Oberstufe und Erinnerungstest warten bis zu 10 Minuten, bis der Geist
+  anfängt (er meldet `dialog.denkt`), und danach bis zu 20 Minuten auf die fertige Antwort (`controller/geistantwort.py`).
+  Vorher gaben sie nach 5 Minuten auf – auf einem ausgelasteten LLM braucht schon ein kurzer Aufruf so lange. Meldungen
+  zu einer älteren Frage zählen nicht. `faehigkeiten` lässt den Quelltext als Python-Block statt in einem JSON-Feld
+  schreiben, in einem Aufruf mit festem Budget (16000 Tokens) ohne Wiederholung; eine abgeschnittene Antwort wird mit
+  diesem Grund gemeldet statt als „ungültiger Name“.
 - **Oberstufe (0.11.42):** Neunte Entwicklungsstufe „Kritisch prüfen und belegen“, unter Geist → Oberstufe. **Kritisches
   Prüfen**: Ein Prüfer schreibt Begründungen in fünf Schritten; ob und in welchem Schritt ein Fehler steckt, würfelt der
   Controller vorher (ein Drittel ist fehlerfrei) – der Geist muss den Schritt nennen oder „kein Fehler“ sagen, verglichen

@@ -288,7 +288,7 @@ class Controller:
                 self.store.dialog_add(event, self.cfg.data_dir / "dialog-bilder")
             except Exception:  # noqa: BLE001 – der Verlauf darf die Zustellung nie stören
                 log.exception("Gesprächsverlauf speichern")
-        if event["topic"] == "dialog.antwort":
+        if event["topic"] in ("dialog.antwort", "dialog.denkt"):     # denkt: der Geist hat angefangen
             self.entwicklung.antwort_empfangen(event)
             self.erziehung.antwort_empfangen(event)
             self.schule.antwort_empfangen(event)

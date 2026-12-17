@@ -178,6 +178,18 @@ Moderne, reaktionsschnelle Web-GUI (FastAPI-Backend mit WebSockets + cleanes Web
   Indikator-Eigenschaften wissenschaftlicher Bewusstseinstheorien (Grundlage: `docs/bewusstsein-indikatoren.md`)
 
 ### Todo
+* **Studium (Entwicklungsstufe 10 „Forschen“):** Auf die Oberstufe (0.11.42) folgt ein eigenes Forschungsprojekt,
+  geprüft über den Verbund statt durch das eigene LLM:
+  - *Vorab registriert:* Forschungsfrage, Hypothese und Methode legt der Geist fest, bevor Daten entstehen; der
+    Controller speichert sie unveränderlich (keine nachträglich passend gemachte Hypothese).
+  - *Echtes Experiment:* Code in der Sandbox erzeugt Messdaten; Code und Rohdaten verwahrt der Controller.
+  - *Replikation:* Ein Verbundpartner führt dasselbe Experiment in seiner eigenen Sandbox aus, der Controller vergleicht
+    die Ergebnisse ohne LLM – das tragende Kriterium.
+  - *Peer Review:* Der Partner-Geist begutachtet die Arbeit, der Autor überarbeitet und antwortet auf jeden Einwand.
+    Die Partner laufen mit verschiedenen Sprachmodellen – das Gutachten ist damit eine wirklich zweite Sicht, nicht
+    nur ein zweiter Kontext desselben Modells. Welches Modell begutachtet hat, wird mit dem Gutachten gespeichert.
+  - *Kriterium:* eine Arbeit, vom Partner reproduziert, die das Review nach der Überarbeitung besteht. Ohne
+    Verbundpartner begutachtet ersatzweise der Mensch (Replikation dann in einer frischen Sandbox).
 * **Geordnetes Beenden des Controllers:** Beim Neustart (z. B. für eine Aktualisierung) zuerst die
   Weboberfläche samt Live-Verbindungen (`WS /api/live`) und die Hintergrundaufgaben stoppen, erst danach
   die Datenbanken schließen. Heute kann eine offene Live-Verbindung noch lesen, wenn die Datenbank schon

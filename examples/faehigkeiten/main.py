@@ -33,6 +33,11 @@ FEHLER_MAX = 3
 LEER_MAX = 5
 AUSFUEHREN_S = 90           # Fähigkeiten dürfen das Netz und das LLM nutzen – das dauert
 AEHNLICH = 0.5              # Stichwort-Überlappung der Beschreibung, ab der eine neue Fähigkeit als doppelt gilt
+# Code samt Denken in EINEM Aufruf. Live (JSON mit eingebettetem Code, 8000 Tokens, leer → Wiederholung mit 16000):
+# 26 von 38 Aufrufen abgeschnitten, je 4–10 min – das LLM war so ausgelastet, dass der Geist keinem mehr antwortete.
+CODE_TOKENS = 16000
+CODE_ZEILEN = 150
+CODE_BLOCK = re.compile(r"```(?:python|py)?[ \t]*\n(.*)\n[ \t]*```", re.S)   # gierig: ``` im Code schadet nicht
 auftraege: queue.Queue = queue.Queue()
 
 
@@ -156,6 +161,39 @@ REGELN = ("Regeln: benannte Argumente mit Standardwerten, Rückgabe als dict. Er
           f"{AUSFUEHREN_S} s brauchen.")
 
 
+def code_anfragen(prompt: str, mit_kopf: bool) -> tuple[dict, str, str]:
+    """(Kopf, Quelltext, Grund des Scheiterns). Der Quelltext steht als Python-Block, nicht in einem JSON-Feld:
+    dort kostet jedes \\n und \\" Tokens, und ein abgeschnittenes JSON ist ganz verloren. Ein Aufruf mit festem
+    Budget und keine Wiederholung – eine zu lange Antwort wird gemeldet, nicht noch einmal teuer erzeugt."""
+    form = ("Antworte in genau dieser Form: zuerst eine Zeile JSON "
+            '{"name": "snake_case_name", "verbessern": ""}, darunter der vollständige Modulquelltext in einem '
+            "einzigen ```python-Block." if mit_kopf else
+            "Antworte nur mit dem vollständigen neuen Modulquelltext in einem einzigen ```python-Block.")
+    try:
+        r = lifespace.llm.chat([{"role": "user", "content": f"{prompt}\n\nHalte das Modul knapp (höchstens "
+                                                            f"{CODE_ZEILEN} Zeilen). {form}"}], max_tokens=CODE_TOKENS)
+    except Exception as exc:  # noqa: BLE001 – Token-Limit, LLM nicht erreichbar: Lernauftrag scheitert, Dienst läuft
+        return {}, "", f"LLM nicht verfügbar: {getattr(exc, 'message', exc)}"[:300]
+    text = str(r.get("content") or "")
+    m = CODE_BLOCK.search(text)
+    kopf = kg.json_aus(text[:m.start()] if m else text, {})
+    kopf = kopf if isinstance(kopf, dict) else {}
+    if m:
+        return kopf, m.group(1), ""
+    if isinstance(kopf.get("code"), str) and kopf["code"].strip():        # altes Format (Code im JSON) geht auch
+        return kopf, kopf["code"], ""
+    if r.get("stop_reason") in ("length", "max_tokens"):
+        return kopf, "", (f"Antwort abgeschnitten (über {CODE_TOKENS} Tokens) – die Fähigkeit kleiner fassen "
+                          "oder in Teile zerlegen")
+    return kopf, "", "keine Antwort mit Quelltext"
+
+
+def ablehnen(name: str, beschreibung: str, auftrag: str, grund: str):
+    lifespace.events.publish("faehigkeit.abgelehnt", {"name": name, "beschreibung": beschreibung, "grund": grund,
+                                                      **({"auftrag": auftrag} if auftrag else {})})
+    kg.zaehle("faehigkeiten", "ohne_code")
+
+
 def beschreibung_aus(code: str) -> str:
     try:
         for n in ast.parse(code).body:
@@ -186,28 +224,31 @@ def lernen(daten: dict):
     vorhanden = verzeichnis()
     if re.fullmatch(r"[a-z][a-z0-9_]{1,40}", verbessern) and (SKILLS / f"{verbessern}.py").is_file():
         alt = (SKILLS / f"{verbessern}.py").read_text()[:12000]
-        plan = kg.frage_json(
+        _, code, grund = code_anfragen(
             f"Verbessere die Fähigkeit {verbessern}: {beschreibung}\n\nBisheriger Quelltext:\n{alt}\n\n{REGELN} "
             "Übernommen wird die Verbesserung nur, wenn ihr Test danach weiter besteht und MEHR nachweist als vorher "
-            "(zusätzliche aussagekräftige assert für das neue Verhalten). Name und Aufruf bleiben gleich. "
-            '{"code": "…vollständiger neuer Modulquelltext…"}', {})
-        code = str((plan if isinstance(plan, dict) else {}).get("code") or "")
+            "(zusätzliche aussagekräftige assert für das neue Verhalten). Name und Aufruf bleiben gleich.", False)
+        if grund:
+            ablehnen(verbessern, beschreibung, auftrag, grund)
+            return
         einreichen(verbessern, code, beschreibung, f"Fähigkeit {verbessern} verbessert: {beschreibung}",
                    auftrag=auftrag, ersetzen=True)
         return
-    plan = kg.frage_json(
+    plan, code, grund = code_anfragen(
         f"Schreibe eine neue Fähigkeit als Python-Modul: {beschreibung}\n\n"
         "Vorhandene Fähigkeiten (nicht doppeln – passt eine schon fast, nenne ihren Namen in \"verbessern\" "
-        "statt neu zu schreiben):\n" + "\n".join(f"- {f['name']}: {f['beschreibung'][:90]}" for f in vorhanden[-80:]) +
-        f"\n\nAufbau:\n{VORLAGE}\n{REGELN} "
-        '{"name": "snake_case_name", "code": "…vollständiger Modulquelltext…", "verbessern": ""}', {})
-    plan = plan if isinstance(plan, dict) else {}
+        "statt neu zu schreiben, der Quelltext-Block entfällt dann):\n"
+        + "\n".join(f"- {f['name']}: {f['beschreibung'][:90]}" for f in vorhanden[-80:]) +
+        f"\n\nAufbau:\n{VORLAGE}\n{REGELN}", True)
     ziel = str(plan.get("verbessern") or "").strip()
     if ziel and not daten.get("_umgeleitet") and re.fullmatch(r"[a-z][a-z0-9_]{1,40}", ziel) \
             and (SKILLS / f"{ziel}.py").is_file():
         lernen({**daten, "verbessern": ziel, "_umgeleitet": True})
         return
-    name, code = str(plan.get("name") or ""), str(plan.get("code") or "")
+    name = str(plan.get("name") or "")
+    if grund:
+        ablehnen(name, beschreibung, auftrag, grund)
+        return
     if (gleich := doppelt(name, code, vorhanden)):
         lifespace.events.publish("faehigkeit.abgelehnt", {
             "name": name, "auftrag": auftrag, "beschreibung": beschreibung,

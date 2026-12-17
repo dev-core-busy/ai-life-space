@@ -198,6 +198,33 @@ def test_doppelte_faehigkeit_wird_erkannt():
     assert f.doppelt("wetter_abrufen", 'BESCHREIBUNG = "Aktuelles Wetter für einen Ort"\n', vorhanden) is None
 
 
+def test_code_als_block_und_abgeschnitten_gemeldet(monkeypatch):
+    """Quelltext als Python-Block nach einer JSON-Zeile, ein Aufruf mit festem Budget; abgeschnitten = klarer Grund
+    statt „ungültiger Name“ (live: 26 von 38 Aufrufen am Limit, der Geist rätselte über den Namen)."""
+    f = lade("faehigkeiten")
+    aufrufe, antworten, gemeldet = [], [], []
+    monkeypatch.setattr(f.lifespace.llm, "chat", lambda msgs, **kw: (aufrufe.append(kw), antworten.pop(0))[1])
+    monkeypatch.setattr(f.lifespace.events, "publish", lambda topic, daten: gemeldet.append((topic, daten)))
+    monkeypatch.setattr(f.kg, "zaehle", lambda *a: None)
+    code = 'BESCHREIBUNG = "x"\nTEXT = """```"""\n\ndef test():\n    assert TEXT\n'
+    antworten.append({"content": '{"name": "zaehler", "verbessern": ""}\n```python\n' + code + '```\n',
+                      "stop_reason": "end"})
+    assert f.code_anfragen("Schreib etwas", True) == ({"name": "zaehler", "verbessern": ""}, code.rstrip("\n"), "")
+    assert aufrufe == [{"max_tokens": f.CODE_TOKENS}]
+    antworten.append({"content": '{"name": "zaehler", "code": "X = 1"}', "stop_reason": "end"})   # altes Format
+    assert f.code_anfragen("p", True)[1:] == ("X = 1", "")
+    antworten.append({"content": '{"name": "gross"}\n```python\nimport os\ndef ausf', "stop_reason": "length"})
+    kopf, code, grund = f.code_anfragen("p", True)
+    assert code == "" and grund.startswith("Antwort abgeschnitten") and len(aufrufe) == 3     # keine Wiederholung
+    # lernen meldet den Grund mit Auftrag zurück – und reicht nichts ein
+    monkeypatch.setattr(f, "verzeichnis", lambda: [])
+    monkeypatch.setattr(f, "einreichen", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("eingereicht")))
+    antworten.append({"content": "", "stop_reason": "length"})
+    f.lernen({"beschreibung": "PDF laden", "auftrag": "a1"})
+    assert gemeldet[-1][0] == "faehigkeit.abgelehnt" and gemeldet[-1][1]["auftrag"] == "a1"
+    assert "abgeschnitten" in gemeldet[-1][1]["grund"] and len(aufrufe) == 4
+
+
 def test_messwert_belohnt_neue_und_gruendlicher_gepruefte_faehigkeiten(tmp_path):
     (tmp_path / "skills").mkdir()
     zwei = 'BESCHREIBUNG = "a"\n\ndef ausfuehren(x=1):\n    return {"x": x}\n\ndef test():\n    assert ausfuehren()["x"] == 1\n    assert ausfuehren(2)["x"] == 2\n'
