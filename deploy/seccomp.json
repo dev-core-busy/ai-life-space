@@ -1,0 +1,293 @@
+{
+ "defaultAction": "SCMP_ACT_ALLOW",
+ "archMap": [
+  {
+   "architecture": "SCMP_ARCH_X86_64",
+   "subArchitectures": [
+    "SCMP_ARCH_X86",
+    "SCMP_ARCH_X32"
+   ]
+  },
+  {
+   "architecture": "SCMP_ARCH_AARCH64",
+   "subArchitectures": [
+    "SCMP_ARCH_ARM"
+   ]
+  }
+ ],
+ "syscalls": [
+  {
+   "names": [
+    "kexec_load",
+    "kexec_file_load",
+    "init_module",
+    "finit_module",
+    "delete_module",
+    "create_module",
+    "query_module",
+    "get_kernel_syms",
+    "reboot",
+    "swapon",
+    "swapoff",
+    "acct",
+    "nfsservctl",
+    "quotactl",
+    "quotactl_fd",
+    "vhangup"
+   ],
+   "action": "SCMP_ACT_ERRNO",
+   "errnoRet": 1,
+   "comment": "Kernel und Rechner verwalten"
+  },
+  {
+   "names": [
+    "bpf",
+    "perf_event_open",
+    "userfaultfd",
+    "kcmp",
+    "lookup_dcookie",
+    "fanotify_init",
+    "syslog"
+   ],
+   "action": "SCMP_ACT_ERRNO",
+   "errnoRet": 1,
+   "comment": "Kernel ausforschen, häufige Ausbruchswege"
+  },
+  {
+   "names": [
+    "ptrace",
+    "process_vm_readv",
+    "process_vm_writev",
+    "process_madvise",
+    "pidfd_getfd"
+   ],
+   "action": "SCMP_ACT_ERRNO",
+   "errnoRet": 1,
+   "comment": "Fremde Prozesse lesen oder verändern"
+  },
+  {
+   "names": [
+    "keyctl",
+    "add_key",
+    "request_key"
+   ],
+   "action": "SCMP_ACT_ERRNO",
+   "errnoRet": 1,
+   "comment": "Schlüsselbund des Kernels ist nicht je Container getrennt"
+  },
+  {
+   "names": [
+    "open_by_handle_at"
+   ],
+   "action": "SCMP_ACT_ERRNO",
+   "errnoRet": 1,
+   "comment": "Dateien außerhalb des Containers über Handles öffnen"
+  },
+  {
+   "names": [
+    "settimeofday",
+    "stime",
+    "clock_settime",
+    "clock_settime64",
+    "clock_adjtime",
+    "clock_adjtime64",
+    "adjtimex"
+   ],
+   "action": "SCMP_ACT_ERRNO",
+   "errnoRet": 1,
+   "comment": "Uhr des Rechners stellen"
+  },
+  {
+   "names": [
+    "iopl",
+    "ioperm",
+    "vm86",
+    "vm86old",
+    "modify_ldt",
+    "personality",
+    "uselib",
+    "ustat",
+    "sysfs",
+    "_sysctl"
+   ],
+   "action": "SCMP_ACT_ERRNO",
+   "errnoRet": 1,
+   "comment": "Veraltet oder hardwarenah"
+  },
+  {
+   "names": [
+    "mbind",
+    "migrate_pages",
+    "move_pages",
+    "set_mempolicy"
+   ],
+   "action": "SCMP_ACT_ERRNO",
+   "errnoRet": 1,
+   "comment": "NUMA-Speicherverwaltung"
+  },
+  {
+   "names": [
+    "io_uring_setup",
+    "io_uring_enter",
+    "io_uring_register"
+   ],
+   "action": "SCMP_ACT_ERRNO",
+   "errnoRet": 38,
+   "comment": "Häufiger Ausbruchsweg; Programme weichen bei ENOSYS aus"
+  },
+  {
+   "names": [
+    "fsopen",
+    "fsconfig",
+    "fsmount",
+    "fspick"
+   ],
+   "action": "SCMP_ACT_ERRNO",
+   "errnoRet": 38,
+   "comment": "Neue Mount-Schnittstelle; mount nimmt bei ENOSYS die alte"
+  },
+  {
+   "names": [
+    "socketcall"
+   ],
+   "action": "SCMP_ACT_ERRNO",
+   "errnoRet": 38,
+   "comment": "32-Bit-Umgehung der Socket-Regeln"
+  },
+  {
+   "names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ERRNO",
+   "errnoRet": 97,
+   "comment": "AF_KEY",
+   "args": [
+    {
+     "index": 0,
+     "value": 15,
+     "op": "SCMP_CMP_EQ"
+    }
+   ]
+  },
+  {
+   "names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ERRNO",
+   "errnoRet": 97,
+   "comment": "AF_PACKET",
+   "args": [
+    {
+     "index": 0,
+     "value": 17,
+     "op": "SCMP_CMP_EQ"
+    }
+   ]
+  },
+  {
+   "names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ERRNO",
+   "errnoRet": 97,
+   "comment": "AF_RDS",
+   "args": [
+    {
+     "index": 0,
+     "value": 21,
+     "op": "SCMP_CMP_EQ"
+    }
+   ]
+  },
+  {
+   "names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ERRNO",
+   "errnoRet": 97,
+   "comment": "AF_CAN",
+   "args": [
+    {
+     "index": 0,
+     "value": 29,
+     "op": "SCMP_CMP_EQ"
+    }
+   ]
+  },
+  {
+   "names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ERRNO",
+   "errnoRet": 97,
+   "comment": "AF_TIPC",
+   "args": [
+    {
+     "index": 0,
+     "value": 30,
+     "op": "SCMP_CMP_EQ"
+    }
+   ]
+  },
+  {
+   "names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ERRNO",
+   "errnoRet": 97,
+   "comment": "AF_BLUETOOTH",
+   "args": [
+    {
+     "index": 0,
+     "value": 31,
+     "op": "SCMP_CMP_EQ"
+    }
+   ]
+  },
+  {
+   "names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ERRNO",
+   "errnoRet": 97,
+   "comment": "AF_ALG",
+   "args": [
+    {
+     "index": 0,
+     "value": 38,
+     "op": "SCMP_CMP_EQ"
+    }
+   ]
+  },
+  {
+   "names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ERRNO",
+   "errnoRet": 97,
+   "comment": "AF_VSOCK",
+   "args": [
+    {
+     "index": 0,
+     "value": 40,
+     "op": "SCMP_CMP_EQ"
+    }
+   ]
+  },
+  {
+   "names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ERRNO",
+   "errnoRet": 97,
+   "comment": "AF_XDP",
+   "args": [
+    {
+     "index": 0,
+     "value": 44,
+     "op": "SCMP_CMP_EQ"
+    }
+   ]
+  }
+ ]
+}

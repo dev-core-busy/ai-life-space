@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -125,6 +126,8 @@ class NetworkMount:
         out, _ = await proc.communicate()
         text = out.decode(errors="replace").strip()
         if proc.returncode != 0:
+            if Path("/.dockerenv").exists() and re.search(r"permission denied|not permitted|must be superuser", text, re.I):
+                text += " – dem Container fehlt vermutlich das Recht zum Einhängen, siehe docker-compose.netzlaufwerk.yml"
             raise MountError(text or f"Hilfsskript endete mit {proc.returncode}")
         return text
 

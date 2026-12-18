@@ -33,6 +33,11 @@ SANDBOX_RUN = "/run/ai-life-space"
 _ETC_FILES = ("ld.so.cache", "localtime", "passwd", "group", "nsswitch.conf")
 
 
+# --disable-userns: in einem eigenen Benutzer-Namensraum hätte ein Skript wieder Rechte und käme an fehleranfällige Teile
+# des Kernels (Mounts, Netzfilter) heran – der übliche erste Schritt eines Ausbruchs.
+ABSCHOTTUNG = ("--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session")
+
+
 def laufzeit_mounts() -> list[str]:
     """Runtimes read-only; Debian nutzt merged-/usr (bin, lib … sind Symlinks)."""
     cmd = ["--ro-bind", "/usr", "/usr"]
@@ -270,7 +275,7 @@ class SandboxManager:
         entry = entry or mf.einstiegspunkt
         prefix = self._prefix(mf)
         # Im Benutzermodus setzt das Hilfsskript /usr/bin/bwrap selbst davor (es startet nur bwrap).
-        cmd = prefix + ([] if self.cfg.sandbox.benutzer else ["bwrap"]) + ["--unshare-all", "--die-with-parent", "--new-session",
+        cmd = prefix + ([] if self.cfg.sandbox.benutzer else ["bwrap"]) + [*ABSCHOTTUNG,
                "--hostname", "life-space", "--cap-drop", "ALL"]
         cmd += laufzeit_mounts()
         cmd += ["--bind", str(life_space or self.cfg.life_space_dir), SANDBOX_LIFE_SPACE]

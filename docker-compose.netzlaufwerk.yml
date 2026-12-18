@@ -1,0 +1,14 @@
+# Nur für das optionale Netzlaufwerk (life-space/ auf NFS/SMB): Einhängen braucht SYS_ADMIN – ein weitreichendes Recht,
+# deshalb nicht in der Grundeinstellung. Einschalten in .env (docker-compose.override.yml nur, falls vorhanden):
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.override.yml:docker-compose.netzlaufwerk.yml
+services:
+  ai-life-space:
+    cap_add:
+      - SYS_ADMIN
+      - DAC_OVERRIDE
+      - DAC_READ_SEARCH
+      - NET_BIND_SERVICE
+    # Ohne ./life-space: dort wird das Netzlaufwerk eingehängt, ein Verzeichnis des Rechners läge im Weg.
+    volumes: !override
+      - ./config:/app/config
+      - ./data:/app/data

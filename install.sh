@@ -16,6 +16,7 @@
 #   LIFESPACE_BIND     Adresse der Weboberfläche  (Standard: 127.0.0.1 – die Oberfläche hat KEINE Anmeldung)
 #   LIFESPACE_PORT     Port der Weboberfläche     (Standard: 8080)
 #   LIFESPACE_NAME     Name der Container         (Standard: ai-life-space)
+#   LIFESPACE_RAM      Speichergrenze, z. B. 6g   (Standard: drei Viertel des Arbeitsspeichers)
 #   LIFESPACE_DOCKER_INSTALL=0   Docker nicht automatisch installieren
 #   LIFESPACE_AUTOUPDATE=0       keine Selbstaktualisierung (Standard: an, nur signierte Commits)
 #   GITHUB_TOKEN       nur für ein privates Repository; wird nirgends gespeichert
@@ -208,6 +209,19 @@ set_env LIFESPACE_GID "$CGID"
 keep_or_set LIFESPACE_BIND "${LIFESPACE_BIND:-}" "$BIND"
 keep_or_set LIFESPACE_PORT "${LIFESPACE_PORT:-}" "$PORT"
 keep_or_set LIFESPACE_NAME "${LIFESPACE_NAME:-}" "$NAME"
+# Höchstens drei Viertel des Arbeitsspeichers – ein Skript soll den Rechner nicht lahmlegen können.
+ram_mb=$(( $("${DOCKER[@]}" info -f '{{.MemTotal}}' 2>/dev/null || echo 0) / 1048576 * 3 / 4 ))
+(( ram_mb >= 1024 )) && keep_or_set LIFESPACE_RAM "${LIFESPACE_RAM:-}" "${ram_mb}m"
+# Das Recht zum Einhängen (SYS_ADMIN) bekommt der Container nur, wenn ein Netzlaufwerk eingeschaltet ist.
+netzlaufwerk=$(awk '/^\[/{sec=$0} sec=="[netzlaufwerk]" && /^aktiv *= *true/{print 1; exit}' config/controller.toml)
+if [[ "$netzlaufwerk" == 1 && "$(get_env COMPOSE_FILE)" != *netzlaufwerk* ]]; then
+    dateien=$(get_env COMPOSE_FILE)
+    if [[ -z "$dateien" ]]; then
+        dateien=docker-compose.yml
+        [[ -f docker-compose.override.yml ]] && dateien+=:docker-compose.override.yml
+    fi
+    set_env COMPOSE_FILE "$dateien:docker-compose.netzlaufwerk.yml"
+fi
 BIND=$(get_env LIFESPACE_BIND); PORT=$(get_env LIFESPACE_PORT); NAME=$(get_env LIFESPACE_NAME)
 set_env LIFESPACE_COMMIT "$(as_owner git -C "$DIR" rev-parse HEAD)"   # Commit ins Image
 set_env COMPOSE_PROJECT_NAME "$NAME"     # zwei Installationen auf einem Rechner stören sich nicht

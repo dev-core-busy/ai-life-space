@@ -27,11 +27,8 @@ case "${1:-}" in
         [[ "$opt" =~ ^[A-Za-z0-9=,._/:@-]*$ ]] || die "Optionen enthalten unzulässige Zeichen"
         ziel_pruefen "$ziel"
         mountpoint -q "$ziel" && die "$ziel ist bereits eingehängt"
-        if [[ -n "$opt" ]]; then
-            exec mount -t "$typ" -o "$opt" -- "$quelle" "$ziel"
-        else
-            exec mount -t "$typ" -- "$quelle" "$ziel"
-        fi
+        # Auf dem Netzlaufwerk gelten nie Gerätedateien oder setuid-Programme; steht am Ende, gewinnt also immer.
+        exec mount -t "$typ" -o "${opt:+$opt,}nosuid,nodev" -- "$quelle" "$ziel"
         ;;
     umount)
         [[ $# -eq 2 ]] || die "Aufruf: umount <ziel>"

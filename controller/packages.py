@@ -21,7 +21,7 @@ from pathlib import Path
 
 from lifespace.packages import AUFGEGEBEN
 
-from .sandbox import laufzeit_mounts
+from .sandbox import ABSCHOTTUNG, laufzeit_mounts
 
 # Anforderungs-String ohne pip-Optionen (keine führenden "-", keine Pfade/URLs).
 _SPEC = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]*(\[[A-Za-z0-9._,\-]+\])?\s*([<>=!~]=?\s*[A-Za-z0-9.*+!\-]+\s*,?\s*)*$")
@@ -168,7 +168,7 @@ class Packages:
     def _sandbox(self, rad: Path) -> list[str]:
         """Ohne Netz; sichtbar sind nur die Runtimes, die Paket-venv (schreibbar) und die geladenen Dateien."""
         venv = str(self.venv_dir)
-        return ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL", *laufzeit_mounts(),
+        return ["bwrap", *ABSCHOTTUNG, "--cap-drop", "ALL", *laufzeit_mounts(),
                 "--ro-bind-try", "/etc/ssl/certs", "/etc/ssl/certs",         # pip liest sie schon beim Start
                 "--bind", venv, venv, "--ro-bind", str(rad), "/pakete", "--chdir", "/tmp", "--clearenv",
                 "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C.UTF-8", "--"]

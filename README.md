@@ -161,6 +161,11 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Schutz vor Schadsoftware, Stufe 2 (0.11.49):** Der Container hat nur noch fünf statt 15 Root-Rechte (kein `SYS_ADMIN`, kein
+  rohes Netzwerk), eine eigene seccomp-Sperrliste statt gar keinem Filter und feste Grenzen für Speicher, Prozesse und Logs.
+  Skripte können keine eigenen Benutzer-Namensräume mehr anlegen, den üblichen ersten Schritt eines Ausbruchs. Die
+  Suchmaschine läuft ganz ohne Root-Rechte. **Wirkt erst nach** `docker compose up -d --build` – die Selbstaktualisierung
+  erneuert nur den Code, nicht den Container.
 - **Schutz vor Schadsoftware, Stufe 1 (0.11.48):** *Pakete:* Geladen wird mit dem pip des Controllers und nur fertig Gebautes;
   installiert wird in einer Sandbox ohne Netz, die nur die Paket-Umgebung sieht. Code aus Paketen läuft damit nie mit den
   Rechten des Controllers. Pakete, die es nur als Quelltext gibt, lassen sich nicht installieren. *Internet-Proxy:* Skripte
@@ -342,8 +347,13 @@ hängenden Controller und startet ihn ebenfalls neu. Fällt der Supervisor selbs
 Docker den Container neu.
 
 Eingebunden werden `config/`, `data/` und `life-space/`. Der Container braucht für bubblewrap
-`seccomp=unconfined`, `apparmor=unconfined` und `systempaths=unconfined`, für das
-Netzlaufwerk zusätzlich `SYS_ADMIN` – alles in `docker-compose.yml` gesetzt.
+`apparmor=unconfined` und `systempaths=unconfined`; statt der seccomp-Vorgabe von Docker gilt eine eigene Sperrliste
+(`deploy/seccomp.json`). Von den Root-Rechten behält er nur, was Benutzerwechsel und Signale der Skripte brauchen. Grenzen in
+`.env`: `LIFESPACE_RAM` (Standard `8g`) und `LIFESPACE_CPUS` (Standard unbegrenzt).
+
+Nur wer das **Netzlaufwerk** nutzt, braucht zusätzlich `SYS_ADMIN`. Dafür in `.env` eintragen (der Installer erledigt das,
+wenn es in der Konfiguration eingeschaltet ist; die Override-Datei nur nennen, falls vorhanden) und neu starten:
+`COMPOSE_FILE=docker-compose.yml:docker-compose.netzlaufwerk.yml`
 
 Ohne `config/controller.toml` gilt die Vorlage mit dem Test-LLM `fake` (antwortet „Echo: …“).
 Beim ersten Start wird `life-space/` mit den Beispielen aus `examples/` gefüllt.
@@ -433,7 +443,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest                                        # alle Tests, parallel (~10 s)
 .venv/bin/python -m pytest -n 0 tests/test_ipc.py -k stream  # ein einzelner Test
 # im Container (prüft auch bubblewrap unter Docker):
-docker run --rm --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+docker run --rm --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add SETPCAP --cap-add KILL --cap-add AUDIT_WRITE \
+  --security-opt seccomp=deploy/seccomp.json --security-opt apparmor=unconfined \
   --security-opt systempaths=unconfined ai-life-space:latest /app/.venv/bin/python -m pytest -q tests
 ```
 

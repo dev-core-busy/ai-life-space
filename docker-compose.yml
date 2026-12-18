@@ -19,14 +19,29 @@ services:
       - ./config:/app/config          # controller.toml, secrets.toml, Zertifikat (gitignored)
       - ./data:/app/data              # SQLite, Git von life-space, Paket-venv, Logs
       - ./life-space:/app/life-space  # Sandbox-Verzeichnis der Skripte
-    # bubblewrap im Container braucht User-Namespaces und ein eigenes /proc:
+    # bubblewrap im Container braucht User-Namespaces, mount und ein eigenes /proc – die Docker-Vorgaben sperren das.
+    # Statt ohne Filter läuft der Container mit einer eigenen Sperrliste (Kernel, fremde Prozesse, VM-Sockets …).
     security_opt:
-      - seccomp=unconfined
+      - seccomp=deploy/seccomp.json
       - apparmor=unconfined
       - systempaths=unconfined
-    # Nur für das optionale Netzlaufwerk (mount im Container über das Hilfsskript):
+    # Nur, was die Hilfsskripte (sudo, Benutzerwechsel der Skripte, Signale) brauchen. SYS_ADMIN gibt es nur mit
+    # docker-compose.netzlaufwerk.yml (siehe dort).
+    cap_drop:
+      - ALL
     cap_add:
-      - SYS_ADMIN
+      - SETUID
+      - SETGID
+      - SETPCAP
+      - KILL
+      - AUDIT_WRITE
+    # Grenzen: ein Skript soll den Rechner nicht lahmlegen können (0 = unbegrenzt)
+    pids_limit: 2048
+    mem_limit: ${LIFESPACE_RAM:-8g}
+    cpus: ${LIFESPACE_CPUS:-0}
+    logging: &log
+      driver: json-file
+      options: {max-size: 20m, max-file: "5"}
     depends_on:
       - searxng
     # Hardware: echte Geräte durchreichen (nur vorhandene eintragen – sonst startet der Container nicht).
@@ -45,3 +60,10 @@ services:
       - ./config/searxng:/etc/searxng
     environment:
       - SEARXNG_BASE_URL=http://searxng:8080/
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 512
+    mem_limit: 1g
+    logging: *log
