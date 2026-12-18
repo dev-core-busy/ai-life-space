@@ -35,6 +35,12 @@ services:
       - SETPCAP
       - KILL
       - AUDIT_WRITE
+      - NET_ADMIN                     # nur zum Setzen des Netzfilters beim Start, der Controller bekommt es nicht
+    # Netzfilter: ins Internet ja, ins interne Netz nur zu diesen Zielen (scripts/netz-start.py, Werte in .env)
+    environment:
+      - LIFESPACE_NETZFILTER=${LIFESPACE_NETZFILTER:-an}
+      - LIFESPACE_NETZ_ERLAUBT=${LIFESPACE_NETZ_ERLAUBT:-}
+      - LIFESPACE_NETZ_GESPERRT=${LIFESPACE_NETZ_GESPERRT:-}
     # Grenzen: ein Skript soll den Rechner nicht lahmlegen können (0 = unbegrenzt)
     pids_limit: 2048
     mem_limit: ${LIFESPACE_RAM:-8g}

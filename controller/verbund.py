@@ -33,6 +33,8 @@ from typing import Awaitable, Callable
 
 import httpx
 
+from . import netz
+
 log = logging.getLogger("verbund")
 
 NAME_MUSTER = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}$")
@@ -276,6 +278,8 @@ class Verbund:
             r = await self._client_holen().post(p.url + PFAD, content=inhalt, headers=kopf)
         except httpx.HTTPError as exc:
             text = f"{name} nicht erreichbar: {type(exc).__name__}{': ' + str(exc) if str(exc) else ''}"
+            if isinstance(exc, httpx.TransportError):
+                text += await netz.filter_hinweis(p.url)
             self._merke(name, erreichbar=False, fehler=text, geprueft=time.time())
             raise VerbundFehler(text, 502) from exc
         erwartet = signatur(p.schluessel, "antwort", einmal, name.lower(), self.name.lower(), inhalt=r.content)

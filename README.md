@@ -161,6 +161,10 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Schutz vor Schadsoftware, Stufe 3 (0.11.50):** Ein Netzfilter sperrt dem ganzen Container das interne Netz samt Rechner,
+  außer zu freigegebenen Zielen. Er gilt auch, wenn der Controller selbst übernommen würde: Gesetzt wird er vor dessen Start,
+  das Recht zum Ändern ist danach weg, und die Freigaben stehen in `.env` auf dem Rechner. Abgewiesene Versuche zeigt die
+  Oberfläche unter Konfiguration → Internet. Siehe [Netzfilter](#netzfilter). **Wirkt erst nach** `docker compose up -d --build`.
 - **Schutz vor Schadsoftware, Stufe 2 (0.11.49):** Der Container hat nur noch fünf statt 15 Root-Rechte (kein `SYS_ADMIN`, kein
   rohes Netzwerk), eine eigene seccomp-Sperrliste statt gar keinem Filter und feste Grenzen für Speicher, Prozesse und Logs.
   Skripte können keine eigenen Benutzer-Namensräume mehr anlegen, den üblichen ersten Schritt eines Ausbruchs. Die
@@ -354,6 +358,20 @@ Eingebunden werden `config/`, `data/` und `life-space/`. Der Container braucht f
 Nur wer das **Netzlaufwerk** nutzt, braucht zusätzlich `SYS_ADMIN`. Dafür in `.env` eintragen (der Installer erledigt das,
 wenn es in der Konfiguration eingeschaltet ist; die Override-Datei nur nennen, falls vorhanden) und neu starten:
 `COMPOSE_FILE=docker-compose.yml:docker-compose.netzlaufwerk.yml`
+
+### Netzfilter
+
+Der Container erreicht das Internet, aber keine internen Adressen: privat, Tailnet, Link-Local, der Rechner selbst. Was er dort
+braucht, steht in `.env` (der Installer trägt beim ersten Mal die Ziele aus der Konfiguration ein); danach `docker compose up -d`:
+
+```bash
+LIFESPACE_NETZ_ERLAUBT=llm.example.lan:443,192.0.2.20:8000   # Name, Adresse oder Netz, wahlweise mit :port
+LIFESPACE_NETZ_GESPERRT=198.51.100.0/24                      # zusätzlich, falls das eigene Netz öffentliche Adressen nutzt
+LIFESPACE_NETZFILTER=an                                      # aus = kein Netzfilter
+```
+
+Ist das LLM nicht erreichbar, weil der Filter es sperrt, steht das in der Fehlermeldung. Lässt sich der Filter nicht setzen,
+startet der Container nicht (Grund im Log). Nicht erfasst ist die Suchmaschine, sie läuft in einem eigenen Container.
 
 Ohne `config/controller.toml` gilt die Vorlage mit dem Test-LLM `fake` (antwortet „Echo: …“).
 Beim ersten Start wird `life-space/` mit den Beispielen aus `examples/` gefüllt.

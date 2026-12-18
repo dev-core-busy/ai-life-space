@@ -16,6 +16,8 @@
 #   LIFESPACE_BIND     Adresse der Weboberfläche  (Standard: 127.0.0.1 – die Oberfläche hat KEINE Anmeldung)
 #   LIFESPACE_PORT     Port der Weboberfläche     (Standard: 8080)
 #   LIFESPACE_NAME     Name der Container         (Standard: ai-life-space)
+#   LIFESPACE_NETZ_ERLAUBT   Ziele im internen Netz, z. B. llm.example.lan:443 (Standard: aus der Konfiguration)
+#   LIFESPACE_NETZ_GESPERRT  zusätzlich gesperrte Netze (Standard: eigenes Netz, falls es öffentliche Adressen benutzt)
 #   LIFESPACE_RAM      Speichergrenze, z. B. 6g   (Standard: drei Viertel des Arbeitsspeichers)
 #   LIFESPACE_DOCKER_INSTALL=0   Docker nicht automatisch installieren
 #   LIFESPACE_AUTOUPDATE=0       keine Selbstaktualisierung (Standard: an, nur signierte Commits)
@@ -222,6 +224,28 @@ if [[ "$netzlaufwerk" == 1 && "$(get_env COMPOSE_FILE)" != *netzlaufwerk* ]]; th
     fi
     set_env COMPOSE_FILE "$dateien:docker-compose.netzlaufwerk.yml"
 fi
+# Netzfilter: der Container darf ins Internet, ins interne Netz nur zu diesen Zielen. Beim ersten Mal aus der vorhandenen
+# Konfiguration übernommen (LLM, Spracherkennung, Verbund, Netzlaufwerk), danach gilt, was in .env steht.
+if ! grep -q '^LIFESPACE_NETZ_ERLAUBT=' .env 2>/dev/null; then
+    ziele=$(awk -F'"' '
+        /^\[/ {sec=$0}
+        sec ~ /^\[(llm|llm_fallback|stt|verbund\.partner\..*)\]/ && /^(api_url|url) *= *"(https?|wss?):/ {
+            u=$2; p=(u ~ /^(https|wss):/) ? 443 : 80; sub(/^[a-z]+:\/\//,"",u); sub(/[\/?].*/,"",u)
+            if (u !~ /:[0-9]+$/) u=u ":" p
+            print u }
+        sec=="[netzlaufwerk]" && /^aktiv *= *true/ {nl=1}
+        sec=="[netzlaufwerk]" && /^quelle *= *"/ {q=$2; sub(/^\/\//,"",q); sub(/[:\/].*/,"",q)}
+        END {if (nl && q) print q}' config/controller.toml | sort -u | paste -sd, -)
+    set_env LIFESPACE_NETZ_ERLAUBT "${LIFESPACE_NETZ_ERLAUBT:-$ziele}"
+fi
+# Manche Netze benutzen intern öffentliche Adressen; private sperrt der Filter ohnehin.
+if ! grep -q '^LIFESPACE_NETZ_GESPERRT=' .env 2>/dev/null; then
+    netze=$(ip -4 route show scope link 2>/dev/null | awk '$1 ~ /\// {print $1}' \
+        | grep -vE '^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)' \
+        | sort -u | paste -sd, - || true)
+    set_env LIFESPACE_NETZ_GESPERRT "${LIFESPACE_NETZ_GESPERRT:-$netze}"
+fi
+ok "Netzfilter: $(get_env LIFESPACE_NETZFILTER | grep . || echo an), freigegeben im internen Netz: $(get_env LIFESPACE_NETZ_ERLAUBT | grep . || echo nichts) (ändern in $DIR/.env)"
 BIND=$(get_env LIFESPACE_BIND); PORT=$(get_env LIFESPACE_PORT); NAME=$(get_env LIFESPACE_NAME)
 set_env LIFESPACE_COMMIT "$(as_owner git -C "$DIR" rev-parse HEAD)"   # Commit ins Image
 set_env COMPOSE_PROJECT_NAME "$NAME"     # zwei Installationen auf einem Rechner stören sich nicht

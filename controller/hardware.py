@@ -38,6 +38,7 @@ from pathlib import Path
 
 import httpx
 
+from . import netz
 from .modelle import WHISPER, Modelle
 from .stimme import nur_stimme
 from .tts import TTS, TTSConfig, TTSFehler
@@ -1076,7 +1077,8 @@ class STT:
             elif isinstance(exc, (asyncio.TimeoutError, httpx.TimeoutException)):
                 self._fehler("Der Dienst hat nicht rechtzeitig geantwortet")
             else:
-                self._fehler(f"{type(exc).__name__}: {exc}"[:300])
+                hinweis = await netz.filter_hinweis(self.cfg.url) if isinstance(exc, (OSError, httpx.ConnectError)) else ""
+                self._fehler(f"{type(exc).__name__}: {exc}"[:300] + hinweis)
             raise HardwareError(f"STT fehlgeschlagen: {self.letzter_fehler}") from exc
         self.fehler_loeschen()
         return text

@@ -624,4 +624,5 @@ class InternetProxy:
     def status(self) -> dict:
         return {**self.kurzstatus(), "ki_bewertung": self.cfg.ki_bewertung,
                 "bei_bewertungsfehler": self.cfg.bei_bewertungsfehler, "blocklisten": self.listen_stand,
-                "blocklisten_eintraege": len(self.blocked), "suche_anbieter": self.cfg.suche_anbieter}
+                "blocklisten_eintraege": len(self.blocked), "suche_anbieter": self.cfg.suche_anbieter,
+                "netzfilter": netz.filter_stand()}

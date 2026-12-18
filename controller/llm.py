@@ -26,6 +26,7 @@ from typing import Awaitable, Callable
 
 import httpx
 
+from . import netz
 from .config import TEMPERATURE_AUTO, LLMConfig, LLMLimits
 
 log = logging.getLogger(__name__)
@@ -660,7 +661,8 @@ class LLMBackend:
                             slot["args"] += fn.get("arguments") or ""
                         stop = choice.get("finish_reason") or stop
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError) as exc:
-            raise LLMError(f"LLM nicht erreichbar: {exc}", retryable=True) from exc
+            hinweis = await netz.filter_hinweis(self.cfg.api_url)
+            raise LLMError(f"LLM nicht erreichbar: {exc}{hinweis}", retryable=True) from exc
         except httpx.HTTPError as exc:
             raise LLMError(f"LLM-Verbindungsfehler: {type(exc).__name__}: {exc}", unreachable=True) from exc
         return {

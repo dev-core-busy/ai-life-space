@@ -605,6 +605,7 @@
         <div class="card"><div class="label">Blocklisten</div><div class="value" id="in-listen">–</div></div>
         <div class="card"><div class="label">KI-Bewertung</div><div class="value" id="in-ki">–</div></div>
         <div class="card"><div class="label">Suche</div><div class="value" id="in-suche">–</div></div>
+        <div class="card" title="Sperrt dem ganzen Container das interne Netz – auch dann, wenn der Controller selbst befallen wäre. Freigaben stehen in der Datei .env auf dem Rechner."><div class="label">Netzfilter</div><div class="value" id="in-filter-stand">–</div></div>
       </div>
         <div class="row" style="margin-top:4px"><input id="in-url" placeholder="https://…" style="flex:1">
           <button class="btn" id="in-check">Prüfen</button>
@@ -1880,7 +1881,7 @@ const HINWEISE = {
     bei_bewertungsfehler: "Gilt, wenn die KI-Bewertung nicht gelingt, etwa weil das LLM nicht erreichbar ist oder unbrauchbar antwortet. „blockieren“ ist sicherer, „erlauben“ hält Skripte am Laufen, wenn das LLM ausfällt.",
     bewertung_gueltig_tage: "So lange gilt ein KI-Urteil über eine Domain; danach wird sie beim nächsten Aufruf neu bewertet. Manuelle Urteile laufen nie ab.",
     gesperrte_netze: "Adressbereiche, die Skripte nie erreichen dürfen, zusätzlich zu allen privaten Adressen. Nötig, wenn das eigene Netz intern öffentliche Adressen benutzt; Schreibweise 198.51.100.0/24.",
-    interne_ausnahmen: "Rechner oder Netze im internen Netz, die Skripte trotz Sperre abrufen dürfen: Name, Adresse oder Bereich. Jede Ausnahme steht auch einem befallenen Skript offen, deshalb so wenige wie möglich.",
+    interne_ausnahmen: "Rechner oder Netze im internen Netz, die Skripte trotz Sperre abrufen dürfen: Name, Adresse oder Bereich. Jede Ausnahme steht auch einem befallenen Skript offen, deshalb so wenige wie möglich. Mit aktivem Netzfilter muss das Ziel zusätzlich in .env unter LIFESPACE_NETZ_ERLAUBT stehen.",
     blocklisten: "Listen bekannter Schad-, Werbe- und Trackingseiten, je Zeile eine URL. Gesperrt ist auch jede Unterdomain einer gelisteten Domain; manuelle Urteile gehen vor.",
     aktualisierung_stunden: "Abstand, in dem die Blocklisten neu heruntergeladen werden. Ändert sich die Liste der URLs, lädt der Controller sofort neu.",
     max_bytes: "Größte Antwort, die der Proxy an ein Skript weitergibt. Größere Downloads werden mit einer Fehlermeldung abgebrochen – das schützt Arbeitsspeicher und Kontingente.",
@@ -2198,6 +2199,10 @@ async function loadInternet() {
       + (stands.length ? ` · Stand ${fmtTime(Math.min(...stands))}` : " · noch nicht geladen");
     $("#in-ki").textContent = st.ki_bewertung ? `an (bei Fehler: ${st.bei_bewertungsfehler})` : "aus";
     $("#in-suche").textContent = st.suche_anbieter;
+    const nf = st.netzfilter || {};
+    $("#in-filter-stand").innerHTML = nf.filter === "an"
+      ? `<span class="badge ok">aktiv</span> <span class="muted" style="font-size:13px">${Number(nf.abgewiesen) || 0} abgewiesen</span>`
+      : '<span class="badge warn">aus</span>';
   }
   const hist = await act(() => rpc("internet.verlauf", {limit: 300, status: $("#in-status").value, suche: $("#in-filter").value}));
   if (hist) $("#in-hist").innerHTML = hist.map(h => `<tr><td>${fmtTime(h.ts)}</td><td>${esc(h.script || "")}</td>

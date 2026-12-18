@@ -13,13 +13,17 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import os
 import re
 import socket
+from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpcore
 import httpx
 
+STATUS = Path("/run/ai-life-space-netz/status.json")       # schreibt nur der Root-Prozess des Netzfilters
 NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 
@@ -91,6 +95,36 @@ class Waechter:
             if ist_intern(ip, self.gesperrt) and not _in(ipaddress.ip_address(ip.split("%")[0]), self.bereiche):
                 raise InternGesperrt(host, ip)
         return ips
+
+
+def filter_stand() -> dict:
+    """Zustand des Netzfilters im Container (``scripts/netz-start.py``); ohne Filter ``{"filter": "aus"}``."""
+    try:
+        stand = json.loads(STATUS.read_text())
+        return stand if isinstance(stand, dict) else {"filter": "aus"}
+    except (OSError, ValueError):
+        return {"filter": "aus"}
+
+
+async def filter_hinweis(url: str) -> str:
+    """Satz für Fehlermeldungen, wenn der Netzfilter dieses Ziel sperrt – sonst sieht man nur „No route to host“."""
+    stand = filter_stand()
+    if stand.get("filter") != "an":
+        return ""
+    try:
+        u = urlsplit(url)
+        host, port = u.hostname or "", u.port or (443 if u.scheme in ("https", "wss") else 80)
+        infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        frei = [(ipaddress.ip_network(n), p) for n, p in stand.get("adressen", [])]
+        gesperrt = Waechter().gesperrt
+        for ip in {ipaddress.ip_address(i[4][0].split("%")[0]) for i in infos}:
+            if not ip.is_loopback and ist_intern(str(ip), gesperrt) and not any(
+                    ip.version == n.version and ip in n and p in (0, port) for n, p in frei):
+                return (f" – der Netzfilter des Containers sperrt {host} (internes Netz). Freigeben: in .env "
+                        f"LIFESPACE_NETZ_ERLAUBT um {host}:{port} ergänzen, dann „docker compose up -d“")
+    except (OSError, ValueError, TypeError):
+        pass
+    return ""
 
 
 class GeprueftesNetz(httpcore.AsyncNetworkBackend):

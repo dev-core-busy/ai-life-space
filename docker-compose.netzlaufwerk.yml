@@ -1,6 +1,7 @@
 # Nur für das optionale Netzlaufwerk (life-space/ auf NFS/SMB): Einhängen braucht SYS_ADMIN – ein weitreichendes Recht,
 # deshalb nicht in der Grundeinstellung. Einschalten in .env (docker-compose.override.yml nur, falls vorhanden):
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.override.yml:docker-compose.netzlaufwerk.yml
+# Der Netzfilter muss den Server durchlassen: LIFESPACE_NETZ_ERLAUBT in .env um seinen Namen ergänzen.
 services:
   ai-life-space:
     cap_add:

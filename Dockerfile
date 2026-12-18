@@ -9,7 +9,7 @@ ARG LIFESPACE_COMMIT=""
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      python3 python3-venv bubblewrap git sudo ca-certificates nfs-common cifs-utils ffmpeg openssh-client \
+      python3 python3-venv bubblewrap git sudo ca-certificates nfs-common cifs-utils ffmpeg openssh-client nftables \
  && rm -rf /var/lib/apt/lists/*
 
 # Controller läuft unprivilegiert; nur das Mount-Hilfsskript darf er per sudo aufrufen.
@@ -26,10 +26,12 @@ RUN skript_uid=1001; [ "${UID}" = 1001 ] && skript_uid=1002; \
 COPY scripts/mount-helper.sh /usr/local/sbin/ai-life-space-mount
 COPY scripts/sandbox-run.sh /usr/local/sbin/ai-life-space-run
 COPY scripts/sandbox-signal.sh /usr/local/sbin/ai-life-space-signal
-RUN chmod 0755 /usr/local/sbin/ai-life-space-mount /usr/local/sbin/ai-life-space-run /usr/local/sbin/ai-life-space-signal \
+COPY scripts/netz-start.py /usr/local/sbin/ai-life-space-start
+RUN chmod 0755 /usr/local/sbin/ai-life-space-* \
  && printf '%s\n' \
       "Defaults:lifespace !use_pty, !syslog" \
-      "lifespace ALL=(root) NOPASSWD: /usr/local/sbin/ai-life-space-mount, /usr/local/sbin/ai-life-space-run, /usr/local/sbin/ai-life-space-signal" \
+      "lifespace ALL=(root) NOPASSWD: /usr/local/sbin/ai-life-space-mount, /usr/local/sbin/ai-life-space-run, /usr/local/sbin/ai-life-space-signal, /usr/local/sbin/ai-life-space-start \"\"" \
+      "Defaults!/usr/local/sbin/ai-life-space-start !pam_session, !pam_setcred, env_keep += \"LIFESPACE_* PYTHONUNBUFFERED TZ LANG\"" \
       > /etc/sudoers.d/ai-life-space \
  && chmod 0440 /etc/sudoers.d/ai-life-space \
  && visudo -cf /etc/sudoers.d/ai-life-space
@@ -53,5 +55,6 @@ ENV LIFESPACE_SANDBOX_BENUTZER=skript \
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
   CMD /app/.venv/bin/python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/', timeout=4)" || exit 1
-# Der Supervisor startet den Controller und startet ihn nach Absturz oder Hängen neu.
-CMD ["/app/.venv/bin/python", "-m", "controller.supervisor"]
+# Setzt den Netzfilter und startet dann unprivilegiert den Supervisor; der startet den Controller und startet ihn nach
+# Absturz oder Hängen neu.
+CMD ["sudo", "-n", "/usr/local/sbin/ai-life-space-start"]
