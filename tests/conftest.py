@@ -78,7 +78,7 @@ def make_config(shared_data_dir):
             allow_unidentified=allow,
             llm=LLMConfig(provider="fake", limits=limits, **llm_overrides),
             # Tests laden keine Blocklisten aus dem Netz und fragen kein LLM nach Domains
-            internet=InternetConfig(blocklisten=[], ki_bewertung=False),
+            internet=InternetConfig(blocklisten=[], ki_bewertung=False, interne_ausnahmen=["127.0.0.1"]),
             geist=GeistConfig(semantische_suche=False),          # Tests laden kein Einbettungsmodell
         )
         cfg.life_space_dir.mkdir(parents=True)

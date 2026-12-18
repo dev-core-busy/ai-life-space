@@ -39,7 +39,8 @@ HW_SECTIONS = {
 UPDATE_FIELDS = ("aktiv", "zweig", "intervall_min", "tests")
 FREIGABE_FIELDS = ("aktiv", "selbstaenderung", "neue_domain", "timeout_s", "anwesend_s")
 INTERNET_FIELDS = ("aktiv", "ki_bewertung", "bei_bewertungsfehler", "bewertung_gueltig_tage", "blocklisten",
-                   "aktualisierung_stunden", "max_bytes", "timeout", "suche_anbieter", "suche_url", "suche_sprache")
+                   "aktualisierung_stunden", "max_bytes", "timeout", "suche_anbieter", "suche_url", "suche_sprache",
+                   "gesperrte_netze", "interne_ausnahmen")
 
 
 def _toml_value(v) -> str:
@@ -192,7 +193,7 @@ def save(cfg, update: dict) -> tuple:
     for k in INTERNET_FIELDS:
         if k in u_inet:
             v = u_inet[k]
-            if k == "blocklisten" and isinstance(v, str):
+            if k in ("blocklisten", "gesperrte_netze", "interne_ausnahmen") and isinstance(v, str):
                 v = [x.strip() for x in v.splitlines() if x.strip()]
             inet_raw[k] = v
     if str(u_inet.get("suche_key") or "").strip():

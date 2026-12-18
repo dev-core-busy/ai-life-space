@@ -636,6 +636,8 @@
           <label>Wenn Bewertung scheitert</label><select name="bei_bewertungsfehler"><option value="blockieren">blockieren</option><option value="erlauben">erlauben</option></select>
           <label>Bewertung gültig (Tage)</label><input name="bewertung_gueltig_tage" type="number" min="1">
           <label>Blocklisten (je Zeile eine URL)</label><textarea name="blocklisten" rows="3"></textarea>
+          <label>Zusätzlich gesperrte Netze (je Zeile eines)</label><textarea name="gesperrte_netze" rows="2" placeholder="z. B. 198.51.100.0/24"></textarea>
+          <label>Erlaubte interne Ziele (je Zeile eines)</label><textarea name="interne_ausnahmen" rows="2" placeholder="z. B. nas.example.lan"></textarea>
           <label>Aktualisierung (Stunden)</label><input name="aktualisierung_stunden" type="number" min="1">
           <label>Max. Antwortgröße (Bytes)</label><input name="max_bytes" type="number" min="1024">
           <label>Timeout (s)</label><input name="timeout" type="number" min="1">
@@ -1877,6 +1879,8 @@ const HINWEISE = {
     ki_bewertung: "Domains ohne manuelles Urteil und ohne Treffer in den Blocklisten bewertet das aktive LLM einmal; das Urteil wird gespeichert. Aus = solche Domains sind ohne weitere Prüfung erlaubt.",
     bei_bewertungsfehler: "Gilt, wenn die KI-Bewertung nicht gelingt, etwa weil das LLM nicht erreichbar ist oder unbrauchbar antwortet. „blockieren“ ist sicherer, „erlauben“ hält Skripte am Laufen, wenn das LLM ausfällt.",
     bewertung_gueltig_tage: "So lange gilt ein KI-Urteil über eine Domain; danach wird sie beim nächsten Aufruf neu bewertet. Manuelle Urteile laufen nie ab.",
+    gesperrte_netze: "Adressbereiche, die Skripte nie erreichen dürfen, zusätzlich zu allen privaten Adressen. Nötig, wenn das eigene Netz intern öffentliche Adressen benutzt; Schreibweise 198.51.100.0/24.",
+    interne_ausnahmen: "Rechner oder Netze im internen Netz, die Skripte trotz Sperre abrufen dürfen: Name, Adresse oder Bereich. Jede Ausnahme steht auch einem befallenen Skript offen, deshalb so wenige wie möglich.",
     blocklisten: "Listen bekannter Schad-, Werbe- und Trackingseiten, je Zeile eine URL. Gesperrt ist auch jede Unterdomain einer gelisteten Domain; manuelle Urteile gehen vor.",
     aktualisierung_stunden: "Abstand, in dem die Blocklisten neu heruntergeladen werden. Ändert sich die Liste der URLs, lädt der Controller sofort neu.",
     max_bytes: "Größte Antwort, die der Proxy an ein Skript weitergibt. Größere Downloads werden mit einer Fehlermeldung abgebrochen – das schützt Arbeitsspeicher und Kontingente.",
@@ -2211,7 +2215,7 @@ async function loadInternet() {
   const c = await act(() => rpc("config.get"));
   if (c) {
     const f = $("#in-form");
-    fillForm(f, {...c.internet, blocklisten: (c.internet.blocklisten || []).join("\n")});
+    fillForm(f, {...c.internet, ...Object.fromEntries(["blocklisten", "gesperrte_netze", "interne_ausnahmen"].map(k => [k, (c.internet[k] || []).join("\n")]))});
     $("#in-key").textContent = c.internet.suche_key_gesetzt ? "Brave-Key ist gesetzt" : "";
   }
 }

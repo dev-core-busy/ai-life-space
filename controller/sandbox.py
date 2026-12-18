@@ -31,6 +31,22 @@ SANDBOX_SDK = "/opt/lifespace-sdk"
 SANDBOX_VENV = "/opt/venv"
 SANDBOX_RUN = "/run/ai-life-space"
 _ETC_FILES = ("ld.so.cache", "localtime", "passwd", "group", "nsswitch.conf")
+
+
+def laufzeit_mounts() -> list[str]:
+    """Runtimes read-only; Debian nutzt merged-/usr (bin, lib … sind Symlinks)."""
+    cmd = ["--ro-bind", "/usr", "/usr"]
+    for top in ("bin", "sbin", "lib", "lib32", "lib64", "libx32"):
+        p = Path("/") / top
+        if p.is_symlink():
+            cmd += ["--symlink", os.readlink(p), f"/{top}"]
+        elif p.is_dir():
+            cmd += ["--ro-bind", str(p), f"/{top}"]
+    for f in _ETC_FILES:
+        cmd += ["--ro-bind-try", f"/etc/{f}", f"/etc/{f}"]
+    return cmd + ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+
+
 RESTART_WINDOW = 600          # Sekunden, in denen max_neustarts gezählt werden
 RESTART_DELAY_MAX = 60.0
 
@@ -256,17 +272,7 @@ class SandboxManager:
         # Im Benutzermodus setzt das Hilfsskript /usr/bin/bwrap selbst davor (es startet nur bwrap).
         cmd = prefix + ([] if self.cfg.sandbox.benutzer else ["bwrap"]) + ["--unshare-all", "--die-with-parent", "--new-session",
                "--hostname", "life-space", "--cap-drop", "ALL"]
-        # Runtimes read-only; Debian nutzt merged-/usr (bin, lib … sind Symlinks).
-        cmd += ["--ro-bind", "/usr", "/usr"]
-        for top in ("bin", "sbin", "lib", "lib32", "lib64", "libx32"):
-            p = Path("/") / top
-            if p.is_symlink():
-                cmd += ["--symlink", os.readlink(p), f"/{top}"]
-            elif p.is_dir():
-                cmd += ["--ro-bind", str(p), f"/{top}"]
-        for f in _ETC_FILES:
-            cmd += ["--ro-bind-try", f"/etc/{f}", f"/etc/{f}"]
-        cmd += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+        cmd += laufzeit_mounts()
         cmd += ["--bind", str(life_space or self.cfg.life_space_dir), SANDBOX_LIFE_SPACE]
         cmd += ["--ro-bind", str(self.cfg.sdk_dir), SANDBOX_SDK]
         cmd += ["--ro-bind", str(self.cfg.venv_dir), SANDBOX_VENV]

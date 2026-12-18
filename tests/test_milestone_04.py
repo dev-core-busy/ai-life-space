@@ -65,7 +65,7 @@ def server():
 
 
 def proxy(tmp_path, **cfg) -> InternetProxy:
-    opts = dict(blocklisten=[], ki_bewertung=False, max_bytes=1000)
+    opts = dict(blocklisten=[], ki_bewertung=False, max_bytes=1000, interne_ausnahmen=["127.0.0.1"])
     opts.update(cfg)
     return InternetProxy(InternetConfig(**opts), tmp_path)
 
@@ -209,7 +209,7 @@ def test_abgeschaltetes_internet_sperrt_abruf_und_suche(tmp_path, server):
 
 def test_verbindungsfehler_in_folge_gelten_als_stoerung(tmp_path, server):
     async def go():
-        px = InternetProxy(InternetConfig(blocklisten=[], ki_bewertung=False), tmp_path)
+        px = proxy(tmp_path, max_bytes=100000)
         for i in range(3):
             assert not px.kurzstatus()["gestoert"]
             with pytest.raises(InternetError):

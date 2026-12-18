@@ -2057,7 +2057,7 @@ class Controller:
         listen_neu = list(new_inet.blocklisten) != list(self.cfg.internet.blocklisten)
         eingeschaltet = new_inet.aktiv and not self.cfg.internet.aktiv
         self.cfg.internet = new_inet
-        self.internet.cfg = new_inet
+        self.internet.konfigurieren(new_inet)
         if listen_neu:                       # geänderte Blocklisten sofort wirksam, nicht erst nach Stunden
             await self.internet.listen_laden()
         if listen_neu or eingeschaltet:      # fehlende oder veraltete Listen gleich holen

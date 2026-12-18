@@ -82,36 +82,3 @@ def test_package_spec_validation():
     for bad in ("", "-r /etc/passwd", "--index-url http://x", "./lokal", "git+https://x/y"):
         with pytest.raises(PackageError):
             Packages.validate(bad)
-
-
-def test_gescheiterte_installation_wird_nicht_endlos_wiederholt(tmp_path):
-    import asyncio
-
-    from controller import packages as p
-    from lifespace.packages import AUFGEGEBEN
-
-    venv = tmp_path / "venv"
-    (venv / "bin").mkdir(parents=True)
-    ausgabe, zaehler = tmp_path / "ausgabe", tmp_path / "zaehler"
-    (venv / "bin" / "python").write_text(f'#!/bin/sh\necho x >> {zaehler}\ncat {ausgabe}\nexit 1\n')
-    (venv / "bin" / "python").chmod(0o755)
-    pk = p.Packages(venv)
-
-    def versuch(spec, **kw):
-        with pytest.raises(p.PackageError) as e:
-            asyncio.run(pk.install(spec, **kw))
-        return str(e.value)
-    laeufe = lambda: len(zaehler.read_text().splitlines())  # noqa: E731
-    ausgabe.write_text("WARNING: Retrying: NewConnectionError\nERROR: No matching distribution found for numpy\n")
-    for _ in range(3):
-        assert AUFGEGEBEN not in versuch("numpy")               # Netzstörung zählt nicht
-    ausgabe.write_text("langer Build\n" * 500 + "  ERROR: Failed building wheel for dlib\n"
-                       "ERROR: Failed to build installable wheels for some pyproject.toml based projects (dlib)\n")
-    erste = versuch("face-recognition")
-    assert "dlib gibt es nicht fertig gebaut" in erste[:300] and AUFGEGEBEN not in erste
-    assert AUFGEGEBEN in versuch("face_recognition")[:400]      # gleiche Paketangabe, andere Schreibweise
-    vorher = laeufe()
-    assert "2-mal gescheitert" in versuch("Face-Recognition") and laeufe() == vorher   # gar nicht erst gestartet
-    versuch("face-recognition", von_hand=True)                  # der Mensch darf immer
-    assert laeufe() == vorher + 1
-    assert AUFGEGEBEN not in versuch("anderes-paket")

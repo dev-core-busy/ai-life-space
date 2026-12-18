@@ -161,6 +161,12 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Schutz vor Schadsoftware, Stufe 1 (0.11.48):** *Pakete:* Geladen wird mit dem pip des Controllers und nur fertig Gebautes;
+  installiert wird in einer Sandbox ohne Netz, die nur die Paket-Umgebung sieht. Code aus Paketen läuft damit nie mit den
+  Rechten des Controllers. Pakete, die es nur als Quelltext gibt, lassen sich nicht installieren. *Internet-Proxy:* Skripte
+  erreichen nur öffentliche Adressen – auch nicht über Weiterleitungen oder umgebogene Namen. Benutzt das eigene Netz intern
+  öffentliche Adressen, gehört es unter Konfiguration → Internet in die zusätzlich gesperrten Netze; Ausnahmen setzt nur der
+  Mensch.
 - **Gesprochenes auch im Dialog (0.11.46):** Was ein Skript über den Lautsprecher sagt, zeigt der Controller auch als Text
   im Dialog, sobald es zu hören ist (`lifespace.lautsprecher.sagen(text, dialog=False)`, wenn das Skript den Text dort
   schon selbst zeigt). Selbst gesetzte Ziele melden sich höchstens zweimal. Scheitert dieselbe Paketinstallation

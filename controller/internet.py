@@ -1,7 +1,8 @@
 """Internet-Proxy des Controllers: der einzige Weg der Skripte ins Internet.
 
 Prüfung je Domain (auch bei jeder Weiterleitung):
-  0. manuelle Festlegung in der Oberfläche (erlaubt/blockiert) gewinnt immer
+  –  interne Adressen sind immer gesperrt, auch bei manuellem „erlaubt“ (``netz.py``, Ausnahmen setzt der Mensch)
+  0. manuelle Festlegung in der Oberfläche (erlaubt/blockiert) gewinnt
   1. Threat-Intelligence-Blocklisten (z. B. HaGeZi TIF, abuse.ch URLhaus) → sofort blockiert
   2. KI-Bewertung durch das LLM (zwischengespeichert je Domain, abschaltbar)
 
@@ -26,6 +27,8 @@ from pathlib import Path
 from urllib.parse import quote_plus, urljoin, urlsplit
 
 import httpx
+
+from . import netz
 
 log = logging.getLogger(__name__)
 
@@ -72,6 +75,8 @@ class InternetConfig:
     aktualisierung_stunden: int = 24
     max_bytes: int = 10 * 1024 * 1024
     timeout: float = 30.0
+    gesperrte_netze: list[str] = field(default_factory=list)     # zusätzlich zu allen nicht öffentlichen Adressen
+    interne_ausnahmen: list[str] = field(default_factory=list)   # Rechnername, Adresse oder Netz
     suche_anbieter: str = "searxng"              # searxng (eigene Instanz) | brave | wikipedia
     suche_sprache: str = "de"                    # wikipedia: Sprachversion
     suche_url: str = "http://searxng:8080"       # searxng: Basis-URL der Instanz (Compose-Dienst)
@@ -84,6 +89,8 @@ class InternetConfig:
             raise ValueError("internet.bei_bewertungsfehler muss blockieren oder erlauben sein")
         if self.suche_anbieter not in SEARCH_PROVIDERS:
             raise ValueError(f"internet.suche_anbieter muss {', '.join(SEARCH_PROVIDERS)} sein")
+        netz.netze(self.gesperrte_netze)
+        netz.ausnahmen(self.interne_ausnahmen)
 
 
 # --------------------------------------------------------------------------- Blocklisten
@@ -198,6 +205,8 @@ class InternetProxy:
         self._db.executescript(SCHEMA)
         self._lock = threading.Lock()
         self._http: httpx.AsyncClient | None = None
+        self._aussen: httpx.AsyncClient | None = None
+        self.waechter = netz.Waechter(self.cfg.gesperrte_netze, self.cfg.interne_ausnahmen)
         self._judging: dict[str, asyncio.Task] = {}
         self.laufend = 0
         self.letzte_nutzung = 0.0
@@ -215,10 +224,26 @@ class InternetProxy:
             self._db.close()
 
     async def aclose(self):
-        if self._http:
-            await self._http.aclose()
+        for c in (self._http, self._aussen):
+            if c:
+                await c.aclose()
+
+    def konfigurieren(self, cfg: InternetConfig):
+        """Neue Einstellungen gelten ab dem nächsten Abruf – auch die Sperre interner Netze."""
+        self.cfg = cfg
+        w = netz.Waechter(cfg.gesperrte_netze, cfg.interne_ausnahmen)
+        self.waechter.gesperrt, self.waechter.namen, self.waechter.bereiche = w.gesperrt, w.namen, w.bereiche
+
+    def aussen(self) -> httpx.AsyncClient:
+        """Für Adressen, die ein Skript bestimmt: verbindet nie ins interne Netz."""
+        if self._aussen is None:
+            self._aussen = httpx.AsyncClient(timeout=self.cfg.timeout, follow_redirects=False,
+                                             headers={"User-Agent": self.cfg.user_agent},
+                                             transport=netz.transport(self.waechter))
+        return self._aussen
 
     def client(self) -> httpx.AsyncClient:
+        """Für fest eingestellte Adressen (Suche, Blocklisten) – die eigene SearXNG-Instanz ist intern."""
         if self._http is None:
             self._http = httpx.AsyncClient(timeout=self.cfg.timeout, follow_redirects=False,
                                            headers={"User-Agent": self.cfg.user_agent})
@@ -437,16 +462,26 @@ class InternetProxy:
             except InternetError as exc:
                 self._log(script, current, None, "FEHLER", "url", str(exc), started=started)
                 raise
+            try:                                  # vor der KI-Bewertung: kostet nichts und gilt immer
+                await self.waechter.adressen(urlsplit(current).hostname or domain, 0)
+            except netz.InternGesperrt as exc:
+                self._log(script, current, domain, "BLOCKIERT", "intern", str(exc), started=started)
+                raise Blocked(domain, "intern", str(exc)) from exc
+            except OSError:
+                pass                              # unbekannter Name: scheitert beim Verbinden mit klarer Meldung
             v = await self.check(domain, script, current)
             if v["urteil"] != "erlaubt":
                 self._log(script, current, domain, "BLOCKIERT", v["quelle"], v["begruendung"], started=started)
                 raise Blocked(domain, v["quelle"], v["begruendung"])
             try:
-                req = self.client().build_request(method, current, headers=headers or None,
+                req = self.aussen().build_request(method, current, headers=headers or None,
                                                   content=data.encode() if isinstance(data, str) else None,
                                                   json=json_body)
-                resp = await self.client().send(req, stream=True)
+                resp = await self.aussen().send(req, stream=True)
                 self.verbindungsfehler = 0
+            except netz.InternGesperrt as exc:    # Name löst inzwischen auf eine interne Adresse auf
+                self._log(script, current, domain, "BLOCKIERT", "intern", str(exc), started=started)
+                raise Blocked(domain, "intern", str(exc)) from exc
             except httpx.HTTPError as exc:
                 self.verbindungsfehler += 1
                 self._log(script, current, domain, "FEHLER", v["quelle"], f"{type(exc).__name__}: {exc}",
