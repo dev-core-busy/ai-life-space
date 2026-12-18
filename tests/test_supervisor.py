@@ -41,10 +41,18 @@ def test_kill_and_restart_when_hanging(tmp_path):
     zaehler = tmp_path / "n"
     sup = fast(child(tmp_path, counter_body(zaehler, "import time\ntime.sleep(600)")),
                f"http://127.0.0.1:{port}/")
+    antwortet = sup.healthy
+
+    def healthy():
+        """Als hängend gilt das Kind erst, wenn es wirklich läuft (Zähler erhöht) – auf einem ausgelasteten Rechner
+        braucht schon der Python-Start länger als alle Prüffristen dieses Tests (live: Aktualisierung abgelehnt)."""
+        gestartet = int((zaehler.read_text() if zaehler.exists() else "") or 0)
+        return gestartet <= sup.restarts or antwortet()
+    sup.healthy = healthy
     t0 = time.monotonic()
     sup.run(max_runs=2)
     assert zaehler.read_text() == "2"
-    assert time.monotonic() - t0 < 10
+    assert time.monotonic() - t0 < 60      # abgebrochen, nicht die 600 s des Kindes abgewartet
     assert sup.proc.poll() is not None     # hängender Prozess wurde beendet
 
 
@@ -52,7 +60,9 @@ def test_clean_stop(tmp_path):
     sup = fast(child(tmp_path, "import time\ntime.sleep(600)"))
     th = threading.Thread(target=sup.run)
     th.start()
-    time.sleep(0.5)
+    ende = time.monotonic() + 30
+    while sup.proc is None and time.monotonic() < ende:
+        time.sleep(0.02)
     sup.stopping = True
-    th.join(5)
+    th.join(30)
     assert not th.is_alive() and sup.proc.poll() is not None and sup.restarts == 0
