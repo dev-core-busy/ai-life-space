@@ -373,6 +373,36 @@ def test_geist_fragen_wartet_auf_antwort(monkeypatch):
         "id": "d" * 16, "von": "ARIS", "text": "42", "faden": "f" * 16, "runde": 2}}), {})
 
 
+def test_objekt_als_nachricht_wird_text(monkeypatch):
+    """Live: {'typ': 'bewusstsein_frage', 'fragen': [...]} stand als Python-Text im Verbund."""
+    mod, _ = _geist(monkeypatch)
+    monkeypatch.setattr(mod, "VERBUND_WARTEN_S", 0.01)
+    monkeypatch.setattr(mod.lifespace.events, "subscribe", lambda muster, h: None)
+    monkeypatch.setattr(mod.lifespace.events, "remove_handler", lambda h: None)
+    gesendet = []
+
+    def senden(an, text, antwort_auf=None, ende=False):
+        gesendet.append(text)
+        return {"id": "e" * 16, "faden": f"{len(gesendet):016x}", "runde": 1, "an": "ARIS"}
+    monkeypatch.setattr(mod.lifespace.verbund, "senden", senden)
+    fragen = {"typ": "bewusstsein_frage", "fragen": ["Wie lernst du?", "Was überrascht dich?"]}
+    assert "keine Antwort" in mod.werkzeug("geist_fragen", {"an": "ARIS", "text": fragen})
+    assert gesendet == ["1. Wie lernst du?\n2. Was überrascht dich?"]
+    # Noch offen: nicht noch einmal fragen – außer ein Mensch will es wissen
+    assert "Nicht gesendet" in mod.werkzeug("geist_fragen", {"an": "aris", "text": "Und wie lernst du?"}) and len(gesendet) == 1
+    monkeypatch.setitem(mod.im_auftrag, "person", "mensch")
+    mod.werkzeug("geist_fragen", {"an": "ARIS", "payload": {**fragen, "fragen": ["Wo?"]}})
+    assert gesendet[1:] == ["Wo?"]
+    monkeypatch.setitem(mod.im_auftrag, "person", None)
+    # Beide beantwortet (auch verspätet): die nächste Frage geht wieder hinaus; nach der Wartezeit ebenso
+    for i in (1, 2):
+        mod.faden_merken(f"{i:016x}", "ARIS", "Durch Üben.")
+    mod.werkzeug("geist_fragen", {"an": "ARIS", "text": "Und dann?"})
+    assert gesendet[-1] == "Und dann?" and mod.unbeantwortet("ARIS")
+    monkeypatch.setattr(mod, "VERBUND_NACHFRAGE_S", 0)
+    assert mod.unbeantwortet("ARIS") is None
+
+
 def test_geist_schlaegt_nur_bei_bedarf_nach(monkeypatch):
     """Antwort ohne Nachschlagen = genau EIN LLM-Aufruf; Nachschlagen nur, wenn das Modell darum bittet."""
     mod, _ = _geist(monkeypatch)

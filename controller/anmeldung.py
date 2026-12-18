@@ -32,6 +32,7 @@ SITZUNG_S = 30 * 86400
 MIN_LAENGE = 8
 FEHLVERSUCHE_MAX = 10          # je Fenster, danach Sperre bis zum Ende des Fensters
 FEHLVERSUCHE_FENSTER_S = 600
+BESTAETIGT_S = 300             # so lange darf eine Sitzung nach erneuter Passworteingabe Geheimnisse anzeigen
 SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1}
 BENUTZER = "admin"
 GAST = "gast"
@@ -55,6 +56,7 @@ class Anmeldung:
         self.pfad = Path(data_dir) / "web-anmeldung.json"
         self._lock = threading.Lock()
         self._fehler: list[float] = []
+        self._bestaetigt: dict[str, float] = {}   # Admin-Sitzung → Ende der Bestätigung (nur im Speicher)
         self._daten = self._laden()
 
     def _laden(self) -> dict:
@@ -160,6 +162,22 @@ class Anmeldung:
 
     def sitzung_gueltig(self, wert: str | None) -> bool:
         return self.rolle(wert) is not None
+
+    # --- Erneute Bestätigung (gespeicherte Geheimnisse anzeigen) -----------------
+    def bestaetigen(self, sitzung: str | None, passwort) -> bool:
+        if self.rolle(sitzung) != BENUTZER or not self.pruefe_passwort(passwort):
+            return False
+        jetzt = time.time()
+        with self._lock:
+            self._bestaetigt = {**{s: t for s, t in self._bestaetigt.items() if t > jetzt}, sitzung: jetzt + BESTAETIGT_S}
+        return True
+
+    def ist_bestaetigt(self, sitzung: str | None) -> bool:
+        return self.rolle(sitzung) == BENUTZER and self._bestaetigt.get(sitzung, 0) > time.time()
+
+    def bestaetigung_beenden(self, sitzung: str | None):
+        with self._lock:
+            self._bestaetigt.pop(sitzung, None)
 
     # --- Bremse gegen Durchprobieren -------------------------------------------
     def gesperrt_s(self) -> int:

@@ -69,10 +69,10 @@
   @keyframes unbestimmt { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
   @keyframes genutzt { 50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 55%, transparent); } }
   /* Suche in der Kopfzeile: springt zu Menüpunkten, Containern und Einstellungen */
-  #suche { position: relative; flex: 0 1 200px; min-width: 120px; }
+  #suche { position: relative; flex: 0 1 200px; min-width: 120px; margin-left: auto; }
   #suche input { width: 100%; height: 28px; padding: 0 8px 0 27px; font-size: 13px; }
   #suche > svg { position: absolute; left: 8px; top: 7px; color: var(--muted); pointer-events: none; }
-  #suche-liste { position: absolute; top: calc(100% + 6px); left: 0; z-index: 5; width: min(440px, calc(100vw - 40px)); max-height: min(70vh, 560px);
+  #suche-liste { position: absolute; top: calc(100% + 6px); right: 0; z-index: 5; width: min(440px, calc(100vw - 40px)); max-height: min(70vh, 560px);
                  overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / .18); }
   #suche-liste [role=option] { padding: 7px 12px; cursor: pointer; }
   #suche-liste [role=option][aria-selected=true] { background: var(--bg); box-shadow: inset 3px 0 0 var(--accent); }
@@ -80,13 +80,14 @@
   #suche-liste .fuss { padding: 6px 12px; border-top: 1px solid var(--line); }
   @media (min-width: 801px) and (max-width: 1450px) {   /* wenig Platz: nur die Lupe; beim Anklicken klappt das Feld über die Nachbarn auf */
     header { gap: 10px; }
-    #suche { flex: 0 0 30px; min-width: 30px; }
-    #suche input { position: relative; width: 30px; padding-right: 0; cursor: pointer; }
+    #suche { flex: 0 0 30px; min-width: 30px; height: 28px; }
+    #suche input { position: absolute; right: 0; top: 0; width: 30px; padding-right: 0; cursor: pointer; }
     #suche input:not(:focus)::placeholder { color: transparent; }
     #suche > svg { z-index: 1; }
     #suche:focus-within { z-index: 4; }
     #suche input:focus { width: 240px; padding-right: 8px; cursor: text; }
   }
+  @media (min-width: 801px) and (max-width: 1350px) { body.nur-lesen header .version { display: none; } }   /* Platz für „Nur lesen“ statt Rollbalken im Menü */
   .sprungziel { animation: sprungziel 2.6s ease-out; border-radius: 4px; }
   @keyframes sprungziel { 0%, 60% { background: color-mix(in srgb, var(--warn) 40%, transparent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--warn) 40%, transparent); } }
   nav { display: flex; gap: 2px; margin-left: 8px; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
@@ -94,7 +95,7 @@
                font: inherit; white-space: nowrap; }
   nav button.active { color: var(--text); font-weight: 600; }
   #fg-badge + #live { margin-left: 12px; }
-  #pause-btn { margin-left: auto; font: inherit; font-size: 14px; line-height: 1; padding: 0; width: 30px; height: 28px; border-radius: 6px;
+  #pause-btn { margin-left: -6px; flex-shrink: 0; font: inherit; font-size: 14px; line-height: 1; padding: 0; width: 30px; height: 28px; border-radius: 6px;
                border: 1px solid var(--err); background: var(--err); color: #fff; cursor: pointer; white-space: nowrap; }
   #pause-btn.paused { background: var(--ok); border-color: var(--ok); }
   #pause-btn + #fg-badge, #pause-btn + #fg-badge + #live { margin-left: 12px; }
@@ -127,7 +128,8 @@
   @media (max-width: 800px) {
     header { flex-wrap: wrap; gap: 10px; }
     nav { order: 1; width: 100%; margin-left: 0; }
-    #suche { order: 2; flex: 1 0 100%; }
+    #suche { order: 2; flex: 1 0 100%; margin-left: 0; }
+    #pause-btn { margin-left: auto; }
     #pause-banner { position: static; }             /* die Kopfzeile ist hier mehrzeilig, ihre Höhe schwankt */
     :is(section, .unterinhalt) > .panel { overflow-x: auto; }
     .kamera-an header { padding-bottom: 164px; }
@@ -290,6 +292,13 @@
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .muted { color: var(--muted); }
   .mono { font-family: var(--mono); font-size: 12px; }
+  #bestaetigen { width: min(400px, calc(100vw - 32px)); padding: 20px; border: 1px solid var(--line); border-radius: 10px;
+                 background: var(--panel); color: var(--text); }
+  #bestaetigen::backdrop { background: rgb(0 0 0 / .45); }
+  #bestaetigen form { display: grid; gap: 12px; }
+  #bestaetigen h2, #bestaetigen p { margin: 0; }
+  #bestaetigen-fehler { color: var(--err); }
+  #bestaetigen-fehler:empty { display: none; }
   #toast { position: fixed; bottom: 18px; right: 18px; max-width: 460px; padding: 10px 14px; border-radius: 8px; background: var(--text); color: var(--bg); display: none; white-space: pre-wrap; }
   #toast.err { background: var(--err); color: #fff; }
   /* Markdown im Gespräch */
@@ -350,7 +359,7 @@
     <div id="suche-liste" role="listbox" aria-label="Treffer" hidden></div>
   </div>
   <button id="pause-btn" title="Pause: hält alle Skripte, Zeitpläne, Auslöser, Hardware und Aktualisierungen an">⏸</button>
-  <button id="fg-badge" class="badge warn" style="display:none;margin-left:auto;border:0;cursor:pointer;font:inherit;font-size:12px"></button>
+  <button id="fg-badge" class="badge warn" style="display:none;border:0;cursor:pointer;font:inherit;font-size:12px"></button>
   <span id="live" title="Keine Verbindung zum Controller"></span>
   <span class="schalter-kopf"><span id="geraete-kopf">
     <button data-geraet="mikrofon"></button><button data-geraet="lautsprecher"></button><button data-geraet="kamera"></button>
@@ -673,7 +682,7 @@
           <label>Suchanbieter</label><select name="suche_anbieter"><option value="searxng">SearXNG (eigene Instanz)</option><option value="brave">Brave Search</option><option value="wikipedia">Wikipedia (offizielle API)</option></select>
           <label>SearXNG-URL</label><input name="suche_url" placeholder="http://searxng:8080">
           <label>Kontakt für Wikipedia</label><input name="wikipedia_kontakt" placeholder="https://… oder E-Mail">
-          <label>Brave-API-Key</label><input name="suche_key" type="password" placeholder="leer = unverändert">
+          <label>Brave-API-Key</label><input name="suche_key" type="password" data-geheim="internet" placeholder="leer = unverändert">
         </form>
         <div class="row" style="margin-top:12px"><button class="btn primary" id="in-save">Speichern</button><span class="muted" id="in-key"></span></div>
       </div>
@@ -705,7 +714,7 @@
           <label>Quelle</label><input name="quelle" placeholder="nfs: server:/export   cifs: //server/freigabe">
           <label>Mount-Optionen</label><input name="optionen" placeholder="z. B. vers=4.2 oder vers=3.0">
           <label>Benutzer (cifs)</label><input name="benutzer">
-          <label>Passwort (cifs)</label><input name="passwort" type="password" placeholder="leer = unverändert">
+          <label>Passwort (cifs)</label><input name="passwort" type="password" data-geheim="netzlaufwerk" placeholder="leer = unverändert">
           <label>Domäne (cifs)</label><input name="domain">
         </form>
         <div class="row" style="margin-top:12px">
@@ -823,7 +832,7 @@
         <form class="grid" id="vb-neu" style="margin-top:12px" autocomplete="off">
           <label>Name des Partners</label><input name="name" placeholder="z. B. ARIS" maxlength="32">
           <label>Adresse</label><input name="url" placeholder="https://rechner.tailnet.ts.net">
-          <label>Schlüssel</label><span class="row" style="gap:6px"><input name="schluessel" type="password" placeholder="leer = unverändert" style="flex:1" autocomplete="new-password">
+          <label>Schlüssel</label><span class="row" style="gap:6px"><input name="schluessel" type="password" data-geheim="verbund" placeholder="leer = unverändert" autocomplete="new-password">
             <button type="button" class="btn" id="vb-schluessel" title="Zufälligen Schlüssel erzeugen und anzeigen – auf der anderen Seite genauso eintragen">Erzeugen</button></span>
           <label>Erlaubt</label><input name="erlaubt" type="checkbox" checked>
         </form>
@@ -942,7 +951,7 @@
           <label>Anbieter</label><select name="anbieter"><option value="">keiner</option><option value="fern">Fern-Dienst (WebSocket, wie jarvis)</option><option value="openai">OpenAI-kompatibel (Whisper-API)</option><option value="lokal">Lokal (faster-whisper, ohne Netz)</option><option value="fake">Test (fake)</option></select>
           <label>Lokales Modell</label><select name="lokal_modell" title="größer = genauer, aber langsamer und mehr Speicher (small ≈ 0,9 GB RAM, medium ≈ 2 GB)"><option>tiny</option><option>base</option><option>small</option><option>medium</option><option>large-v3</option></select>
           <label>Adresse</label><input name="url" placeholder="wss://…/ws/stt oder https://…/v1">
-          <label>Token</label><input name="token" type="password" placeholder="leer = unverändert">
+          <label>Token</label><input name="token" type="password" data-geheim="stt" placeholder="leer = unverändert">
           <label>Sprache</label><input name="sprache" placeholder="de">
           <label>Modell (nur OpenAI)</label><input name="modell">
           <label>Zertifikatsanker</label><div class="row"><input name="cert_file" placeholder="leer = öffentliche CAs" style="flex:1">
@@ -1021,6 +1030,19 @@
 <div id="toast"></div>
 <div id="viz-tip"></div>
 
+<dialog id="bestaetigen" aria-labelledby="bestaetigen-titel">
+  <form id="bestaetigen-form">
+    <h2 id="bestaetigen-titel">Mit Admin-Passwort bestätigen</h2>
+    <p class="muted">Zum Anzeigen eines gespeicherten Kennworts. Die Bestätigung gilt fünf Minuten, jeder Abruf steht im Audit-Log.</p>
+    <input name="benutzer" autocomplete="username" value="admin" hidden>
+    <input name="passwort" type="password" autocomplete="current-password" aria-label="Admin-Passwort" required>
+    <div id="bestaetigen-fehler" role="alert"></div>
+    <div class="row" style="justify-content:flex-end"><button type="button" class="btn" id="bestaetigen-ab">Abbrechen</button>
+      <button class="btn primary">Anzeigen</button></div>
+  </form>
+</dialog>
+
+<script src="/auge.js"></script>
 <script>
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -1374,6 +1396,38 @@ async function postJson(url, daten) {
   if (!r.ok) throw new Error(j.error?.message || j.error || `HTTP ${r.status}`);
   return j;
 }
+// Gespeicherte Kennwörter zeigt das Auge nur dem Admin: einzeln geholt, nach erneuter Passworteingabe (Server: 5 Minuten)
+Auge.holen = async feld => {
+  const anfrage = {bereich: feld.dataset.geheim, name: feld.dataset.geheim === "verbund" ? feld.form.elements.name.value.trim() : ""};
+  for (;;) {
+    const r = await fetch("/api/geheimnis", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(anfrage)});
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401) { location.reload(); return; }
+    if (r.status === 403 && j.bestaetigen) { if (await bestaetigen()) continue; return; }
+    if (!r.ok) { toast(j.error?.message || j.error || `HTTP ${r.status}`, true); return; }
+    if (!j.wert) toast("Hier ist nichts gespeichert");
+    return j.wert || "";
+  }
+};
+function bestaetigen() {                            // true, sobald das Passwort stimmt; false bei Abbruch
+  const d = $("#bestaetigen"), f = $("#bestaetigen-form"), fehler = $("#bestaetigen-fehler");
+  if (d.open) return Promise.resolve(false);
+  f.reset(); fehler.textContent = "";
+  d.showModal(); f.passwort.focus();
+  return new Promise(fertig => {
+    let ok = false;
+    f.onsubmit = async e => {
+      e.preventDefault();
+      const knopf = $("button.primary", f);
+      knopf.disabled = true; fehler.textContent = "";
+      try { await postJson("/api/bestaetigen", {passwort: f.passwort.value}); ok = true; d.close(); }
+      catch (x) { fehler.textContent = x.message; f.passwort.select(); }
+      finally { knopf.disabled = false; }
+    };
+    $("#bestaetigen-ab").onclick = () => d.close();
+    d.onclose = () => { f.reset(); fertig(ok); };
+  });
+}
 $("#pw-save").onclick = async () => {
   const f = $("#pw-form"), w = n => f.elements[n].value;
   if (w("neu") !== w("neu2")) { toast("Die neuen Passwörter stimmen nicht überein", true); return; }
@@ -1407,7 +1461,7 @@ function verbundPartnerZeigen(v) {
     return `<tr><td><b>${esc(p.name)}</b></td><td class="mono umbruch">${esc(p.url)}</td>
       <td><input type="checkbox" data-vb-erlaubt="${esc(p.name)}" ${p.erlaubt ? "checked" : ""} title="Verbindung zu ${esc(p.name)} erlauben"></td>
       <td>${zustand}</td><td><button class="btn" data-vb-pruefen="${esc(p.name)}">Prüfen</button>
-      <button class="btn" data-vb-bearbeiten="${esc(p.name)}" data-url="${esc(p.url)}">Ändern</button>
+      <button class="btn" data-vb-bearbeiten="${esc(p.name)}" data-url="${esc(p.url)}" data-gesetzt="${p.schluessel_gesetzt ? 1 : ""}">Ändern</button>
       <button class="btn" data-vb-entfernen="${esc(p.name)}">Entfernen</button></td></tr>`;
   }).join("") || '<tr><td class="muted" colspan="5">Noch keine Partner</td></tr>';
 }
@@ -1427,7 +1481,8 @@ $("#vb-partner").onclick = async ev => {
     b.disabled = false;
     if (r) { state = {...state, verbund: await rpc("verbund.status")}; loadConfig("verbund"); }
   } else if (b.dataset.vbBearbeiten) {
-    const f = $("#vb-neu"); f.name.value = b.dataset.vbBearbeiten; f.url.value = b.dataset.url || ""; f.schluessel.value = ""; f.name.focus();
+    const f = $("#vb-neu"); f.name.value = b.dataset.vbBearbeiten; f.url.value = b.dataset.url || "";
+    Auge.verbergen(f.schluessel); f.schluessel.value = ""; geheimStand(f.schluessel, b.dataset.gesetzt); f.name.focus();
   } else if (b.dataset.vbEntfernen && confirm(`Partner ${b.dataset.vbEntfernen} samt Schlüssel entfernen?`)) {
     if (await act(() => rpc("config.set", {verbund: {partner_entfernen: [b.dataset.vbEntfernen]}}), `${b.dataset.vbEntfernen} entfernt`)) loadConfig("verbund");
   }
@@ -1448,7 +1503,7 @@ $("#vb-save").onclick = async () => {
 $("#vb-schluessel").onclick = async () => {
   const r = await act(() => rpc("verbund.schluessel_erzeugen"));
   if (!r) return;
-  const f = $("#vb-neu"); f.schluessel.type = "text"; f.schluessel.value = r.schluessel;
+  const f = $("#vb-neu"); f.schluessel.value = r.schluessel; Auge.zeigen(f.schluessel);
   toast("Schlüssel erzeugt – kopieren und auf der anderen Installation beim Partner genauso eintragen");
 };
 $("#vb-partner-save").onclick = async () => {
@@ -1456,7 +1511,7 @@ $("#vb-partner-save").onclick = async () => {
   if (!name) { toast("Name des Partners fehlt", true); return; }
   if (!f.schluessel) delete f.schluessel;
   if (await act(() => rpc("config.set", {verbund: {partner: {[name]: f}}}), `Partner ${name} gespeichert`)) {
-    const n = $("#vb-neu"); n.reset(); n.schluessel.type = "password"; loadConfig("verbund");
+    const n = $("#vb-neu"); n.reset(); loadConfig("verbund");
   }
 };
 
@@ -1882,6 +1937,7 @@ const EFFORT_LABELS = {"": "Anbieter-Standard", off: "aus", low: "niedrig", medi
 function fillSelect(sel, values, labels = {}) { sel.innerHTML = values.map(v => `<option value="${esc(v)}">${esc(labels[v] ?? (v || "Standard"))}</option>`).join(""); }
 function fillForm(form, data) {
   for (const el of form.elements) {
+    if (el.dataset.geheim) { Auge.verbergen(el); el.value = ""; continue; }   // Geheimnisse kommen nie mit der Konfiguration
     if (!(el.name in data)) continue;
     if (el.type === "checkbox") el.checked = !!data[el.name];
     else if (el.type === "range") {
@@ -1893,7 +1949,7 @@ function fillForm(form, data) {
         el.value = w;
       }
     }
-    else if (el.type !== "password") el.value = data[el.name] ?? "";
+    else el.value = data[el.name] ?? "";
   }
   reglerWerte(form);
 }
@@ -1908,6 +1964,7 @@ function reglerWerte(root) {
 document.addEventListener("input", e => {
   if (e.target.matches?.('input[type="range"][data-einheit]')) reglerWerte(e.target.parentElement);
 });
+const geheimStand = (feld, gesetzt) => { feld.placeholder = gesetzt ? "•••••••• (leer = unverändert)" : "nicht gesetzt"; };
 function readForm(form) {
   const o = {};
   for (const el of form.elements) {
@@ -2040,7 +2097,7 @@ const HINWEISE = {
     provider: "Schnittstelle des LLM-Anbieters. „OpenAI-kompatibel“ passt auch zu Ollama, vLLM, LiteLLM und vielen anderen Servern.",
     model: "Name des Modells beim Anbieter; leer = das erste angebotene. Bietet der Anbieter nur ein Modell an, wird es automatisch verwendet, auch wenn der Name abweicht.",
     api_url: "Basisadresse der API; leer = Standard des Anbieters. Für eigene Server z. B. https://rechner:8000/v1.",
-    api_key: "Zugangsschlüssel des Anbieters; er wird getrennt in config/secrets.toml gespeichert und nie angezeigt. Leer lassen = unverändert.",
+    api_key: "Zugangsschlüssel des Anbieters; er wird getrennt in config/secrets.toml gespeichert. Leer lassen = unverändert.",
     system_prompt: "Text, der jeder Anfrage als Systemanweisung vorangestellt wird. Meist leer lassen – die Skripte bringen ihre eigenen Anweisungen mit.",
     reasoning_effort: "Wie gründlich ein denkfähiges Modell vor der Antwort nachdenkt. Mehr Denktiefe = bessere Antworten bei schwierigen Aufgaben, aber mehr Tokens und längere Wartezeit.",
     temperature: "Zufälligkeit der Antworten: 0 = möglichst gleichbleibend, höher = abwechslungsreicher. „auto“ überlässt die Wahl dem Anbieter bzw. Modell.",
@@ -2091,7 +2148,7 @@ function llmPanel(sec, data) {
         <button type="button" class="btn" data-act="models">Modelle abrufen</button></div>
       <label></label><span class="muted" data-info="models">Bietet der Anbieter nur ein Modell an, wird es automatisch verwendet – auch wenn der Name hier abweicht.</span>
       <label>API-URL</label><input name="api_url" placeholder="leer = Standard des Anbieters">
-      <label>API-Key</label><input name="api_key" type="password" placeholder="leer = unverändert">
+      <label>API-Key</label><input name="api_key" type="password" data-geheim="${sec}" placeholder="leer = unverändert">
       <label>System-Prompt</label><textarea name="system_prompt" rows="2"></textarea>
       <label>Denktiefe</label><select name="reasoning_effort"></select>
       <label>Temperature</label><input name="temperature" placeholder="auto oder 0.0 … 2.0">
@@ -2114,6 +2171,7 @@ function llmPanel(sec, data) {
   const d = data || {provider: "openai_compatible", aktiv: false, temperature: "auto", max_tokens: 16000, timeout: 180,
                      cert_check_hostname: true, anthropic_fallbacks: true};
   fillForm(f, d);
+  geheimStand(f.api_key, data?.api_key_gesetzt);
   const lim = $("[data-limits]", panel);
   if (lim) {
     lim.innerHTML = Object.entries(LIMITS).map(([k, l]) =>
@@ -2155,13 +2213,13 @@ async function loadConfig(nur = null) {   // nur = Abschnitt: andere ungespeiche
                                                   name_herkunft: (c.system || {}).name_herkunft || ""}); verbundPartnerZeigen(c.verbund); }
   if (teil("aktualisierung")) { fillForm($("#up-form"), c.aktualisierung || {}); loadUpdate(); }
   const nf = $("#nl-form");
-  if (teil("netzlaufwerk")) { fillSelect(nf.typ, c.auswahl.netzlaufwerk_typ); fillForm(nf, c.netzlaufwerk); }
+  if (teil("netzlaufwerk")) { fillSelect(nf.typ, c.auswahl.netzlaufwerk_typ); fillForm(nf, c.netzlaufwerk); geheimStand(nf.passwort, c.netzlaufwerk.passwort_gesetzt); }
   $("#nl-state").textContent = c.netzlaufwerk.passwort_gesetzt ? "Passwort ist gesetzt" : "";
   $("#config-file").textContent = "Gespeichert in " + c.datei + " und config/secrets.toml (beide gitignored)";
 }
 $("#nl-save").onclick = async () => {
   if (await act(() => rpc("config.set", {netzlaufwerk: readForm($("#nl-form"))}), "Netzlaufwerk-Konfiguration gespeichert")) {
-    $("#nl-form").passwort.value = ""; loadConfig("netzlaufwerk");
+    loadConfig("netzlaufwerk");
   }
 };
 $("#nl-mount").onclick = () => act(() => rpc("mount.mount"), "Netzlaufwerk eingehängt");
@@ -2271,6 +2329,7 @@ async function loadInternet() {
   if (c) {
     const f = $("#in-form");
     fillForm(f, {...c.internet, ...Object.fromEntries(["blocklisten", "gesperrte_netze", "interne_ausnahmen"].map(k => [k, (c.internet[k] || []).join("\n")]))});
+    geheimStand(f.suche_key, c.internet.suche_key_gesetzt);
     $("#in-key").textContent = c.internet.suche_key_gesetzt ? "Brave-Key ist gesetzt" : "";
   }
 }
@@ -3249,7 +3308,8 @@ async function loadHardware() {
       + " · " + ld("vision") + (st.vision.geladen ? ` · läuft · ${st.vision.analysen} Analysen, zuletzt ${st.vision.letzte_ms} ms` : "") + (st.vision.fehler ? " · Fehler: " + st.vision.fehler : "");
     $("#hw-stt-st").textContent = `Anbieter: ${st.stt.anbieter}${st.stt.anbieter === "lokal" ? " · Modell " + st.stt.lokal_modell + (st.stt.lokal_geladen ? " (geladen)" : "") : ""}${st.stt.url ? " · " + st.stt.url : ""}${st.stt.token_gesetzt ? " · Token gesetzt" : ""}${st.stt.letzter_fehler ? " · letzter Fehler: " + st.stt.letzter_fehler : ""}`;
   }
-  if (c) document.querySelectorAll("form[data-hw]").forEach(f => fillForm(f, c[f.dataset.hw] || {}));
+  if (c) { document.querySelectorAll("form[data-hw]").forEach(f => fillForm(f, c[f.dataset.hw] || {}));
+    geheimStand($('form[data-hw="stt"]').token, c.stt_token_gesetzt); }
   if (c) wwRegler();
 }
 // Weckwort: Ähnlichkeit per Schieberegler, Test über das Mikrofon (Formularwerte, noch ungespeichert)

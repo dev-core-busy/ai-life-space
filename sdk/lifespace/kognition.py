@@ -73,7 +73,27 @@ def json_aus(text: str, standard=None):
     if not text:
         return standard
     text = re.sub(r"```(?:json)?", "", text)
-    decoder = json.JSONDecoder()
+    fassungen = list(dict.fromkeys((text.strip(), *(m.sub(r"„\1“", text).strip() for m in GERADE_SCHLIESSEND))))
+    for f in fassungen:                     # die ganze Antwort ist JSON: nie ein Bruchstück aus ihrem Inneren nehmen
+        try:
+            if isinstance(wert := json.loads(f, strict=False), (dict, list)):
+                return wert
+        except ValueError:
+            continue
+    for f in fassungen:
+        wert, gefunden = _letztes_json(f)
+        if gefunden:
+            return wert
+    return standard
+
+
+# „Fehler!" – das Modell öffnet deutsch und schließt mit einem geraden Zeichen; das beendet die JSON-Zeichenkette mitten
+# im Satz und macht die ganze Antwort unlesbar. Erst überall ersetzen, dann nur dort, wo danach kein JSON weitergeht.
+GERADE_SCHLIESSEND = (re.compile(r'„([^"“”„\\\n]*)"'), re.compile(r'„([^"“”„\\\n]*)"(?!\s*[,:}\]])'))
+
+
+def _letztes_json(text: str) -> tuple[object, bool]:
+    decoder = json.JSONDecoder(strict=False)          # echte Zeilenumbrüche in Zeichenketten durchgehen lassen
     bestes, bestes_ende = None, -1
     for m in re.finditer(r"[\[{]", text):
         try:
@@ -82,7 +102,34 @@ def json_aus(text: str, standard=None):
             continue
         if ende > bestes_ende:              # gleiches Ende: das frühere (äußere) Stück bleibt
             bestes, bestes_ende = wert, ende
-    return standard if bestes_ende < 0 else bestes
+    return bestes, bestes_ende >= 0
+
+
+def lesbar(wert) -> str:
+    """Nachricht als Text. LLMs liefern statt eines Satzes manchmal ein Objekt wie {"typ": …, "fragen": [...]}: Reine
+    Texte werden zu Zeilen, Daten (Zahlen, Wahrheitswerte) bleiben JSON. Zeichenketten bleiben, wie sie sind."""
+    if wert is None or isinstance(wert, str):
+        return (wert or "").strip()
+    if not isinstance(wert, (dict, list, tuple)):
+        return str(wert)
+    if not _nur_text(wert):
+        return json.dumps(wert, ensure_ascii=False, default=str)
+    if isinstance(wert, dict):
+        teile = {str(k): t for k, v in wert.items() if (t := lesbar(v))}
+        inhalt = {k: t for k, t in teile.items() if k.lower() not in ("typ", "type", "art")} or teile
+        if len(inhalt) == 1:
+            return next(iter(inhalt.values()))
+        return "\n".join(f"{k.replace('_', ' ').capitalize()}:{chr(10) if chr(10) in t else ' '}{t}" for k, t in inhalt.items())
+    texte = [t for v in wert if (t := lesbar(v))]
+    return texte[0] if len(texte) == 1 else "\n".join(f"{i}. {t}" for i, t in enumerate(texte, 1))
+
+
+def _nur_text(wert) -> bool:
+    if isinstance(wert, dict):
+        return all(_nur_text(v) for v in wert.values())
+    if isinstance(wert, (list, tuple)):
+        return all(_nur_text(v) for v in wert)
+    return wert is None or isinstance(wert, str)
 
 
 TOKENS = 8000          # denkende Modelle verbrauchen vor der Antwort oft 2000–3000 Tokens

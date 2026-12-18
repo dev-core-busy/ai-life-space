@@ -11,7 +11,9 @@
 Alles außer der Anmeldeseite und ``/api/anmeldung*`` verlangt eine Sitzung (``controller/anmeldung.py``).
 Ohne Sitzung liefert ``GET /`` die Anmeldeseite (Status 200 – die Supervisor-Prüfung bleibt gültig).
 Der Benutzer ``gast`` darf nur die Methoden aus ``LESEN`` aufrufen (Positivliste: neue Methoden sind für ihn
-gesperrt, bis sie hier stehen), kein Passwort ändern und diesen Browser nicht als Gerät anmelden.
+gesperrt, bis sie hier stehen), kein Passwort ändern und diesen Browser nicht als Gerät anmelden. Gespeicherte
+Geheimnisse gibt nur ``/api/geheimnis`` heraus: einzeln, nur dem Admin, nur nach erneuter Passworteingabe und mit
+Eintrag im Audit-Log. Was der Gast bekommt, wird zusätzlich geschwärzt (``settings.schwaerzen``).
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from lifespace import protocol
 
-from . import leinwand, netz
+from . import leinwand, netz, settings
 from .anmeldung import BENUTZER, GAST, SITZUNG_S
 from .hardware import HardwareError
 from .ipc import RpcError
@@ -35,7 +37,7 @@ from .verbund import BODY_MAX as VERBUND_BODY_MAX, PFAD as VERBUND_PFAD
 STATIC = Path(__file__).parent / "static"
 LIVE_INTERVAL = 2.0
 COOKIE = "als_sitzung"
-OFFEN = {"/", "/api/anmeldung", "/api/anmelden", "/api/abmelden", "/api/einrichten", VERBUND_PFAD}
+OFFEN = {"/", "/auge.js", "/api/anmeldung", "/api/anmelden", "/api/abmelden", "/api/einrichten", VERBUND_PFAD}
 # Darf nur lokal (alsctl) bzw. über /api/passwort mit altem Passwort geändert werden:
 NUR_ADMIN_SOCKET = {"anmeldung.passwort_setzen", "anmeldung.status"}
 FEHLER_PAUSE_S = 1.0
@@ -105,8 +107,16 @@ def create_app(controller) -> FastAPI:
     def angemeldet(conn) -> bool:
         return rolle(conn) is not None
 
+    def fuer_gast(daten):
+        """Letzte Sicherung: taucht ein gespeichertes Geheimnis irgendwo auf (Log, Fehlermeldung, Mount-Option), sieht
+        der Gast nur Punkte."""
+        return settings.schwaerzen(daten, settings.geheime_werte(controller.cfg))
+
     def nur_lesen(text: str) -> JSONResponse:
         return JSONResponse({"error": {"code": 403, "message": f"Nur lesen: {text} ist für den Gast gesperrt"}}, 403)
+
+    def zu_viele(warten: int) -> JSONResponse:
+        return JSONResponse({"error": f"Zu viele Fehlversuche – in {warten} s wieder möglich"}, 429)
 
     def mit_sitzung(request: Request, antwort: JSONResponse, wer: str = BENUTZER) -> JSONResponse:
         antwort.set_cookie(COOKIE, anm.neue_sitzung(wer), max_age=SITZUNG_S, httponly=True,
@@ -126,6 +136,10 @@ def create_app(controller) -> FastAPI:
         seite = "index.html" if angemeldet(request) else "anmeldung.html"
         return FileResponse(STATIC / seite, headers={"Cache-Control": "no-store"})
 
+    @app.get("/auge.js")
+    async def auge():
+        return FileResponse(STATIC / "auge.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
     @app.get("/api/anmeldung")
     async def anmeldung_status(request: Request):
         wer = rolle(request)
@@ -134,9 +148,8 @@ def create_app(controller) -> FastAPI:
 
     @app.post("/api/anmelden")
     async def anmelden(request: Request):
-        warten = anm.gesperrt_s()
-        if warten:
-            return JSONResponse({"error": f"Zu viele Fehlversuche – in {warten} s wieder möglich"}, 429)
+        if (warten := anm.gesperrt_s()):
+            return zu_viele(warten)
         body = await _json(request)
         if (wer := anm.anmelden(body.get("benutzer"), body.get("passwort"))):
             anm.erfolg()
@@ -172,7 +185,8 @@ def create_app(controller) -> FastAPI:
         return mit_sitzung(request, JSONResponse({"ok": True}))
 
     @app.post("/api/abmelden")
-    async def abmelden():
+    async def abmelden(request: Request):
+        anm.bestaetigung_beenden(request.cookies.get(COOKIE))
         antwort = JSONResponse({"ok": True})
         antwort.delete_cookie(COOKIE, path="/")
         return antwort
@@ -181,6 +195,8 @@ def create_app(controller) -> FastAPI:
     async def passwort_aendern(request: Request):
         if rolle(request) != BENUTZER:
             return nur_lesen("Passwort ändern")
+        if (warten := anm.gesperrt_s()):
+            return zu_viele(warten)
         body = await _json(request)
         if not anm.pruefe_passwort(body.get("alt")):
             anm.fehlversuch()
@@ -192,6 +208,37 @@ def create_app(controller) -> FastAPI:
             return JSONResponse({"error": str(exc)}, 400)
         hinweis = await netzfilter_passwort(body.get("alt"), body.get("neu"))
         return mit_sitzung(request, JSONResponse({"ok": True, "hinweis": hinweis}))
+
+    @app.post("/api/bestaetigen")
+    async def bestaetigen(request: Request):
+        """Admin-Passwort erneut eingeben – danach darf DIESE Sitzung fünf Minuten lang Geheimnisse anzeigen."""
+        if rolle(request) != BENUTZER:
+            return nur_lesen("Kennwörter anzeigen")
+        if (warten := anm.gesperrt_s()):
+            return zu_viele(warten)
+        if not anm.bestaetigen(request.cookies.get(COOKIE), (await _json(request)).get("passwort")):
+            anm.fehlversuch()
+            await asyncio.sleep(FEHLER_PAUSE_S)
+            return JSONResponse({"error": "Passwort falsch"}, 403)      # nicht 401: die Sitzung selbst ist gültig
+        anm.erfolg()
+        return {"ok": True}
+
+    @app.post("/api/geheimnis")
+    async def geheimnis(request: Request):
+        """EIN gespeichertes Geheimnis im Klartext (Auge am Kennwortfeld). Der Gast bekommt es nie."""
+        if rolle(request) != BENUTZER:
+            return nur_lesen("Kennwörter anzeigen")
+        body = await _json(request)
+        bereich, name = str(body.get("bereich") or ""), str(body.get("name") or "")
+        try:
+            wert = settings.geheimnis(controller.cfg, bereich, name)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        if wert and not anm.ist_bestaetigt(request.cookies.get(COOKIE)):
+            return JSONResponse({"error": "Bitte mit dem Admin-Passwort bestätigen", "bestaetigen": True}, 403)
+        if wert:
+            controller.audit.ipc("web", "geheimnis.anzeigen", "ok", 0, f"{bereich} {name}".strip()[:80])
+        return JSONResponse({"wert": wert}, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/dialog-bild/{name}")
     async def dialog_bild(name: str):
@@ -238,16 +285,19 @@ def create_app(controller) -> FastAPI:
         if not isinstance(method, str) or not isinstance(params, dict):
             return JSONResponse({"error": {"code": protocol.INVALID_REQUEST,
                                            "message": "method (Text) und params (Objekt) erwartet"}}, 400)
-        if rolle(request) == GAST and not gast_darf(method, params):
+        gast = rolle(request) == GAST
+        if gast and not gast_darf(method, params):
             return nur_lesen(method)
         if method in NUR_ADMIN_SOCKET:
             return JSONResponse({"error": {"code": protocol.METHOD_NOT_FOUND,
                                            "message": f"{method} nur über alsctl"}}, 404)
         try:
-            return {"result": await controller.call_admin(method, params)}
+            ergebnis = await controller.call_admin(method, params)
+            return {"result": fuer_gast(ergebnis) if gast else ergebnis}
         except RpcError as exc:
             status = 404 if exc.code == protocol.METHOD_NOT_FOUND else 400
-            return JSONResponse({"error": {"code": exc.code, "message": exc.message}}, status)
+            text = fuer_gast(exc.message) if gast else exc.message
+            return JSONResponse({"error": {"code": exc.code, "message": text}}, status)
 
     @app.websocket("/api/live")
     async def live(ws: WebSocket):
@@ -255,10 +305,11 @@ def create_app(controller) -> FastAPI:
             await ws.close(code=4401)
             return
         await ws.accept()
+        gast = rolle(ws) == GAST
         try:
             while True:
                 status = await controller.admin_methods["controller.status"](None, {})
-                await ws.send_json(status)
+                await ws.send_json(fuer_gast(status) if gast else status)
                 await asyncio.sleep(LIVE_INTERVAL)
         except (WebSocketDisconnect, RuntimeError):
             pass

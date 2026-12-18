@@ -19,6 +19,26 @@ def test_json_aus_liste_von_objekten():
     assert json_aus(text) == [{"a": 1}, {"b": 2}]
 
 
+def test_json_aus_gerades_schlusszeichen():
+    """„Fehler!" mit geradem Schlusszeichen beendete die Zeichenkette – ganze Antworten gingen verloren."""
+    assert json_aus('{"aktion":"merken","eingabe":"Vor dem Urteil „Fehler!" jeden Schritt [1, 2] prüfen"}') == {
+        "aktion": "merken", "eingabe": "Vor dem Urteil „Fehler!“ jeden Schritt [1, 2] prüfen"}
+    assert json_aus('{"antwort": "Wortlaut „ungültiger Name", dann „weg"", "beenden": false}') == {
+        "antwort": "Wortlaut „ungültiger Name“, dann „weg“", "beenden": False}
+    assert json_aus('{"a": "er sagte „Hallo", "b": "und „Tschüss" dann"}') == {"a": "er sagte „Hallo", "b": "und „Tschüss“ dann"}
+    assert json_aus('{"a": "Zeile 1\nZeile 2"}') == {"a": "Zeile 1\nZeile 2"}
+    assert json_aus('{"a": "sauber „zitiert“"}') == {"a": "sauber „zitiert“"}
+
+
+def test_lesbar_macht_aus_objekten_text():
+    from lifespace.kognition import lesbar
+    assert lesbar({"typ": "bewusstsein_frage", "fragen": ["Wie geht es?", "Was nun?"]}) == "1. Wie geht es?\n2. Was nun?"
+    assert lesbar({"typ": "frage", "thema": "Go", "fragen": ["A?", "B?"]}) == "Thema: Go\nFragen:\n1. A?\n2. B?"
+    assert lesbar({"text": " Hallo "}) == "Hallo" and lesbar({"typ": "gruss"}) == "gruss" and lesbar(["eins"]) == "eins"
+    assert lesbar({"geprueft": True, "gewissheit": 0.5}) == '{"geprueft": true, "gewissheit": 0.5}'   # Daten bleiben Daten
+    assert lesbar('{"a": "b"}') == '{"a": "b"}' and lesbar(None) == "" and lesbar({}) == "" and lesbar(5) == "5"
+
+
 def test_json_aus_letztes_und_kaputtes():
     assert json_aus('erst {"x": 1} dann {"x": 2}') == {"x": 2}
     assert json_aus('{"aussen": {"innen": [1, 2]}}') == {"aussen": {"innen": [1, 2]}}

@@ -2,13 +2,15 @@
 
 Nicht geheime Werte landen in ``config/controller.toml``, Geheimnisse (API-Key,
 Netzlaufwerk-Zugang) in ``config/secrets.toml`` – beide gitignored. Geheimnisse
-werden nie ausgeliefert; ein leeres Feld beim Speichern heißt „unverändert“.
+liefert ``current`` nie mit aus; ein leeres Feld beim Speichern heißt „unverändert“.
+Im Klartext gibt sie nur ``geheimnis`` heraus (Auge am Kennwortfeld, siehe ``web.py``).
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import tomllib
 from pathlib import Path
 
@@ -24,6 +26,7 @@ LLM_FIELDS = ("provider", "model", "api_url", "system_prompt", "reasoning_effort
 LIMIT_FIELDS = ("requests_per_minute", "requests_per_hour", "requests_per_day",
                 "tokens_per_minute", "tokens_per_hour", "tokens_per_day")
 MOUNT_FIELDS = ("aktiv", "typ", "quelle", "optionen")
+SCHWAERZEN_AB = 4            # kürzere „Geheimnisse“ träfen beliebige Wörter
 MOUNT_SECRETS = ("benutzer", "passwort", "domain")
 HW_SECTIONS = {
     "mikrofon": ("aktiv", "quelle", "geraet", "zuhoeren", "sprach_schwelle", "stille_ms", "min_sprache_ms",
@@ -102,6 +105,57 @@ def _llm_view(c: LLMConfig | None) -> dict | None:
     return {**{k: getattr(c, k) for k in LLM_FIELDS}, "cert_file": _rel(c.cert_file), "aktiv": c.aktiv,
             "limits": {k: getattr(c.limits, k) for k in LIMIT_FIELDS},
             "api_key_gesetzt": bool(c.api_key)}
+
+
+def geheimnis(cfg, bereich: str, name: str = "") -> str:
+    """Ein einzelnes gespeichertes Geheimnis im Klartext ("" = nichts gespeichert) – nur für den bestätigten Admin
+    (``web.py``). Unbekannter Bereich: ValueError."""
+    if bereich == "verbund":
+        p = next((p for n, p in cfg.verbund.partner.items() if n.lower() == name.strip().lower()), None)
+        return p.schluessel if p else ""
+    quellen = {"llm": lambda: cfg.llm.api_key, "llm_fallback": lambda: cfg.llm_fallback.api_key if cfg.llm_fallback else "",
+               "internet": lambda: cfg.internet.suche_key, "netzlaufwerk": lambda: cfg.netzlaufwerk.passwort,
+               "stt": lambda: cfg.hardware.stt.token}
+    if bereich not in quellen:
+        raise ValueError(f"Unbekannter Bereich: {bereich}")
+    return quellen[bereich]() or ""
+
+
+# Geheimnisse, die jemand in ein offenes Feld geschrieben hat: Mount-Optionen, Adressen (user:pw@, ?key=…)
+_IN_TEXT = (re.compile(r"(?:^|[,\s])(?:pass|password|password2)=([^,\s]+)", re.I), re.compile(r"://[^/\s:@]*:([^/\s@]+)@"),
+            re.compile(r"[?&][\w-]*(?:key|token|secret|passwor[dt])=([^&\s#]+)", re.I))
+
+
+def _texte(wert):
+    if isinstance(wert, str):
+        yield wert
+    elif isinstance(wert, dict):
+        for v in wert.values():
+            yield from _texte(v)
+    elif isinstance(wert, (list, tuple)):
+        for v in wert:
+            yield from _texte(v)
+
+
+def geheime_werte(cfg) -> list[str]:
+    """Alle gespeicherten Geheimnisse, längste zuerst – zum Schwärzen dessen, was der Gast sieht."""
+    werte = {geheimnis(cfg, b) for b in ("llm", "llm_fallback", "internet", "netzlaufwerk", "stt")}
+    werte |= {p.schluessel for p in cfg.verbund.partner.values()}
+    werte |= {m for t in _texte(current(cfg)) for muster in _IN_TEXT for m in muster.findall(t)}
+    return sorted({w for w in werte if w and len(w) >= SCHWAERZEN_AB}, key=len, reverse=True)
+
+
+def schwaerzen(daten, werte: list[str]):
+    """Ersetzt die Geheimnisse überall in einer Antwort (auch in Schlüsseln und Fehlermeldungen)."""
+    if isinstance(daten, str):
+        for w in werte:
+            daten = daten.replace(w, "•••")
+        return daten
+    if isinstance(daten, dict):
+        return {schwaerzen(k, werte): schwaerzen(v, werte) for k, v in daten.items()}
+    if isinstance(daten, (list, tuple)):
+        return [schwaerzen(v, werte) for v in daten]
+    return daten
 
 
 def current(cfg) -> dict:

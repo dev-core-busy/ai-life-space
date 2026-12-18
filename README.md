@@ -161,6 +161,11 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Auge an jedem Kennwortfeld (0.11.53):** Es zeigt die Eingabe und – nur dem Admin, nach erneuter Eingabe seines
+  Passworts (gilt fünf Minuten) – auch das gespeicherte Kennwort bzw. den Schlüssel. Jeder Abruf steht im Audit-Log.
+- **Verbund lesbar und ohne Nachhaken (0.11.53):** Übergibt ein Geist statt eines Satzes ein Objekt, geht es als Text hinaus.
+  Solange eine Frage an einen anderen Geist offen ist (höchstens 30 min), stellt er sie nicht noch einmal. Antworten mit
+  falsch geschlossenen Anführungszeichen („Wort") gehen nicht mehr verloren.
 - **Interne Ziele und Suche in der Oberfläche (0.11.52):** Wohin der Container im eigenen Netz darf, stellst du unter
   Konfiguration → Internet → Interne Ziele ein (siehe Netzfilter). Das Suchfeld in der Kopfzeile findet Menüpunkte, Container
   und einzelne Einstellungen und springt dorthin (Pfeiltasten, Enter, Esc).
@@ -345,7 +350,8 @@ beendet alle Sitzungen (Cookie, 30 Tage gültig). Fehlversuche werden gebremst.
 und den Browser nicht als Kamera oder Mikrofon anmelden. Das Passwort setzt der Admin unter „Konfiguration → System →
 Anmeldung → Gast-Zugang“ oder mit `scripts/alsctl passwort --gast` (abschalten: `--gast-entfernen`). Gesperrt wird im
 Server über eine Positivliste der Lesemethoden – neue Methoden sind für den Gast gesperrt, bis sie dort stehen. Der Gast
-sieht auch Gespräche, Personen, Internet-Verlauf und Logs; Geheimnisse (Schlüssel, Passwörter) nie.
+sieht auch Gespräche, Personen, Internet-Verlauf und Logs; Geheimnisse (Schlüssel, Passwörter) nie: Der Abruf ist für ihn
+gesperrt, und taucht ein gespeichertes Geheimnis in einer Antwort auf (Log, Adresse, Mount-Option), sieht er nur „•••“.
 
 Zugriff aus dem Tailscale-Netz, ohne den Port nach außen zu öffnen:
 `sudo tailscale serve --bg --http=8080 http://127.0.0.1:8080` → `http://<rechnername>:8080/`.

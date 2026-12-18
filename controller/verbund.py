@@ -33,6 +33,8 @@ from typing import Awaitable, Callable
 
 import httpx
 
+from lifespace.kognition import lesbar
+
 from . import netz
 
 log = logging.getLogger("verbund")
@@ -327,7 +329,7 @@ class Verbund:
     async def senden(self, an: str, text, antwort_auf: str | None = None, ende: bool = False, von: str = "") -> dict:
         """Nachricht an einen anderen Geist. Mit ``antwort_auf`` (ID einer empfangenen Nachricht) gehört sie zu deren
         Faden; Partner und Runde ergeben sich daraus."""
-        text = str(text or "").strip()
+        text = lesbar(text)
         if not text:
             raise VerbundFehler("Leere Nachricht")
         if len(text) > TEXT_MAX:

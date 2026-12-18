@@ -503,6 +503,7 @@ def vorgabe_uebernehmen(lerne: dict, person: str, text: str):
 
 # --------------------------------------------------------------------------- Verbund: andere Geister
 VERBUND_WARTEN_S = 180             # so lange wartet geist_fragen auf die Antwort
+VERBUND_NACHFRAGE_S = 1800         # so lange auf eine offene Antwort warten, statt denselben Geist erneut zu fragen
 FADEN_NACHRICHTEN = 12             # so viel vom Gesprächsfaden geht in die Antwort ein
 FAEDEN_MAX = 30
 VERBUND_AKTIONEN = {"geist_fragen", "geist_wissen", "wissen_uebernehmen"}
@@ -544,7 +545,7 @@ def verbund_antworten(e: dict) -> str:
     offen_ = rueckfragen()
     if not offen_:
         return "Keine offene Frage eines anderen Geistes"
-    nr, text = int(zahl(e.get("nr"), len(offen_))), str(e.get("text") or "").strip()
+    nr, text = int(zahl(e.get("nr"), len(offen_))), kg.lesbar(e.get("text"))
     if not text:
         return 'Fehler: text angeben (die Antwort deines Menschen), eingabe = {"nr": …, "text": …}'
     r = offen_[max(1, min(nr, len(offen_))) - 1]
@@ -571,7 +572,7 @@ def verbund_werkzeuge(ident: dict | None = None, nur: set | None = None) -> str:
     namen = ", ".join(ident["partner"])
     zeilen = {
         "geist_fragen": f"- geist_fragen: einen anderen Geist ({namen}) etwas fragen oder ihm etwas mitteilen; wartet bis "
-                        'zu 3 min auf seine Antwort, eingabe = {"an": Name, "text": …}',
+                        'zu 3 min auf seine Antwort, eingabe = {"an": Name, "text": deine Nachricht in ganzen Sätzen, kein JSON}',
         "geist_wissen": f"- geist_wissen: Einsichten oder Fähigkeiten eines anderen Geistes ({namen}) ansehen, "
                         'eingabe = {"von": Name, "art": "einsichten" oder "faehigkeiten", "suche": Stichworte oder ""}',
         "wissen_uebernehmen": "- wissen_uebernehmen: geprüft übernehmen, was ein anderer Geist weiß – eine Einsicht (wird "
@@ -594,13 +595,13 @@ def faden(fid) -> list[dict]:
     return [e for e in eintraege if isinstance(e, dict)] if isinstance(eintraege, list) else []
 
 
-def faden_merken(fid, von: str, text: str):
-    """Gesprächsfäden mit anderen Geistern (eigenes Gedächtnis, nur die jüngsten)."""
+def faden_merken(fid, von: str, text: str, an: str = ""):
+    """Gesprächsfäden mit anderen Geistern (eigenes Gedächtnis, nur die jüngsten). ``an``: Partner, den ich anspreche."""
     if not fid:
         return
     faeden = lifespace.memory.get("verbund:faeden", {}) or {}
     faeden = faeden if isinstance(faeden, dict) else {}
-    liste = (faden(fid) + [{"von": von, "text": str(text)[:1500], "ts": time.time()}])[-FADEN_NACHRICHTEN:]
+    liste = (faden(fid) + [{"von": von, "text": str(text)[:1500], "ts": time.time(), **({"an": an} if an else {})}])[-FADEN_NACHRICHTEN:]
     faeden.pop(str(fid), None)
     faeden[str(fid)] = liste
     for alt in list(faeden)[:-FAEDEN_MAX]:
@@ -608,10 +609,28 @@ def faden_merken(fid, von: str, text: str):
     lifespace.memory.set("verbund:faeden", faeden)
 
 
+def unbeantwortet(an: str) -> dict | None:
+    """Meine jüngste Nachricht an diesen Geist, auf die noch nichts zurückkam (höchstens VERBUND_NACHFRAGE_S alt)."""
+    faeden = lifespace.memory.get("verbund:faeden", {}) or {}
+    for liste in reversed(list(faeden.values()) if isinstance(faeden, dict) else []):
+        if not isinstance(liste, list) or not liste or not all(isinstance(m, dict) and m.get("von") == "ich" for m in liste):
+            continue
+        if str(liste[-1].get("an") or "").lower() == an.lower() and time.time() - zahl(liste[-1].get("ts"), 0) < VERBUND_NACHFRAGE_S:
+            return liste[-1]
+    return None
+
+
 def geist_fragen(e: dict) -> str:
-    an, text = str(e.get("an") or "").strip(), str(e.get("text") or "").strip()
+    an = str(e.get("an") or "").strip()
+    text = kg.lesbar(e.get("text") or {k: v for k, v in e.items() if k != "an"})
     if not an or not text:
         return "Fehler: an (Name des anderen Geistes) und text angeben"
+    # Ohne Pause ging dieselbe Frage alle paar Minuten neu formuliert hinaus, während der andere noch an der ersten saß.
+    # Was mein Mensch wissen will, frage ich immer.
+    if not im_auftrag.get("person") and (wartet := unbeantwortet(an)):
+        return (f"Nicht gesendet: {an} hat deine Nachricht von vor {max(1, round((time.time() - zahl(wartet.get('ts'), 0)) / 60))} min noch "
+                f"nicht beantwortet („{str(wartet.get('text'))[:150]}“). Seine Antwort kommt als Nachricht und steht dann in deinem "
+                "Gedächtnis – mach inzwischen etwas anderes, frag nicht noch einmal.")
     eingetroffen: queue.Queue = queue.Queue()
 
     def merken(ev):
@@ -620,7 +639,7 @@ def geist_fragen(e: dict) -> str:
     lifespace.events.subscribe("verbund.nachricht", merken)
     try:
         gesendet = lifespace.verbund.senden(an, text)
-        faden_merken(gesendet["faden"], "ich", text)
+        faden_merken(gesendet["faden"], "ich", text, gesendet["an"])
         ende = time.time() + VERBUND_WARTEN_S
         while True:
             rest = ende - time.time()
@@ -769,7 +788,7 @@ def verbund_gespraech(k: dict, st: dict):
         finally:
             im_faden["id"] = None
         getan.append(f"{aktion}({str(eingabe)[:150]}) → {beobachtung[:1500]}")
-    antwort = werkzeugtext_entfernen(str(plan.get("antwort") or "").strip())
+    antwort = werkzeugtext_entfernen(kg.lesbar(plan.get("antwort")))
     frage = str(plan.get("mensch") or "").strip()
     if frage:                                    # erst der Mensch, dann die Antwort (verbund_antworten)
         mensch_fragen(partner, nid, text, frage)

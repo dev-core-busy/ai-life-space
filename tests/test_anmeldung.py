@@ -9,6 +9,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from controller import anmeldung as anm_mod
 from controller.anmeldung import Anmeldung
+from controller.config import Config
 from controller.web import COOKIE, create_app
 
 
@@ -24,7 +25,9 @@ def web(tmp_path, monkeypatch):
     async def status(ctx, params):
         return {"version": "x"}
 
-    ctrl = SimpleNamespace(anmeldung=Anmeldung(tmp_path), cfg=SimpleNamespace(data_dir=tmp_path),
+    gesehen = []
+    ctrl = SimpleNamespace(anmeldung=Anmeldung(tmp_path), cfg=Config(data_dir=tmp_path), gesehen=gesehen,
+                           audit=SimpleNamespace(ipc=lambda *a: gesehen.append(a)),
                            call_admin=call_admin, admin_methods={"controller.status": status})
     client = TestClient(create_app(ctrl), base_url="http://als.test")
     client.ctrl, client.aufrufe = ctrl, aufrufe
@@ -232,3 +235,123 @@ def test_neues_passwort_geht_an_den_netzfilter(web, monkeypatch):
     r = web.post("/api/passwort", json={"alt": "geheim-123", "neu": "geheim-456"})   # kennt er nicht: Passwort gilt, mit Hinweis
     assert r.status_code == 200 and "alte Passwort" in r.json()["hinweis"]
     assert web.ctrl.anmeldung.pruefe_passwort("geheim-456")
+
+
+# --------------------------------------------------------------------------- gespeicherte Kennwörter anzeigen (0.11.53)
+def geheimnisse_setzen(cfg):
+    """Je Quelle ein eindeutiger Wert, dazu zwei, die jemand in ein offenes Feld geschrieben hat."""
+    from controller.config import LLMConfig
+    from controller.verbund import PartnerConfig
+    cfg.llm = LLMConfig(provider="fake", api_key="GEHEIM-llm", api_url="https://nutzer:GEHEIM-url@llm.test/v1?api_key=GEHEIM-frage")
+    cfg.llm_fallback = LLMConfig(provider="fake", api_key="GEHEIM-fallback")
+    cfg.internet.suche_key = "GEHEIM-suche"
+    cfg.netzlaufwerk.passwort, cfg.netzlaufwerk.optionen = "GEHEIM-mount", "vers=3.0,password=GEHEIM-option"
+    cfg.hardware.stt.token = "GEHEIM-stt"
+    cfg.verbund.partner["KYMA"] = PartnerConfig(url="https://partner.test", schluessel="GEHEIM-verbund-" + "0" * 32, erlaubt=False)
+    return {("llm", ""): "GEHEIM-llm", ("llm_fallback", ""): "GEHEIM-fallback", ("internet", ""): "GEHEIM-suche",
+            ("netzlaufwerk", ""): "GEHEIM-mount", ("stt", ""): "GEHEIM-stt", ("verbund", "kyma"): "GEHEIM-verbund-" + "0" * 32}
+
+
+def test_geheimnis_nur_bestaetigter_admin(web, monkeypatch):
+    anm, alle = web.ctrl.anmeldung, geheimnisse_setzen(web.ctrl.cfg)
+    anm.setze_passwort("geheim-123")
+    holen = lambda b, n="": web.post("/api/geheimnis", json={"bereich": b, "name": n})  # noqa: E731
+    assert holen("llm").status_code == 401 and web.post("/api/bestaetigen", json={"passwort": "geheim-123"}).status_code == 401
+    web.post("/api/anmelden", json={"benutzer": "admin", "passwort": "geheim-123"})
+    for (b, n) in alle:                                                  # angemeldet allein genügt nicht
+        r = holen(b, n)
+        assert r.status_code == 403 and r.json()["bestaetigen"] is True and "GEHEIM" not in r.text
+    assert web.post("/api/bestaetigen", json={"passwort": "falsch-123"}).status_code == 403
+    assert holen("llm").status_code == 403 and web.ctrl.gesehen == []
+    assert web.post("/api/bestaetigen", json={"passwort": "geheim-123"}).status_code == 200
+    for (b, n), wert in alle.items():
+        r = holen(b, n)
+        assert r.json() == {"wert": wert} and r.headers["cache-control"] == "no-store"
+    assert [a[1] for a in web.ctrl.gesehen] == ["geheimnis.anzeigen"] * len(alle) and "GEHEIM" not in str(web.ctrl.gesehen)
+    assert holen("gibtsnicht").status_code == 400 and holen("verbund", "niemand").json() == {"wert": ""}
+    # gilt nur für diese Sitzung, nur fünf Minuten und nicht nach dem Abmelden
+    alt = web.cookies[COOKIE]
+    ablauf, _, _ = alt.partition(".")
+    andere = f"{int(ablauf) + 1}." + anm._sig(str(int(ablauf) + 1))
+    assert anm.rolle(andere) == "admin" and not anm.ist_bestaetigt(andere)
+    jetzt = time.time()
+    with monkeypatch.context() as m:
+        m.setattr(anm_mod.time, "time", lambda: jetzt + anm_mod.BESTAETIGT_S + 1)
+        assert holen("llm").status_code == 403
+    assert holen("llm").status_code == 200
+    web.post("/api/abmelden")
+    assert not anm.ist_bestaetigt(alt)
+
+
+def test_geheimnis_nie_fuer_den_gast(web):
+    anm, alle = web.ctrl.anmeldung, geheimnisse_setzen(web.ctrl.cfg)
+    anm.setze_passwort("geheim-123")
+    anm.setze_gast_passwort("gast-passwort")
+    web.post("/api/anmelden", json={"benutzer": "admin", "passwort": "geheim-123"})
+    web.post("/api/bestaetigen", json={"passwort": "geheim-123"})        # im selben Browser vorher bestätigt
+    web.post("/api/anmelden", json={"benutzer": "gast", "passwort": "gast-passwort"})
+    # selbst mit dem richtigen Admin-Passwort bekommt die Gast-Sitzung nichts
+    assert web.post("/api/bestaetigen", json={"passwort": "geheim-123"}).status_code == 403
+    for (b, n) in [*alle, ("gibtsnicht", "")]:
+        r = web.post("/api/geheimnis", json={"bereich": b, "name": n})
+        assert r.status_code == 403 and "Nur lesen" in r.text and "bestaetigen" not in r.json() and "GEHEIM" not in r.text
+    assert web.ctrl.gesehen == []
+
+
+def test_bestaetigen_wird_gebremst(web, monkeypatch):
+    monkeypatch.setattr(anm_mod, "FEHLVERSUCHE_MAX", 3)
+    web.ctrl.anmeldung.setze_passwort("geheim-123")
+    web.post("/api/anmelden", json={"benutzer": "admin", "passwort": "geheim-123"})
+    for _ in range(3):
+        assert web.post("/api/bestaetigen", json={"passwort": "falsch-123"}).status_code == 403
+    assert web.post("/api/bestaetigen", json={"passwort": "geheim-123"}).status_code == 429
+    assert web.post("/api/passwort", json={"alt": "geheim-123", "neu": "neu-12345"}).status_code == 429   # kein Umweg
+
+
+def test_gast_sieht_in_keiner_antwort_ein_geheimnis(controller_factory, make_config):
+    """Alle Lesemethoden am echten Controller – auch Log und Mount-Optionen, in denen ein Geheimnis stehen kann."""
+    from controller import settings
+    from controller.web import LESEN
+    cfg = make_config()
+    geheimnisse_setzen(cfg)
+    rc = controller_factory(cfg)
+    rc.controller.anmeldung = Anmeldung(cfg.life_space_dir.parent)
+    anm = rc.controller.anmeldung
+    anm.setze_passwort("geheim-123")
+    anm.setze_gast_passwort("gast-passwort")
+    rc.controller.audit.ipc("probe", "x", "error", 1, "Anmeldung mit GEHEIM-mount gescheitert")
+    client = TestClient(create_app(rc.controller), base_url="http://als.test")
+
+    async def im_controller(method, params=None):                        # der Controller läuft in eigener Schleife
+        import asyncio
+        return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(echt(method, params), rc.loop))
+    echt, rc.controller.call_admin = rc.controller.call_admin, im_controller
+    client.post("/api/anmelden", json={"benutzer": "gast", "passwort": "gast-passwort"})
+    ok = {}
+    for m in sorted(LESEN):
+        r = client.post("/api/rpc", json={"method": m, "params": {"limit": 200}})
+        assert "GEHEIM" not in r.text, m
+        ok[m] = r
+    assert ok["config.get"].status_code == 200 and "password=•••" in ok["config.get"].text
+    assert "Anmeldung mit ••• gescheitert" in ok["audit.tail"].text
+    assert sum(r.status_code == 200 for r in ok.values()) > 30           # die Schleife hat wirklich etwas gelesen
+    # der Admin sieht die offenen Felder unverändert (er muss sie bearbeiten können), die Geheimnisse aber nicht
+    client.post("/api/anmelden", json={"benutzer": "admin", "passwort": "geheim-123"})
+    text = client.post("/api/rpc", json={"method": "config.get"}).text
+    assert "password=GEHEIM-option" in text
+    assert not any(w in text for w in ("GEHEIM-llm", "GEHEIM-fallback", "GEHEIM-suche", "GEHEIM-mount", "GEHEIM-stt", "GEHEIM-verbund"))
+    assert settings.schwaerzen({"a": ["x GEHEIM y"]}, ["GEHEIM"]) == {"a": ["x ••• y"]}
+
+
+def test_jedes_kennwortfeld_hat_ein_auge(web):
+    """Das Auge hängt am Feldtyp; jedes Feld mit gespeichertem Wert muss zusätzlich seine Quelle nennen."""
+    import re
+    from controller.web import STATIC
+    assert web.get("/auge.js").status_code == 200                        # auch vor der Anmeldung (Anmeldeseite)
+    haupt = (STATIC / "index.html").read_text()
+    for seite in (haupt, (STATIC / "anmeldung.html").read_text()):
+        assert '<script src="/auge.js"></script>' in seite
+    felder = re.findall(r'<input[^>]*type="password"[^>]*>', haupt)
+    assert len(felder) >= 12
+    for f in felder:
+        assert ("unverändert" in f) == ("data-geheim=" in f), f
