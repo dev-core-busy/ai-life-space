@@ -68,6 +68,27 @@
   .fortschritt.unbestimmt .fortschritt-bahn > div { width: 35% !important; animation: unbestimmt 1.4s ease-in-out infinite; }
   @keyframes unbestimmt { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
   @keyframes genutzt { 50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 55%, transparent); } }
+  /* Suche in der Kopfzeile: springt zu Menüpunkten, Containern und Einstellungen */
+  #suche { position: relative; flex: 0 1 200px; min-width: 120px; }
+  #suche input { width: 100%; height: 28px; padding: 0 8px 0 27px; font-size: 13px; }
+  #suche > svg { position: absolute; left: 8px; top: 7px; color: var(--muted); pointer-events: none; }
+  #suche-liste { position: absolute; top: calc(100% + 6px); left: 0; z-index: 5; width: min(440px, calc(100vw - 40px)); max-height: min(70vh, 560px);
+                 overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / .18); }
+  #suche-liste [role=option] { padding: 7px 12px; cursor: pointer; }
+  #suche-liste [role=option][aria-selected=true] { background: var(--bg); box-shadow: inset 3px 0 0 var(--accent); }
+  #suche-liste .pfad, #suche-liste .fuss { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  #suche-liste .fuss { padding: 6px 12px; border-top: 1px solid var(--line); }
+  @media (min-width: 801px) and (max-width: 1450px) {   /* wenig Platz: nur die Lupe; beim Anklicken klappt das Feld über die Nachbarn auf */
+    header { gap: 10px; }
+    #suche { flex: 0 0 30px; min-width: 30px; }
+    #suche input { position: relative; width: 30px; padding-right: 0; cursor: pointer; }
+    #suche input:not(:focus)::placeholder { color: transparent; }
+    #suche > svg { z-index: 1; }
+    #suche:focus-within { z-index: 4; }
+    #suche input:focus { width: 240px; padding-right: 8px; cursor: text; }
+  }
+  .sprungziel { animation: sprungziel 2.6s ease-out; border-radius: 4px; }
+  @keyframes sprungziel { 0%, 60% { background: color-mix(in srgb, var(--warn) 40%, transparent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--warn) 40%, transparent); } }
   nav { display: flex; gap: 2px; margin-left: 8px; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
   nav button { background: none; border: 0; padding: 6px 9px; border-radius: 6px; color: var(--muted); cursor: pointer;
                font: inherit; white-space: nowrap; }
@@ -106,6 +127,7 @@
   @media (max-width: 800px) {
     header { flex-wrap: wrap; gap: 10px; }
     nav { order: 1; width: 100%; margin-left: 0; }
+    #suche { order: 2; flex: 1 0 100%; }
     #pause-banner { position: static; }             /* die Kopfzeile ist hier mehrzeilig, ihre Höhe schwankt */
     :is(section, .unterinhalt) > .panel { overflow-x: auto; }
     .kamera-an header { padding-bottom: 164px; }
@@ -170,7 +192,7 @@
     section.active[data-untermenue] { display: block; }
     .untermenue { position: static; flex-direction: row; overflow-x: auto; margin-bottom: 12px; scrollbar-width: thin; }
     .untermenue button.active { box-shadow: inset 0 -3px 0 var(--accent); }
-    #p-dialog #chat { height: calc(100dvh - 380px) !important; }   /* Kopfzeile mehrzeilig, Untermenü als Leiste */
+    #p-dialog #chat { height: calc(100dvh - 418px) !important; }   /* Kopfzeile mehrzeilig, Untermenü als Leiste */
   }
   :root { --series-1: #257de0; --series-2: #f47230; --st-gut: #1f8a4c; --st-warn: #b7791f; --st-krit: #c0392b; --st-leer: #9aa3af; }
   :root[data-theme="dark"] { --series-1: #338ced; --series-2: #e76624; --st-gut: #0aac23; --st-warn: #d28e05; --st-krit: #eb6263; --st-leer: #6b7280; }
@@ -321,6 +343,12 @@
     <button data-tab="config">Konfiguration</button>
     <button id="fold-all" title="Alle Container dieser Seite auf- bzw. zuklappen">⇕</button>
   </nav>
+  <div id="suche" role="search">
+    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+    <input id="suche-feld" type="search" autocomplete="off" spellcheck="false" placeholder="Einstellung suchen…" role="combobox"
+      aria-label="Menüpunkte und Einstellungen durchsuchen" aria-autocomplete="list" aria-expanded="false" aria-controls="suche-liste">
+    <div id="suche-liste" role="listbox" aria-label="Treffer" hidden></div>
+  </div>
   <button id="pause-btn" title="Pause: hält alle Skripte, Zeitpläne, Auslöser, Hardware und Aktualisierungen an">⏸</button>
   <button id="fg-badge" class="badge warn" style="display:none;margin-left:auto;border:0;cursor:pointer;font:inherit;font-size:12px"></button>
   <span id="live" title="Keine Verbindung zum Controller"></span>
@@ -605,7 +633,7 @@
         <div class="card"><div class="label">Blocklisten</div><div class="value" id="in-listen">–</div></div>
         <div class="card"><div class="label">KI-Bewertung</div><div class="value" id="in-ki">–</div></div>
         <div class="card"><div class="label">Suche</div><div class="value" id="in-suche">–</div></div>
-        <div class="card" title="Sperrt dem ganzen Container das interne Netz – auch dann, wenn der Controller selbst befallen wäre. Freigaben stehen in der Datei .env auf dem Rechner."><div class="label">Netzfilter</div><div class="value" id="in-filter-stand">–</div></div>
+        <div class="card" title="Sperrt dem ganzen Container das interne Netz – auch dann, wenn der Controller selbst befallen wäre. Freigaben: weiter unten unter „Interne Ziele“."><div class="label">Netzfilter</div><div class="value" id="in-filter-stand">–</div></div>
       </div>
         <div class="row" style="margin-top:4px"><input id="in-url" placeholder="https://…" style="flex:1">
           <button class="btn" id="in-check">Prüfen</button>
@@ -648,6 +676,20 @@
           <label>Brave-API-Key</label><input name="suche_key" type="password" placeholder="leer = unverändert">
         </form>
         <div class="row" style="margin-top:12px"><button class="btn primary" id="in-save">Speichern</button><span class="muted" id="in-key"></span></div>
+      </div>
+      <div class="panel" id="p-interne-ziele">
+        <h2>Interne Ziele <span class="muted" style="font-weight:400">– wohin der Container im eigenen Netz darf (Netzfilter)</span></h2>
+        <p class="muted">Das Internet ist offen, das eigene Netz gesperrt – bis auf diese Ziele. Die eigene Suchmaschine ist immer erlaubt.
+          <span id="nf-stand"></span></p>
+        <table><thead><tr><th>Ziel</th><th>Wofür</th><th>Zustand</th><th></th></tr></thead><tbody id="nf-ziele"></tbody></table>
+        <div id="nf-fehlt" class="muted" style="margin-top:8px"></div>
+        <form class="grid" id="nf-form" autocomplete="off" style="margin-top:12px">
+          <label>Neues Ziel</label><div class="row"><input name="ziel" placeholder="llm.example.lan:443" style="flex:1" spellcheck="false">
+            <button type="button" class="btn schreibt" id="nf-dazu">Hinzufügen</button></div>
+          <label>Admin-Passwort</label><input name="passwort" type="password" autocomplete="current-password">
+        </form>
+        <div class="row" style="margin-top:12px"><button class="btn primary" id="nf-save" disabled>Ziele speichern</button>
+          <button class="btn schreibt" id="nf-verwerfen" hidden>Verwerfen</button><span class="muted" id="nf-hinweis"></span></div>
       </div>
 
       </div>
@@ -1030,7 +1072,7 @@ async function act(fn, ok) {
 }
 
 // Seiten (Menü) – Daten lädt eine Seite beim Öffnen
-const LOADERS = {git: () => loadGit(), config: () => { loadConfig(); loadInternet(); loadPkgs(); loadHardware(); },
+const LOADERS = {git: () => loadGit(), config: () => Promise.allSettled([loadConfig(), loadInternet(), loadPkgs(), loadHardware()]),
                  logs: () => { loadEvents(); loadAudit(); loadApprovalHistory(); }, skripte: () => loadOpt(),
                  geist: () => { loadGeist(); if (dialogOffen()) loadChat(); }, dashboard: () => loadDashboard()};
 const dialogOffen = () => currentTab === "geist" && unterWahl.geist === "dialog";   // Dialog ist Geist → Dialog
@@ -1083,7 +1125,7 @@ function showPage(id) {
   const gewaehlt = sec.hasAttribute("data-untermenue") ? unterseiteZeigen(sec, unter) : "";
   history.replaceState(null, "", "#" + seite + (gewaehlt ? "/" + gewaehlt : ""));
   window.scrollTo(0, 0);
-  if (LOADERS[seite]) LOADERS[seite]();
+  return LOADERS[seite] ? LOADERS[seite]() : undefined;
 }
 document.querySelectorAll("nav button[data-tab]").forEach(b => b.onclick = () => showPage(b.dataset.tab));
 
@@ -1335,7 +1377,8 @@ async function postJson(url, daten) {
 $("#pw-save").onclick = async () => {
   const f = $("#pw-form"), w = n => f.elements[n].value;
   if (w("neu") !== w("neu2")) { toast("Die neuen Passwörter stimmen nicht überein", true); return; }
-  if (await act(() => postJson("/api/passwort", {alt: w("alt"), neu: w("neu")}), "Passwort geändert")) f.reset();
+  const r = await act(() => postJson("/api/passwort", {alt: w("alt"), neu: w("neu")}), "Passwort geändert");
+  if (r) { f.reset(); if (r.hinweis) toast("Passwort geändert. " + r.hinweis, true); }
 };
 $("#gast-save").onclick = async () => {
   const f = $("#gast-form"), w = n => f.elements[n].value;
@@ -1882,7 +1925,7 @@ const HINWEISE = {
     bei_bewertungsfehler: "Gilt, wenn die KI-Bewertung nicht gelingt, etwa weil das LLM nicht erreichbar ist oder unbrauchbar antwortet. „blockieren“ ist sicherer, „erlauben“ hält Skripte am Laufen, wenn das LLM ausfällt.",
     bewertung_gueltig_tage: "So lange gilt ein KI-Urteil über eine Domain; danach wird sie beim nächsten Aufruf neu bewertet. Manuelle Urteile laufen nie ab.",
     gesperrte_netze: "Adressbereiche, die Skripte nie erreichen dürfen, zusätzlich zu allen privaten Adressen. Nötig, wenn das eigene Netz intern öffentliche Adressen benutzt; Schreibweise 198.51.100.0/24.",
-    interne_ausnahmen: "Rechner oder Netze im internen Netz, die Skripte trotz Sperre abrufen dürfen: Name, Adresse oder Bereich. Jede Ausnahme steht auch einem befallenen Skript offen, deshalb so wenige wie möglich. Mit aktivem Netzfilter muss das Ziel zusätzlich in .env unter LIFESPACE_NETZ_ERLAUBT stehen.",
+    interne_ausnahmen: "Rechner oder Netze im internen Netz, die Skripte trotz Sperre abrufen dürfen: Name, Adresse oder Bereich. Jede Ausnahme steht auch einem befallenen Skript offen, deshalb so wenige wie möglich. Mit aktivem Netzfilter muss das Ziel zusätzlich unter „Interne Ziele“ stehen.",
     blocklisten: "Listen bekannter Schad-, Werbe- und Trackingseiten, je Zeile eine URL. Gesperrt ist auch jede Unterdomain einer gelisteten Domain; manuelle Urteile gehen vor.",
     aktualisierung_stunden: "Abstand, in dem die Blocklisten neu heruntergeladen werden. Ändert sich die Liste der URLs, lädt der Controller sofort neu.",
     max_bytes: "Größte Antwort, die der Proxy an ein Skript weitergibt. Größere Downloads werden mit einer Fehlermeldung abgebrochen – das schützt Arbeitsspeicher und Kontingente.",
@@ -1891,6 +1934,10 @@ const HINWEISE = {
     wikipedia_kontakt: "Webadresse oder E-Mail, unter der du erreichbar bist. Wikipedia lehnt automatische Abrufe ohne diese Angabe ab; sie geht nur an Wikipedia, an keine andere Seite.",
     suche_url: "Adresse der SearXNG-Instanz, nur beim Suchanbieter SearXNG nötig. Im Docker-Betrieb ist das der interne Dienst http://searxng:8080.",
     suche_key: "Zugangsschlüssel für die Brave Search API, nur beim Suchanbieter Brave nötig. Leer lassen = der gespeicherte Schlüssel bleibt unverändert.",
+  },
+  "nf-form": {
+    ziel: "Name oder Adresse eines Rechners im eigenen Netz mit Port, zum Beispiel llm.example.lan:443. Freigegeben ist nur dieser Port; ganze Netze gehen nur über LIFESPACE_NETZ_ERLAUBT in der Datei .env auf dem Rechner.",
+    passwort: "Dein Passwort für diese Oberfläche. Geprüft wird es außerhalb des Controllers, deshalb kann ein befallenes System die Sperre nicht selbst öffnen.",
   },
   "nl-form": {
     aktiv: "Legt life-space/ – die Skripte und ihre Dateien – auf ein Netzlaufwerk statt auf den lokalen Datenträger. Eingehängt wird beim Start des Controllers oder mit „Einhängen“.",
@@ -2205,6 +2252,7 @@ async function loadInternet() {
     $("#in-filter-stand").innerHTML = nf.filter === "an"
       ? `<span class="badge ok">aktiv</span> <span class="muted" style="font-size:13px">${Number(nf.abgewiesen) || 0} abgewiesen</span>`
       : '<span class="badge warn">aus</span>';
+    nfStand = nf; nfZeigen();
   }
   const hist = await act(() => rpc("internet.verlauf", {limit: 300, status: $("#in-status").value, suche: $("#in-filter").value}));
   if (hist) $("#in-hist").innerHTML = hist.map(h => `<tr><td>${fmtTime(h.ts)}</td><td>${esc(h.script || "")}</td>
@@ -2251,6 +2299,70 @@ $("#in-update").onclick = async () => {
 $("#in-save").onclick = async () => {
   const v = readForm($("#in-form"));
   if (await act(() => rpc("config.set", {internet: v}), "Internet-Einstellungen gespeichert")) loadInternet();
+};
+// Interne Ziele: erst sammeln, dann mit Passwort speichern – entschieden wird im Root-Prozess des Netzfilters
+let nfStand = {}, nfNeu = null;                       // nfNeu = geänderte, noch nicht gespeicherte Liste
+function nfZeigen() {
+  const s = nfStand, alt = s.eigene || [], liste = nfNeu || alt, bedarf = s.bedarf || [];
+  const geht = s.filter === "an" && s.aenderbar === true;
+  $("#nf-stand").textContent = s.filter !== "an" ? "Der Netzfilter ist in diesem Container abgeschaltet, Freigaben haben keine Wirkung."
+    : !("aenderbar" in s) ? "Dieser Container kann Änderungen von hier noch nicht annehmen – auf dem Rechner einmal „docker compose up -d --build“ ausführen. Bis dahin gilt die Datei .env."
+    : !s.aenderbar ? "Der Netzfilter kennt dein Passwort noch nicht – den Container einmal neu starten."
+    : (s.quelle === "env" ? "Zurzeit gilt die Liste aus der Datei .env." : `Zuletzt hier geändert: ${fmtTime(s.geaendert)}.`)
+      + ((s.gesperrt || []).length ? ` Zusätzlich gesperrt (nur in .env änderbar): ${s.gesperrt.join(", ")}.` : "");
+  const zweck = z => bedarf.filter(b => b.ziel.toLowerCase() === z.toLowerCase() || b.ziel.replace(/:\d+$/, "").toLowerCase() === z.toLowerCase())
+    .map(b => b.zweck).join(", ");
+  const offen = z => (s.offen || []).includes(z.replace(/:\d+$/, "").toLowerCase());
+  $("#nf-ziele").innerHTML = liste.map(z => `<tr><td class="mono umbruch">${esc(z)}</td><td>${esc(zweck(z)) || '<span class="muted">–</span>'}</td>
+      <td>${!alt.includes(z) ? '<span class="badge warn">noch nicht gespeichert</span>' : offen(z)
+        ? '<span class="badge warn" title="Der Name lässt sich gerade nicht auflösen; das Ziel ist so lange nicht erreichbar.">Name nicht auflösbar</span>'
+        : '<span class="badge ok">freigegeben</span>'}</td>
+      <td>${geht ? `<button class="btn schreibt" data-nf-weg="${esc(z)}">Entfernen</button>` : ""}</td></tr>`).join("")
+    || `<tr><td colspan="4" class="muted">${"eigene" in s ? "Keine internen Ziele freigegeben" : "–"}</td></tr>`;
+  const fehlt = [...new Map(bedarf.filter(b => b.gesperrt && !liste.includes(b.ziel)).map(b => [b.ziel, b])).values()];
+  $("#nf-fehlt").innerHTML = fehlt.map(b => `<div class="row">Gesperrt, steht aber in der Konfiguration (${esc(b.zweck)}): <span class="mono">${esc(b.ziel)}</span>
+      ${geht ? `<button class="btn schreibt" data-nf-dazu="${esc(b.ziel)}">Hinzufügen</button>` : ""}</div>`).join("");
+  $("#nf-save").disabled = !geht || !nfNeu;
+  $("#nf-dazu").disabled = !geht;
+  $("#nf-verwerfen").hidden = !nfNeu;
+  const weg = alt.filter(z => !liste.includes(z) && zweck(z)).map(z => zweck(z));
+  $("#nf-hinweis").textContent = !nfNeu ? "" : weg.length ? `Danach nicht mehr erreichbar: ${weg.join(", ")}` : "Noch nicht gespeichert";
+}
+function nfSetzen(liste) {
+  const alt = nfStand.eigene || [];
+  nfNeu = liste.length === alt.length && liste.every(z => alt.includes(z)) ? null : liste;
+  nfZeigen();
+}
+function nfDazu(z) {
+  z = z.trim().replace(/^[a-z]+:\/\//i, "").replace(/\/.*$/, "");   // aus einer eingefügten Adresse bleibt Name:Port
+  if (!z) return toast("Ziel fehlt", true);
+  if (!/:\d+$/.test(z)) return toast(`Port fehlt, zum Beispiel ${z}:443`, true);
+  const liste = nfNeu || nfStand.eigene || [];
+  if (!liste.includes(z)) nfSetzen([...liste, z]);
+  $("#nf-form").ziel.value = "";
+}
+$("#nf-dazu").onclick = () => nfDazu($("#nf-form").ziel.value);
+$("#nf-form").onsubmit = e => e.preventDefault();
+$("#nf-form").onkeydown = e => {
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  if (e.target.name === "ziel") nfDazu(e.target.value); else if (!$("#nf-save").disabled) $("#nf-save").click();
+};
+$("#p-interne-ziele").addEventListener("click", e => {
+  const weg = e.target.closest("[data-nf-weg]"), dazu = e.target.closest("[data-nf-dazu]");
+  if (weg) nfSetzen((nfNeu || nfStand.eigene).filter(z => z !== weg.dataset.nfWeg));
+  if (dazu) nfDazu(dazu.dataset.nfDazu);
+});
+$("#nf-verwerfen").onclick = () => { nfNeu = null; nfZeigen(); };
+$("#nf-save").onclick = async () => {
+  const f = $("#nf-form");
+  if (f.ziel.value.trim()) return toast("Das neue Ziel erst mit „Hinzufügen“ übernehmen", true);
+  if (!f.passwort.value) { f.passwort.focus(); return toast("Zum Speichern das Admin-Passwort eingeben", true); }
+  $("#nf-save").disabled = true;
+  const r = await act(() => rpc("netzfilter.ziele_setzen", {ziele: nfNeu, passwort: f.passwort.value}), "Interne Ziele gespeichert und angewendet");
+  if (!r) return nfZeigen();
+  f.passwort.value = ""; nfStand = {...nfStand, eigene: r.ziele, quelle: "oberflaeche", geaendert: Date.now() / 1000, offen: []}; nfNeu = null; nfZeigen();
+  setTimeout(loadInternet, 1500);                     // Stand des Netzfilters (aufgelöste Namen) nachladen
 };
 $("#in-reload").onclick = loadInternet; $("#in-status").onchange = loadInternet;
 $("#in-filter").onkeydown = e => { if (e.key === "Enter") loadInternet(); };
@@ -3628,6 +3740,163 @@ $("#theme").onclick = () => {
   for (const f of lwFrames()) lwPost(f, {typ: "thema", thema: lwThema()});
 };
 showTheme();
+
+// Suche in der Kopfzeile: Menüpunkte, Container und Einstellungen. Der Index entsteht beim Öffnen aus der Seite selbst –
+// Neues ist ohne Pflege einer Liste auffindbar. Gemerkt wird, WO etwas steht, nicht das Element: Teile der Konfiguration
+// werden beim Laden neu aufgebaut.
+const SUCHE_MAX = 12;
+let sucheIndex = null, sucheTreffer = [], sucheAktiv = -1;
+function falten(text) {                               // „E-Mail“ = „email“, „Löschen“ = „loschen“; map: Stelle im Original
+  let s = ""; const map = [];
+  [...String(text ?? "")].reduce((pos, z) => {
+    for (const c of (/ß/i.test(z) ? "ss" : z.normalize("NFD")).toLowerCase())
+      if (/[\p{L}\p{N}]/u.test(c)) { s += c; map.push(pos); }
+    return pos + z.length;
+  }, 0);
+  return {s, map};
+}
+function titelTeile(el) {                             // eigener Text = Titel, gedämpfter Zusatz = Erläuterung
+  const rein = t => t.replace(/\s+/g, " ").trim().replace(/^[–—-]\s*/, "").replace(/\s*:$/, "");
+  const text = n => [...n.childNodes].filter(k => k.nodeType === 3 || /^(B|CODE|I|EM)$/.test(k.nodeName)).map(k => k.textContent).join("");
+  return [rein(text(el)), rein([...el.querySelectorAll(".muted")].map(n => n.textContent).join(" "))];
+}
+function sucheAufbauen() {
+  const raus = [], da = new Set();
+  const dazu = (art, seite, el, titel, pfad, zusatz = "", mehr = "") => {
+    const id = [seite, pfad, titel].join("|");
+    if (!titel || titel.length < 2 || da.has(id)) return;
+    da.add(id);
+    raus.push({art, seite, panel: el?.closest(".panel")?.id || "", titel, pfad,
+      felder: [[falten(titel), 100], [falten(pfad), 40], [falten(zusatz), 12], [falten(mehr), 5]]});
+  };
+  const weg = el => el.closest("[hidden]") || (NUR_LESEN && el.closest("#p-anmeldung"));
+  for (const b of document.querySelectorAll("nav button[data-tab]")) {
+    const seite = b.dataset.tab, name = b.textContent.trim(), sec = document.getElementById(seite);
+    dazu("seite", seite, null, name, "Menü");
+    for (const p of sec.querySelectorAll(".panel")) {
+      if (weg(p)) continue;
+      const unter = p.closest(".panel[data-menue]"), ziel = unter ? `${seite}/${unterKey(unter)}` : seite;
+      const gruppe = p.parentElement.closest(".panel"), h2 = [...p.querySelectorAll("h2")].find(h => h.closest(".panel") === p);
+      const [titel, zusatz] = h2 ? titelTeile(h2) : ["", ""];
+      const pfad = [name, gruppe && titelTeile(gruppe.querySelector("h2"))[0]].filter(Boolean).join(" › ");
+      if (p.dataset.menue) dazu("seite", ziel, null, p.dataset.menue, name, `${titel} ${zusatz}`);
+      else dazu("container", ziel, p, titel, pfad, zusatz);
+      const innen = [pfad, p.dataset.menue || titel].filter(Boolean).join(" › ");
+      for (const el of p.querySelectorAll("h3, form.grid > label, form.grid label")) {
+        if (el.closest(".panel") !== p || weg(el)) continue;
+        const [t, z] = titelTeile(el), feld = el.nextElementSibling;
+        const f = feld && (feld.matches("[name]") ? feld : feld.querySelector("[name]"));
+        dazu("feld", ziel, el, t, innen, `${z} ${f?.name || ""} ${[...(f?.options || [])].map(o => o.textContent).join(" ")}`, el.title);
+      }
+    }
+  }
+  return raus;
+}
+function sucheRechnen(text) {
+  const worte = text.split(/\s+/).map(w => falten(w).s).filter(Boolean);
+  if (worte.join("").length < 2) return null;
+  const alle = [];
+  for (const e of sucheIndex) {
+    let punkte = 0; const stellen = [];
+    const passt = worte.every(w => {
+      const formen = [w, w.replace(/([aou])e/g, "$1")];      // „loeschen“ findet „Löschen“
+      let beste = 0;
+      e.felder.forEach(([f, gewicht], i) => formen.forEach(x => {
+        const p = f.s.indexOf(x);
+        if (p < 0) return;
+        beste = Math.max(beste, gewicht * (p === 0 ? 1.2 : 1) * (f.s === x ? 1.2 : 1));
+        if (i === 0) stellen.push([f.map[p], f.map[p + x.length - 1] + 1]);
+      }));
+      punkte += beste;
+      return beste > 0;
+    });
+    if (passt) alle.push({e, punkte: punkte + {seite: 3, container: 2, feld: 1}[e.art], stellen});
+  }
+  return alle.sort((a, b) => b.punkte - a.punkte || a.e.titel.localeCompare(b.e.titel, "de"));
+}
+function sucheMarkiert(text, stellen) {
+  const an = new Array(text.length).fill(false);
+  stellen.forEach(([a, b]) => an.fill(true, a, b));
+  let out = "", i = 0;
+  while (i < text.length) {
+    let j = i;
+    while (j < text.length && an[j] === an[i]) j++;
+    out += an[i] ? `<mark class="treffer">${esc(text.slice(i, j))}</mark>` : esc(text.slice(i, j));
+    i = j;
+  }
+  return out;
+}
+function sucheZu() {
+  $("#suche-liste").hidden = true; sucheAktiv = -1;
+  $("#suche-feld").setAttribute("aria-expanded", "false"); $("#suche-feld").removeAttribute("aria-activedescendant");
+}
+function sucheWahl(i) {
+  sucheAktiv = i;
+  document.querySelectorAll("#suche-liste [role=option]").forEach((o, k) => {
+    o.setAttribute("aria-selected", k === i);
+    if (k === i) o.scrollIntoView({block: "nearest"});
+  });
+  if (i >= 0) $("#suche-feld").setAttribute("aria-activedescendant", "suche-" + i);
+}
+function sucheZeigen() {
+  const text = $("#suche-feld").value, alle = sucheIndex && sucheRechnen(text);
+  if (!alle) return sucheZu();
+  sucheTreffer = alle.slice(0, SUCHE_MAX);
+  $("#suche-liste").innerHTML = sucheTreffer.map((t, i) => `<div role="option" id="suche-${i}" data-i="${i}" aria-selected="false">
+      <div>${sucheMarkiert(t.e.titel, t.stellen)}</div><div class="pfad">${esc(t.e.pfad)}</div></div>`).join("")
+    + `<div class="fuss">${!alle.length ? `Nichts gefunden für „${esc(text.trim())}“`
+      : alle.length > SUCHE_MAX ? `${SUCHE_MAX} von ${alle.length} Treffern – ein weiteres Wort grenzt ein` : "Menüpunkte, Container und Einstellungen"}</div>`;
+  $("#suche-liste").hidden = false;
+  $("#suche-feld").setAttribute("aria-expanded", "true");
+  sucheWahl(sucheTreffer.length ? 0 : -1);
+}
+function sucheElement(e) {
+  const p = e.panel && document.getElementById(e.panel);
+  if (!p || e.art === "container") return p ? p.querySelector("h2") : null;
+  return [...p.querySelectorAll("h3, form.grid label")].find(el => el.closest(".panel") === p && titelTeile(el)[0] === e.titel);
+}
+async function sucheSpringen(e) {
+  $("#suche-feld").value = ""; $("#suche-feld").blur(); sucheZu();
+  const [seite, unter] = e.seite.split("/");
+  const schonDa = currentTab === seite && (!unter || unterWahl[seite] === unter);   // nicht neu laden: Eingaben bleiben stehen
+  const laden = schonDa ? null : showPage(e.seite);
+  if (e.art === "seite") { if (schonDa) window.scrollTo(0, 0); return; }
+  let bewegt = false;
+  const merken = () => { bewegt = true; };
+  ["wheel", "touchmove", "keydown", "pointerdown"].forEach(a => addEventListener(a, merken, {once: true, passive: true}));
+  const hin = () => {
+    const el = sucheElement(e);
+    if (!el) return;
+    for (let p = el.closest(".panel"); p; p = p.parentElement.closest(".panel")) if (p.classList.contains("collapsed")) setCollapsed(p, false);
+    for (let d = el.closest("details"); d; d = d.parentElement.closest("details")) d.open = true;
+    el.scrollIntoView({block: "center"});
+    document.querySelectorAll(".sprungziel").forEach(x => x.classList.remove("sprungziel"));
+    void el.offsetWidth;                              // Hervorhebung auch beim zweiten Mal neu beginnen
+    el.classList.add("sprungziel");
+    setTimeout(() => el.classList.remove("sprungziel"), 2600);
+  };
+  hin();
+  if (laden) { await laden; if (!bewegt && currentTab === seite) hin(); }   // Nachgeladenes verschiebt die Seite
+}
+async function sucheBereit() {
+  if (!$("#llm-panel-llm form")) await loadConfig();  // die LLM-Felder entstehen erst mit der Konfiguration
+  sucheIndex = sucheAufbauen();
+  if (document.activeElement === $("#suche-feld")) sucheZeigen();
+}
+$("#suche-feld").onfocus = sucheBereit;
+$("#suche-feld").oninput = sucheZeigen;
+$("#suche-feld").onkeydown = e => {
+  if (e.key === "Escape") { if (e.target.value) e.target.value = ""; else e.target.blur(); sucheZu(); e.preventDefault(); return; }
+  if ($("#suche-liste").hidden || !sucheTreffer.length) return;
+  const n = sucheTreffer.length;
+  if (e.key === "ArrowDown") { sucheWahl((sucheAktiv + 1) % n); e.preventDefault(); }
+  else if (e.key === "ArrowUp") { sucheWahl((sucheAktiv <= 0 ? n : sucheAktiv) - 1); e.preventDefault(); }
+  else if (e.key === "Enter" && sucheAktiv >= 0) { e.preventDefault(); sucheSpringen(sucheTreffer[sucheAktiv].e); }
+};
+$("#suche-liste").onmousedown = e => e.preventDefault();      // Feld behält den Fokus bis zum Klick
+$("#suche-liste").onclick = e => { const o = e.target.closest("[data-i]"); if (o) sucheSpringen(sucheTreffer[+o.dataset.i].e); };
+$("#suche-liste").onmousemove = e => { const o = e.target.closest("[data-i]"); if (o && +o.dataset.i !== sucheAktiv) sucheWahl(+o.dataset.i); };
+document.addEventListener("click", e => { if (!e.target.closest("#suche")) sucheZu(); });
 
 connectLive();
 initFolds();

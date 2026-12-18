@@ -24,6 +24,8 @@ import httpcore
 import httpx
 
 STATUS = Path("/run/ai-life-space-netz/status.json")       # schreibt nur der Root-Prozess des Netzfilters
+SOCKEL = STATUS.with_name("aendern.sock")                 # dort nimmt er Änderungen gegen das Admin-Passwort an
+AENDERN_S = 30                                            # er löst gerade Namen auf: das kann dauern
 NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 
@@ -120,11 +122,66 @@ async def filter_hinweis(url: str) -> str:
         for ip in {ipaddress.ip_address(i[4][0].split("%")[0]) for i in infos}:
             if not ip.is_loopback and ist_intern(str(ip), gesperrt) and not any(
                     ip.version == n.version and ip in n and p in (0, port) for n, p in frei):
-                return (f" – der Netzfilter des Containers sperrt {host} (internes Netz). Freigeben: in .env "
-                        f"LIFESPACE_NETZ_ERLAUBT um {host}:{port} ergänzen, dann „docker compose up -d“")
+                wo = (f"Konfiguration → Internet → Interne Ziele, dort {host}:{port} hinzufügen" if "aenderbar" in stand else
+                      f"in .env LIFESPACE_NETZ_ERLAUBT um {host}:{port} ergänzen, dann „docker compose up -d“")
+                return f" – der Netzfilter des Containers sperrt {host} (internes Netz). Freigeben: {wo}"
     except (OSError, ValueError, TypeError):
         pass
     return ""
+
+
+class FilterFehler(Exception):
+    """Der Netzfilter hat eine Änderung abgelehnt oder ist nicht erreichbar."""
+
+
+async def filter_aendern(anfrage: dict) -> dict:
+    """Reicht eine Änderung an den Root-Prozess des Netzfilters weiter. Ob sie gilt, entscheidet er (Admin-Passwort,
+    eigener Hash) – der Controller kann die Freigaben nicht selbst ändern, auch nicht, wenn er befallen ist."""
+    stand = filter_stand()
+    if stand.get("filter") != "an":
+        raise FilterFehler("Der Netzfilter ist in diesem Container abgeschaltet")
+    if "aenderbar" not in stand:
+        raise FilterFehler("Dieser Container kann das noch nicht – auf dem Rechner einmal neu bauen: docker compose up -d --build")
+
+    async def fragen():
+        r, w = await asyncio.open_unix_connection(str(SOCKEL))
+        try:
+            w.write(json.dumps(anfrage).encode() + b"\n")
+            await w.drain()
+            return json.loads(await r.readline())
+        finally:
+            w.close()
+    try:
+        antwort = await asyncio.wait_for(fragen(), AENDERN_S)
+    except (OSError, ValueError, TimeoutError) as exc:
+        raise FilterFehler(f"Der Netzfilter antwortet nicht ({type(exc).__name__})") from exc
+    if antwort.get("fehler"):
+        raise FilterFehler(antwort["fehler"])
+    return antwort
+
+
+async def bedarf(cfg) -> list[dict]:
+    """Was laut Konfiguration erreichbar sein muss: ``{"ziel", "zweck", "gesperrt"}`` – für die Anzeige der Freigaben."""
+    stt = cfg.hardware.stt
+    urls = [("LLM", cfg.llm.api_url), ("Fallback-LLM", cfg.llm_fallback.api_url if cfg.llm_fallback else ""),
+            ("Spracherkennung", stt.url if stt.anbieter in ("fern", "openai") else "")]
+    urls += [(f"Verbund: {name}", p.url) for name, p in cfg.verbund.partner.items()]
+
+    async def eintrag(zweck, url):
+        try:
+            u = urlsplit(url)
+            port = u.port or (443 if u.scheme in ("https", "wss") else 80)
+        except ValueError:
+            return None
+        if not u.hostname:
+            return None
+        try:
+            gesperrt = bool(await asyncio.wait_for(filter_hinweis(url), 2))
+        except TimeoutError:
+            gesperrt = False
+        host = f"[{u.hostname}]" if ":" in u.hostname else u.hostname
+        return {"ziel": f"{host}:{port}", "zweck": zweck, "gesperrt": gesperrt}
+    return [e for e in await asyncio.gather(*(eintrag(z, u) for z, u in urls if u)) if e]
 
 
 class GeprueftesNetz(httpcore.AsyncNetworkBackend):

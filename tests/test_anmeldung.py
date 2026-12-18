@@ -136,7 +136,7 @@ GESPERRT = {
     "git.rollback", "internet.listen_aktualisieren", "internet.pruefen", "internet.urteil_setzen", "kamera.foto",
     "lautsprecher.sagen", "lautsprecher.stopp", "lautsprecher.testton", "lebenszyklus.pruefen", "leinwand.fehler",
     "leinwand.zustand", "llm.test", "mikrofon.test", "mikrofon.weckwort_pruefen", "mikrofon.weckwort_test",
-    "modelle.laden", "mount.mount", "mount.umount", "oberstufe.facharbeit_entfernen", "oberstufe.facharbeit_setzen",
+    "modelle.laden", "mount.mount", "mount.umount", "netzfilter.ziele_setzen", "oberstufe.facharbeit_entfernen", "oberstufe.facharbeit_setzen",
     "oberstufe.starten", "optimierung.zuruecknehmen", "packages.install", "personen.benennen", "personen.loeschen",
     "schule.entfernen", "schule.pruefen", "schule.setzen", "script.pause", "script.resume", "script.start",
     "script.stop", "stt.transkribieren", "stt.zertifikat_holen", "system.fortsetzen", "system.pause",
@@ -211,3 +211,24 @@ def test_gast_darf_nur_ansehen(web):
     web.post("/api/anmelden", json={"benutzer": "admin", "passwort": "geheim-123"})
     assert web.get("/api/anmeldung").json()["gast_eingerichtet"] is True
     assert rpc("anmeldung.gast_setzen", {"passwort": "x" * 9}).status_code == 200
+
+
+def test_neues_passwort_geht_an_den_netzfilter(web, monkeypatch):
+    from controller import netz
+    anfragen = []
+
+    async def aendern(anfrage):
+        anfragen.append(anfrage)
+        if anfrage["alt"] == "geheim-123":
+            raise netz.FilterFehler("Passwort falsch")
+        return {"ok": True}
+    monkeypatch.setattr(netz, "filter_aendern", aendern)
+    monkeypatch.setattr(netz, "filter_stand", lambda: {"filter": "an"})               # alter Container: nicht behelligen
+    web.post("/api/einrichten", json={"benutzer": "admin", "passwort": "geheim-000"})
+    assert anfragen == []
+    monkeypatch.setattr(netz, "filter_stand", lambda: {"filter": "an", "aenderbar": True})
+    r = web.post("/api/passwort", json={"alt": "geheim-000", "neu": "geheim-123"})
+    assert r.json() == {"ok": True, "hinweis": ""} and anfragen[-1] == {"aktion": "passwort", "alt": "geheim-000", "neu": "geheim-123"}
+    r = web.post("/api/passwort", json={"alt": "geheim-123", "neu": "geheim-456"})   # kennt er nicht: Passwort gilt, mit Hinweis
+    assert r.status_code == 200 and "alte Passwort" in r.json()["hinweis"]
+    assert web.ctrl.anmeldung.pruefe_passwort("geheim-456")

@@ -15,7 +15,7 @@ from datetime import datetime
 
 from lifespace import kognition, protocol
 
-from . import HOME, ROOT, __version__, settings
+from . import HOME, ROOT, __version__, netz, settings
 from .anmeldung import Anmeldung
 from .approvals import ApprovalManager
 from .audit import Audit
@@ -1130,6 +1130,7 @@ class Controller:
             "memory.overview": self._a_mem_overview,
             "zeitplan.ausfuehren": self._a_run_schedule,
             "internet.status": self._a_inet_status,
+            "netzfilter.ziele_setzen": self._a_netz_ziele,
             "internet.verlauf": self._a_inet_history,
             "internet.urteile": self._a_inet_verdicts,
             "internet.urteil_setzen": self._a_inet_set_verdict,
@@ -1999,7 +2000,17 @@ class Controller:
 
     # Internet
     async def _a_inet_status(self, ctx, params):
-        return self.internet.status()
+        st = self.internet.status()
+        if st["netzfilter"].get("filter") == "an":
+            st["netzfilter"] = {**st["netzfilter"], "bedarf": await netz.bedarf(self.cfg)}
+        return st
+
+    async def _a_netz_ziele(self, ctx, params):
+        """Freigaben des Netzfilters im internen Netz ersetzen; es entscheidet der Root-Prozess anhand des Passworts."""
+        try:
+            return await netz.filter_aendern({"aktion": "ziele", "ziele": params.get("ziele"), "passwort": params.get("passwort")})
+        except netz.FilterFehler as exc:
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
 
     async def _a_inet_history(self, ctx, params):
         return self.internet.history(int(params.get("limit", 200)), params.get("status") or None,

@@ -28,6 +28,7 @@ COPY scripts/sandbox-run.sh /usr/local/sbin/ai-life-space-run
 COPY scripts/sandbox-signal.sh /usr/local/sbin/ai-life-space-signal
 COPY scripts/netz-start.py /usr/local/sbin/ai-life-space-start
 RUN chmod 0755 /usr/local/sbin/ai-life-space-* \
+ && install -d -m 0700 /var/lib/ai-life-space-netz \
  && printf '%s\n' \
       "Defaults:lifespace !use_pty, !syslog" \
       "lifespace ALL=(root) NOPASSWD: /usr/local/sbin/ai-life-space-mount, /usr/local/sbin/ai-life-space-run, /usr/local/sbin/ai-life-space-signal, /usr/local/sbin/ai-life-space-start \"\"" \

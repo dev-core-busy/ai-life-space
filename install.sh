@@ -245,7 +245,7 @@ if ! grep -q '^LIFESPACE_NETZ_GESPERRT=' .env 2>/dev/null; then
         | sort -u | paste -sd, - || true)
     set_env LIFESPACE_NETZ_GESPERRT "${LIFESPACE_NETZ_GESPERRT:-$netze}"
 fi
-ok "Netzfilter: $(get_env LIFESPACE_NETZFILTER | grep . || echo an), freigegeben im internen Netz: $(get_env LIFESPACE_NETZ_ERLAUBT | grep . || echo nichts) (ändern in $DIR/.env)"
+ok "Netzfilter: $(get_env LIFESPACE_NETZFILTER | grep . || echo an), freigegeben im internen Netz: $(get_env LIFESPACE_NETZ_ERLAUBT | grep . || echo nichts) (ändern in der Oberfläche unter Konfiguration → Internet oder in $DIR/.env)"
 BIND=$(get_env LIFESPACE_BIND); PORT=$(get_env LIFESPACE_PORT); NAME=$(get_env LIFESPACE_NAME)
 set_env LIFESPACE_COMMIT "$(as_owner git -C "$DIR" rev-parse HEAD)"   # Commit ins Image
 set_env COMPOSE_PROJECT_NAME "$NAME"     # zwei Installationen auf einem Rechner stören sich nicht

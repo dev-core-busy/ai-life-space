@@ -5,11 +5,18 @@ Installiert als /usr/local/sbin/ai-life-space-start (root), Aufruf nur durch das
 Ins Internet darf der Container, ins interne Netz nur zu freigegebenen Zielen – auch dann, wenn der Controller selbst
 übernommen wurde:
   * Die Freigaben kommen aus der Umgebung des Containers (.env), nicht aus config/ – das kann der Controller beschreiben.
+    Aus der Oberfläche geänderte (0.11.52) liegen in einem eigenen Volume, das nur root lesen und schreiben kann. Der
+    Controller reicht eine Änderung nur weiter; angenommen wird sie hier, gegen das Admin-Passwort (eigener Hash).
+    Wer zuletzt geändert hat, gilt: ein neuer Wert in .env verwirft die Liste aus der Oberfläche.
   * NET_ADMIN wird vor dem Start aus dem Bounding-Set entfernt, kein sudo holt es zurück.
   * Steht der Filter einmal, ändert ein zweiter Aufruf nichts mehr. Das ist nötig, weil Prozess 1 demselben Benutzer
     gehört wie der Controller und das Recht noch hat.
 Ein eigener Root-Prozess (``waechter``, nur NET_ADMIN) löst die freigegebenen Namen regelmäßig neu auf und schreibt den
-Zustand nach /run/ai-life-space-netz/status.json (für alle lesbar, nur für root schreibbar).
+Zustand nach /run/ai-life-space-netz/status.json (für alle lesbar, nur für root schreibbar). Änderungen nimmt er über
+aendern.sock im selben Verzeichnis an.
+
+Passwort vergessen und mit „alsctl passwort“ neu gesetzt? Der Netzfilter übernimmt es nur auf Befehl vom Rechner aus:
+  docker exec -u 0 ai-life-space ai-life-space-start passwort-uebernehmen
 
 Umgebung:
   LIFESPACE_NETZFILTER      an (Standard) | aus
@@ -17,22 +24,32 @@ Umgebung:
   LIFESPACE_NETZ_GESPERRT   zusätzliche Netze, falls das eigene Netz öffentliche Adressen benutzt
 """
 
+import hashlib
+import hmac
 import ipaddress
 import json
 import os
 import pwd
 import re
+import select
 import socket
+import struct
 import subprocess
 import sys
 import time
 
 SELBST = "/usr/local/sbin/ai-life-space-start"
 STATUS = "/run/ai-life-space-netz/status.json"
+SOCKEL = "/run/ai-life-space-netz/aendern.sock"
+ABLAGE = "/var/lib/ai-life-space-netz/ziele.json"     # nur für root, eigenes Volume
+ANMELDUNG = "/app/data/web-anmeldung.json"            # Passwort der Oberfläche; gehört dem Controller
 TABELLE = "inet lifespace"
 BENUTZER = "lifespace"
 IMMER = ["searxng:8080"]                  # eigene Suchmaschine (Compose-Dienst)
 SUCHE_S, OFFEN_S, VERGESSEN_S = 60, 5, 3600
+ZIELE_MAX, ANFRAGE_MAX, ANFRAGE_S = 20, 16384, 3
+FEHLER_MAX, FEHLER_FENSTER_S = 10, 600    # Passwortversuche; gespeichert, ein Neustart setzt sie nicht zurück
+SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1}   # wie controller/anmeldung.py
 GESPERRT = ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.168.0.0/16",
             "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4",
             "::/96", "::ffff:0:0/96", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "fc00::/7", "fe80::/10", "fec0::/10", "ff00::/8"]
@@ -142,15 +159,182 @@ def status_schreiben(**daten):
     os.replace(tmp, STATUS)
 
 
+def ablage_lesen():
+    try:
+        with open(ABLAGE) as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def ablage_schreiben(d):
+    tmp = ABLAGE + ".neu"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        json.dump(d, fh, ensure_ascii=False)
+    os.replace(tmp, ABLAGE)
+
+
+def umgebung_ziele():
+    return teile(os.environ.get("LIFESPACE_NETZ_ERLAUBT"))
+
+
+def eigene_ziele(d):
+    """(Ziele, Quelle): die Liste aus der Oberfläche, solange .env seitdem nicht geändert wurde."""
+    env = umgebung_ziele()
+    if isinstance(d.get("ziele"), list) and d.get("env") == env:
+        return d["ziele"], "oberflaeche"
+    return env, "env"
+
+
+def neue_ziele(roh, bisher):
+    """Prüft eine Liste aus der Oberfläche. Neu hinzu kommen nur einzelne Rechner mit Port; ganze Netze und Ziele ohne
+    Port gibt es nur über .env."""
+    if not isinstance(roh, list) or not all(isinstance(e, str) for e in roh):
+        raise ValueError("Ziele als Liste von Texten erwartet")
+    out = []
+    for e in (e.strip() for e in roh):
+        if not e or e in out:
+            continue
+        was, port = ziel(e)
+        if e not in bisher:
+            if port is None:
+                raise ValueError(f"{e}: Port fehlt, zum Beispiel {e}:443")
+            if not isinstance(was, str):
+                ip = was.network_address
+                if was.num_addresses != 1:
+                    raise ValueError(f"{e}: ganze Netze nur über LIFESPACE_NETZ_ERLAUBT in .env")
+                if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+                    raise ValueError(f"{e}: diese Adresse lässt sich nicht freigeben")
+        out.append(e)
+    if len(out) > ZIELE_MAX:
+        raise ValueError(f"Höchstens {ZIELE_MAX} Ziele")
+    return out
+
+
+def passwort_hash(passwort, salz):
+    return hashlib.scrypt(passwort.encode(), salt=salz, dklen=32, maxmem=64 * 1024 * 1024, **SCRYPT).hex()
+
+
+def passwort_eintrag(passwort):
+    if not isinstance(passwort, str) or not 8 <= len(passwort) <= 1024:
+        raise ValueError("Unbrauchbares Passwort")
+    salz = os.urandom(16)
+    return {"hash": passwort_hash(passwort, salz), "salz": salz.hex()}
+
+
+def passwort_pruefen(d, passwort):
+    """Gegen den eigenen Hash – web-anmeldung.json könnte ein befallener Controller austauschen."""
+    jetzt, p = time.time(), d.get("passwort")
+    if not p:
+        raise PermissionError("Der Netzfilter kennt noch kein Passwort – Container einmal neu starten")
+    fehler = [t for t in d.get("fehler", []) if t > jetzt - FEHLER_FENSTER_S]
+    if len(fehler) >= FEHLER_MAX:
+        raise PermissionError(f"Zu viele Fehlversuche – in {int(fehler[0] + FEHLER_FENSTER_S - jetzt) // 60 + 1} Minuten wieder möglich")
+    if isinstance(passwort, str) and len(passwort) <= 1024 \
+            and hmac.compare_digest(passwort_hash(passwort, bytes.fromhex(p["salz"])), p["hash"]):
+        d["fehler"] = []
+        return
+    d["fehler"] = fehler + [jetzt]
+    ablage_schreiben(d)
+    raise PermissionError("Passwort falsch")
+
+
+def passwort_uebernehmen(ersetzen=False):
+    """Hash aus der Anmeldung der Oberfläche übernehmen: beim ersten Start, sonst nur auf Befehl (braucht echtes root)."""
+    d = ablage_lesen()
+    if d.get("passwort") and not ersetzen:
+        return False
+    try:
+        os.seteuid(pwd.getpwnam(BENUTZER).pw_uid)     # die Datei ist nur für ihren Besitzer lesbar
+        try:
+            with open(ANMELDUNG) as fh:
+                a = json.loads(fh.read(ANFRAGE_MAX))
+        finally:
+            os.seteuid(0)
+        if {k: a[k] for k in SCRYPT} != SCRYPT or not all(re.fullmatch("[0-9a-f]{32,64}", a[k]) for k in ("hash", "salz")):
+            return False
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    ablage_schreiben({**d, "passwort": {"hash": a["hash"], "salz": a["salz"]}, "fehler": []})
+    return True
+
+
+def bearbeiten(anfrage):
+    """Eine Anfrage des Controllers. Schreibt die Ablage und liefert die Antwort; ``ValueError``/``PermissionError`` = nein."""
+    if not isinstance(anfrage, dict):
+        raise ValueError("Objekt erwartet")
+    d, aktion = ablage_lesen(), anfrage.get("aktion")
+    if aktion == "passwort":                          # ohne bisheriges nur, solange keins hinterlegt ist
+        if d.get("passwort"):
+            passwort_pruefen(d, anfrage.get("alt"))
+        d["passwort"] = passwort_eintrag(anfrage.get("neu"))
+        ablage_schreiben(d)
+        print("Netzfilter: Passwort für Änderungen übernommen", flush=True)
+        return {"ok": True}
+    if aktion == "ziele":
+        bisher = eigene_ziele(d)[0]
+        passwort_pruefen(d, anfrage.get("passwort"))
+        neu = neue_ziele(anfrage.get("ziele"), bisher + umgebung_ziele())
+        ablage_schreiben({**d, "ziele": neu, "env": umgebung_ziele(), "geaendert": time.time()})
+        print("Netzfilter: Ziele über die Oberfläche geändert, neu:", ", ".join(e for e in neu if e not in bisher) or "–",
+              "entfernt:", ", ".join(e for e in bisher if e not in neu) or "–", flush=True)
+        return {"ok": True, "ziele": neu}
+    raise ValueError("Unbekannte Aktion")
+
+
+def horchen():
+    if os.path.lexists(SOCKEL):
+        os.remove(SOCKEL)
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.bind(SOCKEL)
+    os.chmod(SOCKEL, 0o666)                           # wer anruft, prüft annehmen()
+    s.listen(4)
+    return s
+
+
+def annehmen(horcher, uid):
+    """Eine Verbindung abarbeiten; nur vom Benutzer des Controllers. True, wenn sich etwas geändert hat."""
+    v, _ = horcher.accept()
+    with v:
+        v.settimeout(ANFRAGE_S)
+        try:
+            if struct.unpack("3i", v.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1] != uid:
+                return False
+            roh, ende = b"", time.monotonic() + ANFRAGE_S
+            while not roh.endswith(b"\n"):
+                teil = v.recv(4096)
+                roh += teil
+                if not teil or len(roh) > ANFRAGE_MAX or time.monotonic() > ende:
+                    return False
+            try:
+                antwort = bearbeiten(json.loads(roh))
+            except (ValueError, TypeError, KeyError, RecursionError) as exc:
+                antwort = {"fehler": str(exc) or "Ungültige Anfrage"}
+            except PermissionError as exc:
+                antwort = {"fehler": exc.strerror or str(exc), "abgelehnt": True}
+            except OSError as exc:
+                antwort = {"fehler": f"Speichern nicht möglich: {exc}"}
+            v.sendall(json.dumps(antwort, ensure_ascii=False).encode() + b"\n")
+            return "ok" in antwort
+        except OSError:
+            return False
+
+
 def waechter():
     """Läuft als root mit nichts als NET_ADMIN, bis der Container endet."""
-    ziele = [ziel(e) for e in IMMER + teile(os.environ.get("LIFESPACE_NETZ_ERLAUBT"))]
     gesehen, gesetzt, gemeldet, offen_gemeldet = {}, None, 0, set()
+    horcher, uid = horchen(), pwd.getpwnam(BENUTZER).pw_uid
     while True:
+        ablage = ablage_lesen()
+        eigene, quelle = eigene_ziele(ablage)
+        ziele = [ziel(e) for e in IMMER + eigene]
+        gesehen = {k: t for k, t in gesehen.items() if (k[0], k[2]) in ziele}      # Entferntes sofort schließen
         jetzt, offen = time.time(), set()
         for was, port in ziele:
             if not isinstance(was, str):
-                gesehen[(was, port)] = jetzt
+                gesehen[(was, was, port)] = jetzt
                 continue
             try:
                 infos = socket.getaddrinfo(was, None, type=socket.SOCK_STREAM)
@@ -158,9 +342,9 @@ def waechter():
                 offen.add(was)                    # bisherige Adressen gelten weiter, bis sie vergessen werden
                 continue
             for i in infos:
-                gesehen[(ipaddress.ip_network(i[4][0].split("%")[0]), port)] = jetzt
+                gesehen[(was, ipaddress.ip_network(i[4][0].split("%")[0]), port)] = jetzt
         gesehen = {k: t for k, t in gesehen.items() if jetzt - t < VERGESSEN_S}
-        neu = ohne_doppelte(list(gesehen))
+        neu = ohne_doppelte(list({(n, p) for _, n, p in gesehen}))
         try:
             if set(neu) != gesetzt:
                 nft(freigabe(neu))
@@ -173,12 +357,17 @@ def waechter():
             if offen - offen_gemeldet:
                 print("Netzfilter: Name noch nicht auflösbar:", ", ".join(sorted(offen - offen_gemeldet)), flush=True)
             offen_gemeldet = offen
-            status_schreiben(filter="an", ziele=IMMER + teile(os.environ.get("LIFESPACE_NETZ_ERLAUBT")),
+            status_schreiben(filter="an", ziele=IMMER + eigene, eigene=eigene, quelle=quelle,
+                             aenderbar=bool(ablage.get("passwort")), geaendert=ablage.get("geaendert") if quelle != "env" else None,
+                             gesperrt=teile(os.environ.get("LIFESPACE_NETZ_GESPERRT")),
                              adressen=sorted([str(n), p or 0] for n, p in neu), offen=sorted(offen),
                              abgewiesen=zahl, stand=jetzt)
         except (RuntimeError, OSError) as exc:
             print("Netzfilter:", exc, flush=True)
-        time.sleep(OFFEN_S if offen else SUCHE_S)
+        ende = time.monotonic() + (OFFEN_S if offen else SUCHE_S)
+        while (rest := ende - time.monotonic()) > 0:
+            if select.select([horcher], [], [], rest)[0] and annehmen(horcher, uid):
+                break                                 # sofort anwenden
 
 
 def abbruch(text):
@@ -196,13 +385,14 @@ def steht_bereits():
 
 def filter_setzen():
     try:
-        for e in teile(os.environ.get("LIFESPACE_NETZ_ERLAUBT")):
+        for e in umgebung_ziele() + eigene_ziele(ablage_lesen())[0]:
             ziel(e)
         zusatz = [ipaddress.ip_network(e, strict=False) for e in teile(os.environ.get("LIFESPACE_NETZ_GESPERRT"))]
         with open("/etc/resolv.conf") as fh:
             dns = dns_server(fh.read())
         nft(regelwerk([ipaddress.ip_network(n) for n in GESPERRT] + zusatz, dns))
         os.makedirs(os.path.dirname(STATUS), mode=0o755, exist_ok=True)
+        passwort_uebernehmen()
         status_schreiben(filter="an", ziele=[], adressen=[], offen=[], abgewiesen=0, stand=time.time())
     except (ValueError, RuntimeError, OSError) as exc:
         abbruch(exc)
@@ -215,6 +405,10 @@ def filter_setzen():
 def main():
     if sys.argv[1:] == ["waechter"]:
         return waechter()
+    if sys.argv[1:] == ["passwort-uebernehmen"]:      # nur mit docker exec -u 0; sudo erlaubt keine Argumente
+        ok = passwort_uebernehmen(ersetzen=True)
+        print("Passwort der Oberfläche übernommen" if ok else "Kein Passwort der Oberfläche gefunden")
+        sys.exit(0 if ok else 1)
     steht_bereits()
     schalter = (os.environ.get("LIFESPACE_NETZFILTER") or "an").strip().lower()
     if schalter not in ("an", "aus"):

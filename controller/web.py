@@ -26,7 +26,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from lifespace import protocol
 
-from . import leinwand
+from . import leinwand, netz
 from .anmeldung import BENUTZER, GAST, SITZUNG_S
 from .hardware import HardwareError
 from .ipc import RpcError
@@ -145,6 +145,16 @@ def create_app(controller) -> FastAPI:
         await asyncio.sleep(FEHLER_PAUSE_S)
         return JSONResponse({"error": "Benutzer oder Passwort falsch"}, 401)
 
+    async def netzfilter_passwort(alt, neu) -> str:
+        """Der Netzfilter prüft Änderungen gegen einen eigenen Hash – ein neues Passwort muss er mitbekommen."""
+        if "aenderbar" not in netz.filter_stand():
+            return ""
+        try:
+            await netz.filter_aendern({"aktion": "passwort", "alt": alt, "neu": neu})
+            return ""
+        except netz.FilterFehler as exc:
+            return f"Der Netzfilter verlangt für interne Ziele weiter das alte Passwort: {exc}"
+
     @app.post("/api/einrichten")
     async def einrichten(request: Request):
         """Erste Anmeldung: admin legt sein Passwort fest (nur solange keins gesetzt ist)."""
@@ -157,6 +167,7 @@ def create_app(controller) -> FastAPI:
             anm.setze_passwort(body.get("passwort"))
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, 400)
+        await netzfilter_passwort(None, body.get("passwort"))
         anm.erfolg()
         return mit_sitzung(request, JSONResponse({"ok": True}))
 
@@ -179,7 +190,8 @@ def create_app(controller) -> FastAPI:
             anm.setze_passwort(body.get("neu"))
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, 400)
-        return mit_sitzung(request, JSONResponse({"ok": True}))
+        hinweis = await netzfilter_passwort(body.get("alt"), body.get("neu"))
+        return mit_sitzung(request, JSONResponse({"ok": True, "hinweis": hinweis}))
 
     @app.get("/api/dialog-bild/{name}")
     async def dialog_bild(name: str):

@@ -19,6 +19,7 @@ services:
       - ./config:/app/config          # controller.toml, secrets.toml, Zertifikat (gitignored)
       - ./data:/app/data              # SQLite, Git von life-space, Paket-venv, Logs
       - ./life-space:/app/life-space  # Sandbox-Verzeichnis der Skripte
+      - netzfilter:/var/lib/ai-life-space-netz   # in der Oberfläche freigegebene interne Ziele (nur root)
     # bubblewrap im Container braucht User-Namespaces, mount und ein eigenes /proc – die Docker-Vorgaben sperren das.
     # Statt ohne Filter läuft der Container mit einer eigenen Sperrliste (Kernel, fremde Prozesse, VM-Sockets …).
     security_opt:
@@ -73,3 +74,6 @@ services:
     pids_limit: 512
     mem_limit: 1g
     logging: *log
+
+volumes:
+  netzfilter:

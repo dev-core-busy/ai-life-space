@@ -161,6 +161,9 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Interne Ziele und Suche in der Oberfläche (0.11.52):** Wohin der Container im eigenen Netz darf, stellst du unter
+  Konfiguration → Internet → Interne Ziele ein (siehe Netzfilter). Das Suchfeld in der Kopfzeile findet Menüpunkte, Container
+  und einzelne Einstellungen und springt dorthin (Pfeiltasten, Enter, Esc).
 - **Websuche mit Ersatz (0.11.51):** Weisen alle Suchmaschinen hinter SearXNG die Anfrage ab, sucht der Proxy bei Wikipedia,
   statt „0 Treffer“ zu melden; der Grund steht im Internet-Verlauf. Wikipedia verlangt dafür eine Kontaktangabe
   (Konfiguration → Internet → Kontakt für Wikipedia). Sie geht nur an Wikipedia.
@@ -372,6 +375,20 @@ LIFESPACE_NETZ_ERLAUBT=llm.example.lan:443,192.0.2.20:8000   # Name, Adresse ode
 LIFESPACE_NETZ_GESPERRT=198.51.100.0/24                      # zusätzlich, falls das eigene Netz öffentliche Adressen nutzt
 LIFESPACE_NETZFILTER=an                                      # aus = kein Netzfilter
 ```
+
+Die Ziele lassen sich auch in der Oberfläche ändern: Konfiguration → Internet → **Interne Ziele**, bestätigt mit dem
+Admin-Passwort, sofort wirksam. Der Controller reicht die Änderung nur weiter; geprüft und gespeichert wird sie vom
+Root-Prozess des Netzfilters in einem eigenen Volume, das der Controller weder lesen noch schreiben kann. Dort lassen sich nur
+einzelne Rechner mit Port freigeben, ganze Netze nur in `.env`. Es gilt, was zuletzt geändert wurde: ein neuer Wert von
+`LIFESPACE_NETZ_ERLAUBT` ersetzt die Liste aus der Oberfläche. Nach `alsctl passwort` verlangt der Netzfilter weiter das alte
+Passwort, bis du das neue auf dem Rechner übernimmst:
+
+```bash
+docker exec -u 0 ai-life-space ai-life-space-start passwort-uebernehmen
+```
+
+Grenze dieses Schutzes: Das Passwort läuft bei der Eingabe durch den Controller. Wäre er in diesem Moment schon befallen,
+könnte er es mitlesen.
 
 Ist das LLM nicht erreichbar, weil der Filter es sperrt, steht das in der Fehlermeldung. Lässt sich der Filter nicht setzen,
 startet der Container nicht (Grund im Log). Nicht erfasst ist die Suchmaschine, sie läuft in einem eigenen Container.

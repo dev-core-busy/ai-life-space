@@ -89,3 +89,135 @@ def test_hinweis_nur_bei_gesperrtem_ziel(tmp_path, monkeypatch):
     for frei in ("http://10.0.0.5:8000/v1", "https://10.2.3.4/", "https://8.8.8.8/", "http://127.0.0.1:1/"):
         assert hinweis(frei) == ""
     assert "10.0.0.5:443" in hinweis("https://10.0.0.5/v1") and "LIFESPACE_NETZ_ERLAUBT" in hinweis("wss://10.0.0.6/stt")
+    (tmp_path / "status.json").write_text(json.dumps({"filter": "an", "adressen": [], "aenderbar": True}))
+    assert "Interne Ziele" in hinweis("https://10.0.0.5/v1")
+
+
+# --- Änderungen aus der Oberfläche (0.11.52) ---------------------------------------------------------------------------
+@pytest.fixture
+def ablage(tmp_path, monkeypatch):
+    for name, datei in (("ABLAGE", "ziele.json"), ("SOCKEL", "aendern.sock"), ("ANMELDUNG", "web-anmeldung.json")):
+        monkeypatch.setattr(ns, name, str(tmp_path / datei))
+    monkeypatch.setenv("LIFESPACE_NETZ_ERLAUBT", "llm.example.lan:443,10.1.0.0/16")
+    ns.ablage_schreiben({"passwort": ns.passwort_eintrag("geheim-123")})
+    return tmp_path
+
+
+def _setzen(ziele, passwort="geheim-123"):
+    return ns.bearbeiten({"aktion": "ziele", "ziele": ziele, "passwort": passwort})
+
+
+def test_ziele_aus_der_oberflaeche(ablage, monkeypatch):
+    assert ns.eigene_ziele(ns.ablage_lesen()) == (["llm.example.lan:443", "10.1.0.0/16"], "env")
+    neu = ["10.1.0.0/16", "stt.example.lan:8000", "[fd00::1]:443"]          # Vorhandenes Netz darf bleiben
+    assert _setzen([" stt.example.lan:8000 " if z.startswith("stt") else z for z in neu]) == {"ok": True, "ziele": neu}
+    assert ns.eigene_ziele(ns.ablage_lesen()) == (neu, "oberflaeche")
+    assert (ablage / "ziele.json").stat().st_mode & 0o777 == 0o600
+    monkeypatch.setenv("LIFESPACE_NETZ_ERLAUBT", "nas.example.lan:445")      # .env später geändert: sie gilt wieder
+    assert ns.eigene_ziele(ns.ablage_lesen()) == (["nas.example.lan:445"], "env")
+
+
+@pytest.mark.parametrize("ziel", ["10.2.0.0/16:443", "10.2.0.0/16", "nas.example.lan", "127.0.0.1:22", "169.254.169.254:80",
+                                  "https://x.example/", "0.0.0.0/0", 7])
+def test_oberflaeche_gibt_keine_netze_frei(ablage, ziel):
+    with pytest.raises(ValueError):
+        _setzen([ziel])
+    assert ns.eigene_ziele(ns.ablage_lesen())[1] == "env"
+
+
+def test_ohne_passwort_keine_aenderung_und_bremse_uebersteht_neustart(ablage):
+    for falsch in ("falsch-123", "", None, 5):
+        with pytest.raises(PermissionError, match="falsch"):
+            _setzen(["a.example:1"], falsch)
+    with pytest.raises(PermissionError):                                     # auch das Passwort ersetzen geht nur mit dem alten
+        ns.bearbeiten({"aktion": "passwort", "neu": "angreifer-1"})
+    for _ in range(ns.FEHLER_MAX - 5):
+        with pytest.raises(PermissionError):
+            _setzen([], "falsch-123")
+    with pytest.raises(PermissionError, match="Zu viele"):                   # der Stand liegt in der Datei, nicht im Prozess
+        _setzen([])
+    d = ns.ablage_lesen()
+    ns.ablage_schreiben({**d, "fehler": [t - ns.FEHLER_FENSTER_S for t in d["fehler"]]})
+    assert _setzen([])["ziele"] == [] and ns.ablage_lesen()["fehler"] == []
+    with pytest.raises(ValueError):
+        ns.bearbeiten({"aktion": "sonstwas"})
+
+
+def test_passwort_kommt_einmal_aus_der_anmeldung(ablage, monkeypatch):
+    from controller.anmeldung import SCRYPT, Anmeldung
+    assert ns.SCRYPT == SCRYPT
+    euid = []
+    monkeypatch.setattr(ns.os, "seteuid", euid.append)
+    monkeypatch.setattr(ns.pwd, "getpwnam", lambda n: type("P", (), {"pw_uid": 1000}))
+    Anmeldung(ablage).setze_passwort("ausgetauscht-1")
+    assert not ns.passwort_uebernehmen()                                     # ein ausgetauschter Hash zählt nicht
+    assert _setzen([])["ok"]
+    assert ns.passwort_uebernehmen(ersetzen=True) and euid == [1000, 0]      # nur auf Befehl vom Rechner aus
+    assert _setzen([], "ausgetauscht-1")["ok"]
+    with pytest.raises(PermissionError):
+        _setzen([])
+    (ablage / "ziele.json").unlink()
+    assert ns.passwort_uebernehmen() and _setzen([], "ausgetauscht-1")["ok"]
+    (ablage / "web-anmeldung.json").write_text('{"hash": "x", "salz": 3, "n": 2}')
+    assert not ns.passwort_uebernehmen(ersetzen=True)
+
+
+def _rufen(horcher, uid, anfrage, monkeypatch, tmp_path):
+    """Anfrage des Controllers über den echten Socket; der Root-Prozess nimmt genau eine Verbindung an."""
+    import threading
+    monkeypatch.setattr(netz, "STATUS", tmp_path / "status.json")
+    monkeypatch.setattr(netz, "SOCKEL", tmp_path / "aendern.sock")
+    (tmp_path / "status.json").write_text(json.dumps({"filter": "an", "aenderbar": True}))
+    ergebnis = []
+    t = threading.Thread(target=lambda: ergebnis.append(ns.annehmen(horcher, uid)))
+    t.start()
+    try:
+        return asyncio.run(netz.filter_aendern(anfrage)), ergebnis
+    finally:
+        t.join(10)
+
+
+def test_controller_reicht_nur_weiter(ablage, monkeypatch):
+    import os
+    horcher = ns.horchen()
+    try:
+        anfrage = {"aktion": "ziele", "ziele": ["llm.example.lan:8443"], "passwort": "geheim-123"}
+        antwort, geaendert = _rufen(horcher, os.getuid(), anfrage, monkeypatch, ablage)
+        assert antwort["ziele"] == ["llm.example.lan:8443"] and geaendert == [True]
+        with pytest.raises(netz.FilterFehler, match="Passwort falsch"):
+            _rufen(horcher, os.getuid(), {**anfrage, "passwort": "falsch-123"}, monkeypatch, ablage)
+        with pytest.raises(netz.FilterFehler, match="antwortet nicht"):      # fremder Benutzer, etwa ein Skript
+            _rufen(horcher, os.getuid() + 1, anfrage, monkeypatch, ablage)
+    finally:
+        horcher.close()
+
+
+def test_alter_container_und_abgeschalteter_filter(tmp_path, monkeypatch):
+    monkeypatch.setattr(netz, "STATUS", tmp_path / "status.json")
+    with pytest.raises(netz.FilterFehler, match="abgeschaltet"):
+        asyncio.run(netz.filter_aendern({}))
+    (tmp_path / "status.json").write_text('{"filter": "an"}')
+    with pytest.raises(netz.FilterFehler, match="--build"):
+        asyncio.run(netz.filter_aendern({}))
+
+
+def test_bedarf_aus_der_konfiguration(make_config, tmp_path, monkeypatch):
+    from controller.verbund import PartnerConfig
+    monkeypatch.setattr(netz, "STATUS", tmp_path / "status.json")
+    (tmp_path / "status.json").write_text(json.dumps({"filter": "an", "adressen": [["10.0.0.5/32", 8000]]}))
+    cfg = make_config()
+    cfg.llm.api_url, cfg.hardware.stt.anbieter, cfg.hardware.stt.url = "http://10.0.0.5:8000/v1", "fern", "wss://10.0.0.6/ws"
+    cfg.verbund.partner = {"B": PartnerConfig(url="https://[fd00::1]")}
+    assert asyncio.run(netz.bedarf(cfg)) == [
+        {"ziel": "10.0.0.5:8000", "zweck": "LLM", "gesperrt": False},
+        {"ziel": "10.0.0.6:443", "zweck": "Spracherkennung", "gesperrt": True},
+        {"ziel": "[fd00::1]:443", "zweck": "Verbund: B", "gesperrt": True}]
+
+
+def test_ablage_ist_fuer_den_controller_unerreichbar():
+    docker = (ROOT / "Dockerfile").read_text()
+    assert "install -d -m 0700 /var/lib/ai-life-space-netz" in docker
+    assert 'ai-life-space-start \\"\\"' in docker                              # sudo: keine Argumente, also kein passwort-uebernehmen
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+    assert "netzfilter:/var/lib/ai-life-space-netz" in compose["services"]["ai-life-space"]["volumes"] and "netzfilter" in compose["volumes"]
+    assert "netzfilter:/var/lib/ai-life-space-netz" in (ROOT / "docker-compose.netzlaufwerk.yml").read_text()
