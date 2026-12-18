@@ -138,8 +138,11 @@ def vorhaben_kontext() -> str:
 
 
 def vorhaben_neu_genug(text: str) -> bool:
-    """Nicht dasselbe Vorhaben noch einmal und nicht das Thema der jüngsten Ziele."""
+    """Nicht dasselbe Vorhaben noch einmal (auch kein archiviertes) und nicht das Thema der jüngsten Ziele."""
     vergleich = [v["text"] for v in kg.vorhaben(None, 40)] + [z.get("text", "") for z in kg.ziele(None, 30)]
+    archiviert = (lifespace.memory.get(k, None, geteilt=True)
+                  for k in lifespace.memory.keys("archiv:vorhaben:", geteilt=True))
+    vergleich += [v["text"] for v in archiviert if isinstance(v, dict) and isinstance(v.get("text"), str)]
     a = set(kg.stichwoerter(text, 12))
     for t in vergleich:
         b = set(kg.stichwoerter(str(t), 12))

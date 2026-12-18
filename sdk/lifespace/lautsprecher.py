@@ -22,9 +22,11 @@ def abspielen(audio: bytes, prioritaet: int = 5, lautstaerke: float = 1.0, warte
         "lautstaerke": lautstaerke, "warten": warten}, timeout)
 
 
-def sagen(text: str, prioritaet: int = 3, warten: bool = True, timeout: float | None = None) -> dict:
+def sagen(text: str, prioritaet: int = 3, warten: bool = True, timeout: float | None = None,
+          dialog: bool = True) -> dict:
     """Text sprechen (lokale Sprachausgabe des Controllers, Markdown und Links werden nicht vorgelesen).
     ``warten``: erst zurückkehren, wenn alles gesprochen ist. Während der Ausgabe hört das Mikrofon
-    nicht hin (keine Rückkopplung)."""
+    nicht hin (keine Rückkopplung). Das Gesagte erscheint auch als Text im Dialog der Oberfläche; ``dialog=False``
+    nur, wenn das Skript denselben Text dort selbst zeigt (``dialog.antwort``)."""
     return default_client().call("lautsprecher.sagen", {"text": text, "prioritaet": prioritaet,
-                                                        "warten": warten}, timeout)
+                                                        "warten": warten, "dialog": dialog}, timeout)

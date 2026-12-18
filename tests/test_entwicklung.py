@@ -38,6 +38,10 @@ def test_moeglichkeiten_aus_dem_zustand():
     assert not frei["mikrofon"] and not frei["verbund"]
     assert m["skripte"] == [{"name": "anwesenheit", "ziel": "Wer ist da?", "laeuft": True, "herkunft": "werksstand"}]
     assert m["pakete"] == ["numpy", "python-chess"]
+    assert frei["wiedererkennen"]                              # live: wollte face-recognition nachinstallieren
+    skripte[0]["running"] = False
+    m2 = moeglichkeiten.erstellen(hw, skripte, [])
+    assert not {a["kennung"]: a["verfuegbar"] for a in m2["angebot"]}["wiedererkennen"]
     m = moeglichkeiten.erstellen({"kamera": "kaputt"}, [], [], innensicht={"aktiv": True, "bereit": False})
     frei = {a["kennung"]: a["verfuegbar"] for a in m["angebot"]}
     assert not frei["kamera"] and not frei["bildanalyse"] and frei["innensicht"] is False

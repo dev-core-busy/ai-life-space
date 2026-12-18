@@ -263,8 +263,8 @@ class Controller:
             self._gespraech = {"stand": "gehoert", "text": text, "seit": event["ts"]}
         elif event["topic"] == "dialog.denkt" and von == "geist" and d.get("an") not in kognition.INTERNE_PARTNER:
             self._gespraech = {"stand": "denkt", "text": text, "seit": event["ts"]}
-        elif event["topic"] == "dialog.antwort" and d.get("an") not in kognition.INTERNE_PARTNER:
-            self._gespraech = None
+        elif event["topic"] == "dialog.antwort" and d.get("an") not in kognition.INTERNE_PARTNER and not d.get("ansage"):
+            self._gespraech = None               # (eine Ansage zwischendurch ist noch nicht die Antwort)
 
     def _gespraechsstand(self) -> dict | None:
         g = self._gespraech
@@ -681,14 +681,25 @@ class Controller:
         except (HardwareError, ValueError) as exc:
             raise self._hw(exc) from exc
 
+    async def _a_sagen(self, ctx, params):
+        return await self._hw_sagen(ctx, {**params, "dialog": False})      # Probe aus der Oberfläche
+
     async def _hw_sagen(self, ctx, params):
+        """Text sprechen. Was ein Skript laut sagt, steht auch im Dialog – sobald es zu hören ist; ``dialog: false``,
+        wenn das Skript den Text dort schon selbst zeigt (gesprochene Antworten des Geistes)."""
         self._mark(ctx, "Lautsprecher")
         text = str(params.get("text") or "").strip()
         if not text:
             raise RpcError(protocol.INVALID_PARAMS, "text fehlt")
+
+        async def zeigen():
+            await self.events.publish("dialog.antwort", {
+                "text": text[:20000], "an": "mensch", "auf": "", "anteil_geist": None, "kanal": "sprache",
+                "ansage": True, "bilder": []}, von=ctx.script)
         try:
             return await self.hardware.sagen(text[:20000], ctx.script or "web", int(params.get("prioritaet", 3)),
-                                             bool(params.get("warten", True)))
+                                             bool(params.get("warten", True)),
+                                             beginn=zeigen if params.get("dialog", True) else None)
         except HardwareError as exc:
             raise self._hw(exc) from exc
 
@@ -1030,10 +1041,13 @@ class Controller:
         self.audit.llm_usage(ctx.script, u["input_tokens"], u["output_tokens"])
         return result
 
-    async def _packages_install(self, ctx: CallContext, params):
+    async def _a_packages_install(self, ctx: CallContext, params):
+        return await self._packages_install(ctx, params, von_hand=True)
+
+    async def _packages_install(self, ctx: CallContext, params, von_hand: bool = False):
         spec = params.get("spec", "")
         try:
-            result = await self.packages.install(spec)
+            result = await self.packages.install(spec, von_hand)
         except PackageError as exc:
             self.audit.package(ctx.script, str(spec), "error", str(exc))
             raise _err(exc) from exc
@@ -1089,7 +1103,7 @@ class Controller:
             "llm.status": self._a_llm,
             "llm.test": self._a_llm_test,
             "llm.models": self._a_llm_models,
-            "packages.install": self._packages_install,
+            "packages.install": self._a_packages_install,
             "packages.list": self._packages_list,
             "audit.tail": self._a_audit,
             "git.status": self._a_git_status,
@@ -1130,7 +1144,7 @@ class Controller:
             "mikrofon.weckwort_test": self._a_weckwort_test,
             "lautsprecher.testton": self._a_testtone,
             "lautsprecher.stopp": self._a_speaker_stop,
-            "lautsprecher.sagen": self._hw_sagen,
+            "lautsprecher.sagen": self._a_sagen,
             "vision.analysieren": self._hw_vision,
             "modelle.laden": self._a_modelle_laden,
             "personen.liste": self._a_personen,

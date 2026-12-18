@@ -122,7 +122,8 @@ def verarbeite(ev: dict):
         zustand(realitaet=HERKUNFT.get(d.get("quelle"), HERKUNFT.get(d.get("typ"), "erinnerung")),
                 inhalt=str(d.get("inhalt"))[:200], zeit=time.time())
     elif t == "dialog.antwort":
-        antwort_bewerten(d)
+        if not d.get("ansage"):                  # von selbst Gesagtes antwortet auf keine Frage
+            antwort_bewerten(d)
     elif t == "dialog.eingabe":
         rueckmeldung(d)
     elif t == "ziel.erledigt" and d.get("gewissheit") is not None:

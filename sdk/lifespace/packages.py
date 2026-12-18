@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from .client import default_client
 
+# Steht in der Fehlermeldung des Controllers, wenn dieselbe Installation zu oft gescheitert ist
+AUFGEGEBEN = "Nicht noch einmal versuchen"
+
 
 def install(spec: str, timeout: float | None = 600) -> dict:
     """Installiert ein Paket, z. B. ``install("numpy")`` oder ``install("requests>=2")``.

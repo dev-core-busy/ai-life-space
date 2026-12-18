@@ -161,6 +161,12 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Gesprochenes auch im Dialog (0.11.46):** Was ein Skript über den Lautsprecher sagt, zeigt der Controller auch als Text
+  im Dialog, sobald es zu hören ist (`lifespace.lautsprecher.sagen(text, dialog=False)`, wenn das Skript den Text dort
+  schon selbst zeigt). Selbst gesetzte Ziele melden sich höchstens zweimal. Scheitert dieselbe Paketinstallation
+  zweimal, lehnt der Controller sie für Skripte 24 Stunden ab (bis zum Neustart) und nennt den Grund in einem Satz; von
+  Hand geht sie weiter. Hängt ein Meilenstein an diesem Paket, wird sofort umgeplant. Unterbrochene Zielrunden gehen mit
+  den schon verbrauchten Schritten weiter. Dass das System Gesichter wiedererkennt, steht jetzt in seinen Möglichkeiten.
 - **Gast-Zugang (0.11.44):** Zweiter Benutzer `gast` für die Weboberfläche: alles ansehen, nichts ändern, starten
   oder löschen (siehe „Anmeldung“ unten).
 - **Geduld mit dem Geist (0.11.43):** Erzieher, Schule, Oberstufe und Erinnerungstest warten bis zu 10 Minuten, bis der Geist

@@ -162,6 +162,61 @@ def test_lernauftrag_wartet_auf_ergebnis(monkeypatch):
     assert g.lernergebnisse[auftrag].startswith("Fehler: Lernen abgelehnt")
 
 
+def test_unterbrochene_runde_geht_mit_verbrauchten_schritten_weiter(monkeypatch):
+    """Live: Jede Runde brach am Token-Limit ab, zählte nicht und begann von vorn – 17-mal dieselbe Installation."""
+    g, mem, k, st, _, aufrufe = geist_vorbereiten(monkeypatch, [], max_schritte=3)
+    antworten = [{"aktion": "suchen", "eingabe": "a"}, None]
+
+    def frage_json(prompt, standard):
+        plan = antworten.pop(0) if antworten else None
+        g.kg.llm_fehler = "" if plan else "Token-Limit pro hour erreicht"
+        return plan or standard
+    monkeypatch.setattr(g.kg, "frage_json", frage_json)
+    runden = []
+    for _ in range(12):
+        g.ziel_verfolgen(k, st)
+        z = mem.get("ziel:t1", geteilt=True)
+        runden.append(z["runden"])
+        if z["status"] == "gescheitert":
+            break
+        antworten[:] = [{"aktion": "suchen", "eingabe": "a"}, None]
+    assert z["status"] == "gescheitert" and len(aufrufe) == 3 * g.ZIEL_RUNDEN and runden[:3] == [0, 0, 1]
+
+
+def test_aussichtsloses_paket_fuehrt_sofort_zum_umplanen(monkeypatch):
+    g, mem, k, st, _, _ = geist_vorbereiten(
+        monkeypatch, [{"aktion": "paket_installieren", "eingabe": "face_recognition"}] * 5, max_schritte=5)
+    from lifespace.packages import AUFGEGEBEN
+    ereignisse, versuche = [], []
+    monkeypatch.setattr(g.lifespace.events, "publish", lambda t, d: ereignisse.append(t))
+
+    def werkzeug(aktion, eingabe):
+        versuche.append(aktion)
+        return ("Fehler: dlib geht nicht" if len(versuche) == 1
+                else f"Fehler: face-recognition ist 2-mal gescheitert: dlib. {AUFGEGEBEN} – anderer Weg.\nlanges Log")
+    monkeypatch.setattr(g, "werkzeug", werkzeug)
+    vkey = g.kg.vorhaben_anlegen("Gesichter", [{"text": "Installiere Paket `face-recognition`", "erfolgskriterium": "Import"},
+                                               {"text": "Vergleichen", "erfolgskriterium": "Wert"}])
+    zkey = g.kg.vorhaben_weiter(vkey)
+    g.ziel_verfolgen({"daten": {"key": zkey}}, st)
+    z, v = mem.get(zkey, geteilt=True), mem.get(vkey, geteilt=True)
+    assert len(versuche) == 2 and z["status"] == "gescheitert" and "langes Log" not in z["ergebnis"]
+    assert v["meilensteine"][0]["status"] == "blockiert" and "vorhaben.umplanen" in ereignisse
+    # Nur wenn es im Schritt selbst um das Paket geht – nicht, weil es im Titel des Vorhabens steht
+    assert g.paket_im_ziel({"paket": "python-chess>=1"}, {"text": "python-chess installieren"})
+    assert not g.paket_im_ziel("dlib", {"text": "Bild laden (Meilenstein 1/3 von: Gesichter mit dlib)"})
+    assert not g.paket_im_ziel("chess", {"text": "python-chess installieren"}) and not g.paket_im_ziel("", {"text": "x"})
+
+
+def test_eigenes_ziel_spricht_nur_begrenzt(monkeypatch):
+    plaene = [{"aktion": "sprechen", "eingabe": "Hilfe!"}] * 8
+    g, mem, k, st, _, aufrufe = geist_vorbereiten(monkeypatch, plaene, max_schritte=4)
+    g.ziel_verfolgen(k, st)
+    g.ziel_verfolgen(k, st)                                            # auch über Runden hinweg
+    assert aufrufe == ["sprechen"] * g.SPRECHEN_JE_ZIEL
+    assert any("sprechen gesperrt" in p for p in mem.get("ziel:t1", geteilt=True)["protokoll"])
+
+
 # --------------------------------------------------------------------------- Neugier
 def test_neugier_plant_ein_vorhaben_und_startet_den_ersten_meilenstein(monkeypatch):
     n = lade("neugier")
@@ -277,3 +332,13 @@ def test_evolution_misst_neu_und_waehlt_eltern_nur_aus_aktueller_bewertung(monke
     assert e["bewertung"] == evo.BEWERTUNG_VERSION and e["messwert"] == 0.6 and e["nachkommen"] == 3
     assert eltern and all(x == {evo.kennung(aktuell)} for x in eltern)   # Jargon-Strategie ist kein Elternteil
     assert "Resonanz" not in prompts[0] and "einfacher Sprache" in prompts[0]
+
+
+def test_archiviertes_vorhaben_wird_nicht_neu_geplant(monkeypatch):
+    n = lade("neugier")
+    _, mem = kg_vorbereiten(monkeypatch)
+    text = "Visuelles Wiedererkennungsmodul für Gesichter bauen"
+    assert n.vorhaben_neu_genug(text)
+    mem.set("archiv:vorhaben:a", {"text": text}, geteilt=True)
+    mem.set("archiv:vorhaben:kaputt", "x", geteilt=True)
+    assert not n.vorhaben_neu_genug(text) and n.vorhaben_neu_genug("Sternbilder am Abendhimmel bestimmen")

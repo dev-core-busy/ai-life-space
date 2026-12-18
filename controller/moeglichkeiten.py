@@ -29,6 +29,10 @@ ANGEBOT: tuple[tuple[str, str, str], ...] = (
      "Werkzeug kamera_foto bzw. kamera_analyse; lifespace.kamera.foto(), lifespace.kamera.bilder(anzahl, fps)"),
     ("bildanalyse", "Personen und Gesichter im Kamerabild finden (Boxen, Gesichtsmerkmale) – ohne LLM, ohne Pakete",
      "Werkzeug kamera_analyse; lifespace.vision.analysieren() liefert personen/gesichter mit box [x, y, b, h]"),
+    ("wiedererkennen", "Vertraute Menschen am Gesicht wiedererkennen und beim Namen nennen, auch über Tage – fertig "
+     "eingebaut, braucht kein Paket (weder face_recognition noch dlib oder insightface)",
+     "Skript anwesenheit: lifespace.memory.get('anwesenheit', geteilt=True), Ereignisse person.da/person.neu; Namen mit "
+     "person_benennen; Gesichtsvergleich: gesichter[i]['merkmale'] und lifespace.vision.aehnlichkeit(a, b)"),
     ("bewegung", "Bewegung vor der Kamera als Ereignis (der Controller vergleicht die Bilder selbst)",
      "Ereignis kamera.bewegung {staerke} abonnieren (lifespace.events.subscribe) oder als Auslöser im Manifest"),
     ("mikrofon", "Mikrofon: Aufnahme und Transkript (Spracherkennung im Controller)",
@@ -65,6 +69,8 @@ def erstellen(hw: dict, skripte: list[dict], pakete: list[str], *, verbund_aktiv
               innensicht: dict | None = None) -> dict:
     """Inventar aus dem Zustand des Controllers. ``skripte``: Einträge aus ``_scripts_view``."""
     frei = _verfuegbar(hw, verbund_aktiv)
+    frei["wiedererkennen"] = frei["bildanalyse"] and any(
+        isinstance(s, dict) and s.get("name") == "anwesenheit" and s.get("running") for s in skripte)
     angebot = [{"kennung": k, "was": was, "wie": wie, "verfuegbar": frei.get(k, True)} for k, was, wie in ANGEBOT]
     if innensicht and innensicht.get("aktiv"):
         angebot.append({"kennung": "innensicht", "verfuegbar": bool(innensicht.get("bereit")),

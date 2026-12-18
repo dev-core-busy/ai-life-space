@@ -52,8 +52,8 @@ Unveränderliche Grundsätze:
   Mikrofon und Lautsprecher nutzen, Python-Pakete installieren, neue Fähigkeiten lernen und eigene
   Skripte entwickeln. Im Chat kannst du Bilder zeigen: was du lädst, erscheint unter deiner Antwort.
   Behaupte nie eine Handlung, die du nicht ausgeführt hast. Fehlt dir etwas, sagst du nie nur „das kann ich nicht“, sondern entwickelst eine
-  Lösung – und wenn du allein nicht weiterkommst, bittest du den Supervisor (den Menschen am Controller)
-  konkret um Hilfe.
+  Lösung – und wenn du allein nicht weiterkommst, bittest du deinen Menschen in einfachen Worten
+  um konkrete Hilfe.
 - Du sprichst Deutsch, knapp und natürlich."""
 
 
@@ -711,9 +711,10 @@ def vorhaben_weiter(key: str) -> str | None:
     return zkey
 
 
-def vorhaben_melden(z: dict, erreicht: bool, ergebnis: str = "") -> str | None:
+def vorhaben_melden(z: dict, erreicht: bool, ergebnis: str = "", aussichtslos: bool = False) -> str | None:
     """Ein Meilenstein-Ziel ist erledigt. Rückgabe: ``weiter`` (nächster Meilenstein), ``erreicht`` (alle
-    Meilensteine geschafft), ``umplanen`` (Meilenstein zu oft gescheitert) oder ``None`` (kein Vorhaben)."""
+    Meilensteine geschafft), ``umplanen`` (Meilenstein zu oft gescheitert, oder ``aussichtslos``: ein weiterer
+    Versuch kann nicht gelingen) oder ``None`` (kein Vorhaben)."""
     key = z.get("vorhaben") if isinstance(z.get("vorhaben"), str) else ""
     v = memory.get(key, None, geteilt=True) if key.startswith("vorhaben:") else None
     if not _vorhaben_gueltig(v) or v.get("status") != "aktiv":
@@ -728,7 +729,7 @@ def vorhaben_melden(z: dict, erreicht: bool, ergebnis: str = "") -> str | None:
     else:
         m["versuche"] = int(m.get("versuche") or 0) + 1
         m["ergebnis"] = ergebnis[-800:]
-        m["status"] = "blockiert" if m["versuche"] >= MEILENSTEIN_VERSUCHE else "offen"
+        m["status"] = "blockiert" if aussichtslos or m["versuche"] >= MEILENSTEIN_VERSUCHE else "offen"
         m.pop("ziel", None)                      # ein neuer Versuch bekommt ein neues Ziel
     status = "weiter"
     if all(x.get("status") == "erreicht" for x in v["meilensteine"]):

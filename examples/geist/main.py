@@ -220,7 +220,7 @@ def kamera_kontext() -> str:
 def sprechen(text: str) -> bool:
     """Antwort über den Lautsprecher sprechen; danach bleibt das Gespräch offen."""
     try:
-        lifespace.lautsprecher.sagen(text, prioritaet=2, warten=True, timeout=300)
+        lifespace.lautsprecher.sagen(text, prioritaet=2, warten=True, timeout=300, dialog=False)   # steht schon im Dialog
     except lifespace.LifespaceError as exc:
         print(f"Sprechen nicht möglich: {exc.message}", flush=True)
         return False
@@ -230,14 +230,19 @@ def sprechen(text: str) -> bool:
 
 
 def laut_sagen(text: str) -> str:
-    """Werkzeug: Text wirklich über den Lautsprecher sprechen – Ergebnis mit Grund bei Fehlschlag."""
+    """Werkzeug: Text wirklich über den Lautsprecher sprechen – Ergebnis mit Grund bei Fehlschlag. Im Dialog zeigt
+    ihn der Controller; war nichts zu hören, schreibe ich ihn (außerhalb eines Gesprächs) selbst hinein."""
     text = text.strip()
     if not text:
         return "Nichts zu sprechen (leerer Text)"
     try:
         r = lifespace.lautsprecher.sagen(text, prioritaet=2, warten=True, timeout=300)
     except lifespace.LifespaceError as exc:
-        return f"NICHT gesprochen – {exc.message}"
+        if im_auftrag.get("person"):
+            return f"NICHT gesprochen – {exc.message}"
+        lifespace.events.publish("dialog.antwort", {"text": text, "an": "mensch", "auf": "", "anteil_geist": None,
+                                                    "ansage": True, "bilder": []})
+        return f"NICHT gesprochen – {exc.message}; der Text steht aber im Dialog"
     if not r.get("gesprochen"):
         return "NICHT gesprochen – nach dem Entfernen von Formatierung blieb kein Text übrig"
     stimme["zuletzt"] = time.time()
@@ -792,7 +797,9 @@ WERKZEUGE = """Werkzeuge (genau eines je Schritt):
 - bild_ansehen: Bild aus dem Internet laden und ansehen, eingabe = {"url": …, "frage": "was soll ich darauf erkennen"}
 - kamera_foto: Foto der angeschlossenen Kamera aufnehmen und ansehen, eingabe = Frage an das Bild
 - kamera_analyse: Kamerabild ohne LLM auswerten – Personen und Gesichter mit Boxen [x, y, b, h] als JSON, eingabe = leer
-- sprechen: Text laut über den Lautsprecher sagen, eingabe = Text
+- sprechen: meinem Menschen etwas laut sagen (erscheint auch als Text im Dialog), eingabe = Text. Kurz und in einfachen
+  Worten, mit Namen statt „Supervisor“, ohne Fehlermeldungen und Fachwörter. Um Hilfe nur EINMAL bitten und nur, wenn
+  kein eigener Weg bleibt – dann sagen, wofür ich sie brauche und was genau zu tun ist
 - faehigkeit_lernen: neue Fähigkeit (Python-Funktion, darf Netz, LLM und Pakete nutzen) lernen lassen, wartet auf das
   Ergebnis; eingabe = Beschreibung – oder {"beschreibung": …, "verbessern": "name"}, um eine vorhandene zu verfeinern
 - paket_installieren: Python-Paket installieren (für Fähigkeiten und Skripte), eingabe = Paketname, z. B. "python-chess"
@@ -1471,8 +1478,8 @@ def hinweis_aufnehmen(person: str, text: str):
 
 
 def rueckmeldung(z: dict, erreicht: bool):
-    """Ziele aus einer behaupteten Grenze im Gespräch: dem Menschen das Ergebnis melden – oder ihn als
-    Supervisor konkret um Hilfe bitten."""
+    """Ziele aus einer behaupteten Grenze im Gespräch: dem Menschen das Ergebnis melden – oder ihn
+    konkret um Hilfe bitten."""
     person = z.get("fuer")
     if not person:
         return
@@ -1493,6 +1500,7 @@ ZIEL_AKTIONEN = ("suchen", "lesen", "erinnern", "merken", "faehigkeit", "bild_su
                  "kamera_analyse", "sprechen",
                  "faehigkeit_lernen", "paket_installieren", "skript_anlegen", "geist_fragen", "geist_wissen",
                  "wissen_uebernehmen", "fertig")
+SPRECHEN_JE_ZIEL = 2      # so oft spricht ein selbst gesetztes Ziel (über alle Runden) – sonst Dauerdurchsagen
 MERKEN_FREI = 2           # so oft darf ein Ziel je Runde etwas merken, ohne dass es einen Schritt kostet
 ZIEL_RUNDEN = 3           # ohne „fertig“ nach so vielen Runden gilt ein Ziel als gescheitert …
 BONUS_RUNDEN = 2          # … außer die letzte Runde brachte messbar Neues: dann bis zu so viele Zusatzrunden
@@ -1536,6 +1544,17 @@ def auftrag_klaeren(z: dict) -> str:
         '(was genau soll erreicht werden?). {"auftrag": "…"}', {})
     auftrag = antwort.get("auftrag") if isinstance(antwort, dict) else None
     return auftrag.strip()[:300] if isinstance(auftrag, str) else ""
+
+
+def paket_im_ziel(eingabe, z: dict) -> bool:
+    """Geht es in diesem Ziel um genau dieses Paket? Dann ist es ohne das Paket aussichtslos."""
+    name = eingabe.get("paket") or eingabe.get("name") if isinstance(eingabe, dict) else eingabe
+    name = re.split(r"[\[<>=!~\s]", str(name or "").strip())[0]
+
+    def norm(t):
+        return re.sub(r"[-_.]+", "-", str(t).lower())
+    eigen = str(z.get("text") or "").split(" (Meilenstein ")[0]       # ohne den Titel des Vorhabens
+    return bool(name) and re.search(rf"(?<![\w-]){re.escape(norm(name))}(?![\w-])", norm(eigen)) is not None
 
 
 def ziel_verfolgen(k: dict, st: dict):
@@ -1582,14 +1601,16 @@ def ziel_verfolgen(k: dict, st: dict):
     bekannt = "\n".join(frueher)
     protokoll: list[str] = []
     fortschritt = 0
-    ergebnis, erreicht, fertig = "", False, False
+    ergebnis, erreicht, fertig, aussichtslos = "", False, False, False
     max_schritte = max(1, int(zahl(st.get("max_schritte"), 5)))
-    schritte, gemerkt = 0, 0
+    # Wurde die Runde unterbrochen (Gespräch, LLM-Limit), geht sie mit den schon verbrauchten Schritten weiter –
+    # finge sie von vorn an, endete ein Ziel bei knappem Kontingent nie (live: 17-mal dieselbe Installation)
+    schritte, gemerkt = max(0, min(max_schritte - 1, int(zahl(z.pop("schritte_offen", 0), 0)))), 0
     for _ in range(max_schritte + 2 * MERKEN_FREI + 2):       # harte Grenze auch für freie Durchläufe
         if schritte >= max_schritte:
             break
         if gespraech_wartet():                   # ein Mensch spricht mich an: das geht vor – Ziel später fortsetzen
-            zurueckstellen(key, z, frueher + protokoll, "für ein Gespräch zurückgestellt – wird fortgesetzt")
+            zurueckstellen(key, z, frueher + protokoll, "für ein Gespräch zurückgestellt – wird fortgesetzt", schritte)
             eingang.put({"topic": "ziel.neu", "data": {"key": key, "text": z.get("text", "")}})
             return
         prompt = (f"{kg.kontextblock(ziel_text, 3)}\n\nZIEL: {ziel_text}\n"
@@ -1612,7 +1633,7 @@ def ziel_verfolgen(k: dict, st: dict):
         if not isinstance(plan, dict) or not plan.get("aktion"):
             if kg.llm_fehler:                    # LLM nicht erreichbar (z. B. Token-Limit): warten, keine Runde verbrauchen
                 kg.zaehle("ziele", "llm_nicht_erreichbar")
-                zurueckstellen(key, z, frueher + protokoll, f"wartet auf das LLM ({kg.llm_fehler[:120]})")
+                zurueckstellen(key, z, frueher + protokoll, f"wartet auf das LLM ({kg.llm_fehler[:120]})", schritte)
                 return
             protokoll.append("(kein verwertbarer Plan – kostet keinen Schritt)")
             continue
@@ -1653,6 +1674,13 @@ def ziel_verfolgen(k: dict, st: dict):
                 continue
         else:
             schritte += 1
+        if aktion == "sprechen" and z.get("quelle") not in ("mensch", "admin"):
+            gesprochen = int(zahl(z.get("gesprochen"), 0))
+            if gesprochen >= SPRECHEN_JE_ZIEL:
+                protokoll.append(f"{schritte}. sprechen gesperrt: zu diesem Ziel habe ich mich schon {gesprochen}× gemeldet – "
+                                 "geh einen eigenen Weg oder schließe mit „fertig“ ab")
+                continue
+            z["gesprochen"] = gesprochen + 1
         beobachtung = werkzeug(aktion, plan.get("eingabe"))
         kern = str(beobachtung).strip()[:120]
         if aktion != "merken" and kern and not LEER.match(kern) and kern not in bekannt:
@@ -1660,6 +1688,10 @@ def ziel_verfolgen(k: dict, st: dict):
             bekannt += "\n" + kern
         protokoll.append(f"{schritte if aktion != 'merken' else '–'}. {str(plan.get('gedanke') or '')[:200]} → "
                          f"{aktion}({str(plan.get('eingabe'))[:150]}) = {beobachtung[:400]}")
+        if aktion == "paket_installieren" and lifespace.packages.AUFGEGEBEN in beobachtung and \
+                z.get("vorhaben") and paket_im_ziel(plan.get("eingabe"), z):
+            ergebnis, fertig, aussichtslos = beobachtung.split("\n")[0][:600], True, True     # sofort umplanen
+            break
     grenze = ZIEL_RUNDEN + bonus
     zusatz = not fertig and z["runden"] >= grenze and bonus < BONUS_RUNDEN and fortschritt >= FORTSCHRITT_MIN
     if zusatz:                                   # kurz vor dem Ende, aber auf gutem Weg: eine Runde mehr
@@ -1699,7 +1731,7 @@ def ziel_verfolgen(k: dict, st: dict):
         except lifespace.LifespaceError as exc:
             print(f"Facharbeit nicht geschrieben: {exc.message}", flush=True)
     if z.get("vorhaben"):
-        vorhaben_fortschreiben(z, erreicht)
+        vorhaben_fortschreiben(z, erreicht, aussichtslos)
     if not erreicht:
         lifespace.events.publish("reflexion.anstoss", {"grund": "ziel_gescheitert", "key": key})
 
@@ -1752,9 +1784,11 @@ def facharbeit_schreiben(z: dict):
              f"({len(quellen)} gelesene Quellen).", typ="ziel", quelle="geist", wichtigkeit=6)
 
 
-def zurueckstellen(key: str, z: dict, protokoll: list[str], grund: str):
-    """Ziel ohne verbrauchte Runde zurückstellen (Gespräch geht vor, LLM nicht erreichbar)."""
-    z.update({"status": "unterbrochen", "protokoll": protokoll[-12:], "runden": z["runden"] - 1, "ergebnis": grund})
+def zurueckstellen(key: str, z: dict, protokoll: list[str], grund: str, schritte: int = 0):
+    """Ziel ohne verbrauchte Runde zurückstellen (Gespräch geht vor, LLM nicht erreichbar); ``schritte``: in dieser
+    Runde schon verbraucht, sie zählen bei der Fortsetzung mit."""
+    z.update({"status": "unterbrochen", "protokoll": protokoll[-12:], "runden": z["runden"] - 1, "ergebnis": grund,
+              "schritte_offen": schritte})
     if offene_lernauftraege:
         z["lernauftraege"] = list(offene_lernauftraege)
     lifespace.memory.set(key, z, geteilt=True)
@@ -1764,9 +1798,9 @@ def pruefungen_abgelehnt(protokoll: list[str]) -> int:
     return sum("ABGELEHNT von der unabhängigen Prüfung" in p for p in protokoll)
 
 
-def vorhaben_fortschreiben(z: dict, erreicht: bool):
+def vorhaben_fortschreiben(z: dict, erreicht: bool, aussichtslos: bool = False):
     """Meilenstein erledigt: nächsten sofort beginnen, abgeschlossenes Vorhaben feiern, festgefahrenes umplanen."""
-    status = kg.vorhaben_melden(z, erreicht, str(z.get("ergebnis") or ""))
+    status = kg.vorhaben_melden(z, erreicht, str(z.get("ergebnis") or ""), aussichtslos)
     vkey = z.get("vorhaben")
     v = lifespace.memory.get(vkey, {}, geteilt=True) if isinstance(vkey, str) else {}
     v = v if isinstance(v, dict) else {}

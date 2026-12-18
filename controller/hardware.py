@@ -1225,9 +1225,10 @@ class HardwareHub:
         while self.mikrofon.im_satz and not self.lautsprecher.spielt() and time.monotonic() < ende:
             await asyncio.sleep(0.05)
 
-    async def sagen(self, text: str, script: str, prioritaet: int = 3, warten: bool = True) -> dict:
+    async def sagen(self, text: str, script: str, prioritaet: int = 3, warten: bool = True, beginn=None) -> dict:
         """Text sprechen: satzweise erzeugen und in die Warteschlange des Lautsprechers stellen.
-        Gleichzeitige Ansagen werden nacheinander gesprochen, nie verschränkt."""
+        Gleichzeitige Ansagen werden nacheinander gesprochen, nie verschränkt. ``beginn`` (async) wird einmal
+        aufgerufen, sobald der erste Satz eingereiht ist – bei einem Fehler davor also nie."""
         if not self.cfg.lautsprecher.aktiv:
             raise HardwareError("Lautsprecher ist nicht aktiviert")
         start, dauer, letzte = time.monotonic(), 0.0, None
@@ -1238,6 +1239,8 @@ class HardwareHub:
                         await self._ausreden_lassen()
                     info = await self.lautsprecher.play(wav, script, prioritaet, 1.0, False, sprache=True)
                     dauer += info["dauer_s"]
+                    if letzte is None and beginn:
+                        await beginn()
                     letzte = self.lautsprecher.queue.qsize()
             except TTSFehler as exc:
                 raise HardwareError(str(exc)) from exc
