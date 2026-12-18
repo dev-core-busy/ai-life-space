@@ -38,7 +38,8 @@
     [data-innensicht], [data-aktion], [data-act="test"], [data-loeschen], [data-vb-pruefen], [data-vb-entfernen],
     [data-vb-bearbeiten], [data-sch-weg], [data-sch-pruefen], [data-sch-aktiv], [data-person-speichern],
     [data-person-loeschen], [data-ob-weg], [data-ob-bewerten], [data-vorgabe-weg]) { display: none !important; }
-  body.nur-lesen .schalter-kopf button { pointer-events: none; }
+  body.nur-lesen #geraete-kopf button { pointer-events: none; }
+  body.nur-lesen #dienste-kopf button { cursor: default; }   /* Mouse-Over bleibt, Klick tut nichts */
   #geraete-kopf, #dienste-kopf { display: contents; }
   .schalter-kopf button { background: none; border: 1px solid var(--line); border-radius: 6px; padding: 0; width: 30px; height: 28px;
                          color: var(--muted); cursor: pointer; }
@@ -1238,18 +1239,33 @@ function verbundStoerung(v) {
   const weg = p.filter(x => x.erreichbar === false);
   return weg.length ? weg.map(x => `${x.name}: ${x.fehler || "nicht erreichbar"}`).join("; ") : "";
 }
+// Kurzfassung im Mouse-Over, solange ein Symbol pulsiert: je Zeile wer, was, wie lange
+const kurzDauer = s => s < 60 ? `${s} s` : `${Math.floor(s / 60)} min`;
+const AKTIV_ZEILEN = 4;
+function aktivZeilen(a) {
+  const zeile = (x, zeit) => `• ${x.wer}${x.was ? " " + x.was : ""} – ${zeit}`;
+  const l = a?.laufend || [], n = a?.anzahl || 0;
+  if (!l.length) return a?.zuletzt ? [zeile(a.zuletzt, `fertig nach ${kurzDauer(a.zuletzt.dauer_s)}`)] : [];
+  const z = l.slice(0, AKTIV_ZEILEN).map(x => zeile(x, `seit ${kurzDauer(x.dauer_s)}`));
+  return n > z.length ? [...z, `• und ${n - z.length} ${n - z.length === 1 ? "weiterer" : "weitere"}`] : z;
+}
+function verbundZeilen(a) {
+  const z = (a?.gespraeche || []).slice(0, AKTIV_ZEILEN).map(g =>
+    `• ${g.richtung === "ein" ? "von" : "an"} ${g.partner} vor ${kurzDauer(g.vor_s)} (${g.runde}/${g.runden_max}): „${g.text}“`);
+  return a?.uebertragung ? [`• ${a.uebertragung}`, ...z] : z;
+}
 function dienstStand(d) {
   const s = state || {};
-  if (d === "internet") { const i = s.internet || {}; return {an: !!i.aktiv, genutzt: i.genutzt, stoerung: i.gestoert ? "mehrere Abrufe in Folge fehlgeschlagen" : ""}; }
+  if (d === "internet") { const i = s.internet || {}; return {an: !!i.aktiv, genutzt: i.genutzt, zeilen: aktivZeilen(i.aktivitaet), stoerung: i.gestoert ? "mehrere Abrufe in Folge fehlgeschlagen" : ""}; }
   if (d === "verbund") {
     const v = s.verbund || {}, p = (v.partner || []).filter(x => x.erlaubt);
     const g = Array.isArray(v.gespraech) ? v.gespraech : [];
-    return {an: !!v.aktiv, genutzt: v.genutzt, gespraech: g.length > 0, stoerung: v.aktiv ? verbundStoerung(v) : "",
+    return {an: !!v.aktiv, genutzt: v.genutzt, gespraech: g.length > 0, zeilen: verbundZeilen(v.aktivitaet), stoerung: v.aktiv ? verbundStoerung(v) : "",
             laeuft: g.length ? `Gespräch mit ${g.join(", ")} läuft` : "",
             info: p.length ? p.map(x => `${x.name} ${x.erreichbar ? "✓" : x.erreichbar === false ? "✗" : "?"}`).join(", ") : ""};
   }
   const l = s.llm || {}, b = (l.aktiv === "fallback" && l.fallback) || l.default || {};
-  return {an: l.eingeschaltet !== false, genutzt: l.genutzt,
+  return {an: l.eingeschaltet !== false, genutzt: l.genutzt, zeilen: aktivZeilen(l.aktivitaet),
           stoerung: l.default_gestoert_bis ? "Default nicht erreichbar" + (l.fallback ? " – Fallback aktiv" : "")
             : b.letzter_fehler ? "letzter Aufruf fehlgeschlagen: " + b.letzter_fehler : ""};
 }
@@ -1261,13 +1277,16 @@ function diensteKopf() {
     if (b.className !== klasse || !b.firstChild) {          // nur bei Änderung, sonst ruckelt die Animation
       b.className = klasse; b.innerHTML = SVG(svg + (z.an ? "" : '<path d="M3 3l18 18"/>'));
     }
-    b.title = `${name} (${wofuer}): ` + (!z.an ? "aus" : z.stoerung ? "an, gestört – " + z.stoerung : z.laeuft ? "an, " + z.laeuft : z.genutzt ? "an, wird gerade genutzt" : "an")
-      + (z.info && z.an ? ` – ${z.info}` : "") + " (klicken zum Umschalten)";
+    const aktiv = z.an && (z.genutzt || z.gespraech) && z.zeilen.length;
+    const titel = aktiv ? [name + (z.stoerung ? ` – gestört: ${z.stoerung}` : ""), ...z.zeilen].join("\n")
+      : `${name} (${wofuer}): ` + (!z.an ? "aus" : z.stoerung ? "an, gestört – " + z.stoerung : z.laeuft ? "an, " + z.laeuft : z.genutzt ? "an, wird gerade genutzt" : "an")
+      + (z.info && z.an ? ` – ${z.info}` : "") + (NUR_LESEN ? "" : " (klicken zum Umschalten)");
+    if (b.title !== titel) b.title = titel;
     b.setAttribute("aria-label", name); b.setAttribute("aria-pressed", String(z.an));
   });
 }
 document.querySelectorAll("#dienste-kopf button").forEach(b => b.onclick = async () => {
-  if (!state) return;
+  if (!state || NUR_LESEN) return;
   const d = b.dataset.dienst, an = !dienstStand(d).an;
   b.disabled = true;
   const ok = await act(() => rpc("config.set", {[d]: {aktiv: an}}), `${DIENSTE[d][0]} ${an ? "eingeschaltet" : "abgeschaltet"}`);

@@ -262,7 +262,8 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Mikrofon gibt der Browser nur über HTTPS frei (z. B. `tailscale serve --bg --https=443 http://127.0.0.1:8080`).
   Interne TLS-Dienste werden über einen eigenen Zertifikatsanker (nur genau dieses Zertifikat) angebunden.
 - **Schalter in der Kopfzeile (0.11.5):** Mikrofon, Lautsprecher und Kamera dieses Browsers sowie Internet,
-  LLM und Verbund für das ganze System (grün = an, gelb = gestört, pulsierend = wird gerade genutzt). Bei eingeschalteter
+  LLM und Verbund für das ganze System (grün = an, gelb = gestört, pulsierend = wird gerade genutzt). Solange
+  ein Symbol pulsiert, zeigt der Mouse-Over kurz, wer den Dienst wofür und wie lange nutzt (0.11.54). Bei eingeschalteter
   Kamera zeigt jede Seite oben rechts das Livebild mit Pegeln für Mikrofon und Lautsprecher. Ist das LLM
   abgeschaltet, warten offene Ziele, statt zu scheitern.
 - **Nachricht sprechen (0.11.6):** Mikrofonsymbol neben „Senden“ im Dialog – die Aufnahme endet bei einer Sprechpause,

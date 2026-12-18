@@ -288,7 +288,8 @@ def test_llm_und_internet_lassen_sich_abschalten(ext, tmp_path):
             lifespace.web.search("Hallo")
         admin.call("config.set", {"llm": {"aktiv": True}})
         assert lifespace.llm.chat([{"role": "user", "content": "Hallo"}])["content"]
-        assert admin.call("controller.status")["llm"]["genutzt"]
+        llm = admin.call("controller.status")["llm"]
+        assert llm["genutzt"] and llm["aktivitaet"]["zuletzt"]["wer"]
     finally:
         admin.call("config.set", {"llm": {"aktiv": True}, "internet": {"aktiv": True}})
         admin.close()

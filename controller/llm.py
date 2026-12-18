@@ -28,6 +28,7 @@ import httpx
 
 from . import netz
 from .config import TEMPERATURE_AUTO, LLMConfig, LLMLimits
+from .nutzung import Nutzung
 
 log = logging.getLogger(__name__)
 
@@ -48,7 +49,6 @@ MAX_RETRIES = 3
 RETRY_BASE_DELAY = 1.0
 
 
-NUTZUNG_ANZEIGE_S = 3.0       # so lange zeigt die Oberfläche einen beendeten Aufruf noch als Nutzung
 
 
 class LLMError(Exception):
@@ -703,15 +703,15 @@ class LLMService:
         self.fallback = LLMBackend(fallback, "fallback") if fallback and fallback.aktiv else None
         self.default_down_until = 0.0
         self.last_used = "default"
-        self.laufend = 0              # Aufrufe, die gerade auf das LLM warten
-        self.letzte_nutzung = 0.0
+        self.nutzung = Nutzung()      # Aufrufe, die gerade auf das LLM warten
 
     def status(self) -> dict:
         d = self.default.status()
         return {**d,  # Felder des Default oben für einfache Anzeigen
                 "aktiv": self.last_used,
                 "eingeschaltet": self.cfg.aktiv,
-                "genutzt": self.laufend > 0 or time.time() - self.letzte_nutzung < NUTZUNG_ANZEIGE_S,
+                "genutzt": self.nutzung.aktiv(),
+                "aktivitaet": self.nutzung.stand(),
                 "default_gestoert_bis": self.default_down_until if self.default_down_until > time.time() else None,
                 "default": d,
                 "fallback": self.fallback.status() if self.fallback else None,
@@ -725,18 +725,15 @@ class LLMService:
         return [self.default, self.fallback]
 
     async def chat(self, messages, tools=None, max_tokens=None, on_delta: OnDelta = None, *,
-                   vorrang: bool = False) -> dict:
-        """``vorrang``: ein Mensch wartet auf das Ergebnis – darf die für Gespräche reservierten Limits nutzen."""
+                   vorrang: bool = False, wer: str | None = None) -> dict:
+        """``vorrang``: ein Mensch wartet auf das Ergebnis – darf die für Gespräche reservierten Limits nutzen.
+        ``wer``: Aufrufer für die Anzeige in der Kopfzeile."""
         if not self.cfg.aktiv:
             raise LLMError("Das LLM ist abgeschaltet (Schalter in der Kopfzeile der Oberfläche)")
         messages = validate_messages(messages)
         tools = validate_tools(tools)
-        self.laufend += 1
-        try:
+        with self.nutzung.lauf(wer, "im Gespräch" if vorrang else ""):
             return await self._chat(messages, tools, max_tokens, on_delta, vorrang)
-        finally:
-            self.laufend -= 1
-            self.letzte_nutzung = time.time()
 
     async def _chat(self, messages, tools, max_tokens, on_delta, vorrang: bool = False) -> dict:
         reservierung = self.limiter.reservieren(vorrang)

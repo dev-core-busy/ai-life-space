@@ -29,6 +29,7 @@ from urllib.parse import quote_plus, urljoin, urlsplit
 import httpx
 
 from . import netz
+from .nutzung import Nutzung, kurz
 
 log = logging.getLogger(__name__)
 
@@ -40,7 +41,6 @@ DEFAULT_BLOCKLISTS = [
 ]
 SEARCH_PROVIDERS = ("searxng", "brave", "wikipedia")
 MAX_REDIRECTS = 5
-NUTZUNG_ANZEIGE_S = 3.0       # so lange zeigt die Oberfläche einen beendeten Abruf noch als Nutzung
 STOERUNG_AB = 3               # so viele Verbindungsfehler in Folge gelten als gestörter Internetzugang
 _DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 
@@ -180,19 +180,30 @@ def html_to_text(html: str) -> tuple[str, str]:
 
 
 # --------------------------------------------------------------------------- Proxy
-def _nutzung(methode):
-    """Gemeinsamer Eingang für Abruf und Suche: Schalter prüfen, laufende Nutzung zählen."""
-    @functools.wraps(methode)
-    async def huelle(self, *args, **kwargs):
-        if not self.cfg.aktiv:
-            raise InternetError("Internetzugang ist abgeschaltet")
-        self.laufend += 1
-        try:
-            return await methode(self, *args, **kwargs)
-        finally:
-            self.laufend -= 1
-            self.letzte_nutzung = time.time()
-    return huelle
+def _nutzung(beschreiben):
+    """Gemeinsamer Eingang für Abruf und Suche: Schalter prüfen, laufende Nutzung merken.
+    ``beschreiben`` macht aus Adresse bzw. Suchbegriff die Kurzfassung für die Kopfzeile."""
+    def deko(methode):
+        @functools.wraps(methode)
+        async def huelle(self, script, ziel, *args, **kwargs):
+            if not self.cfg.aktiv:
+                raise InternetError("Internetzugang ist abgeschaltet")
+            with self.nutzung.lauf(script, beschreiben(ziel)):
+                return await methode(self, script, ziel, *args, **kwargs)
+        return huelle
+    return deko
+
+
+def _abruf_text(url) -> str:
+    """Nur der Rechnername: Pfad und Parameter sind lang und können Schlüssel enthalten."""
+    try:
+        return f"liest {kurz(urlsplit(str(url or '')).hostname or '?')}"
+    except ValueError:
+        return "liest ?"
+
+
+def _such_text(query) -> str:
+    return f"sucht „{kurz(query)}“"
 
 
 class InternetProxy:
@@ -212,8 +223,7 @@ class InternetProxy:
         self._aussen: httpx.AsyncClient | None = None
         self.waechter = netz.Waechter(self.cfg.gesperrte_netze, self.cfg.interne_ausnahmen)
         self._judging: dict[str, asyncio.Task] = {}
-        self.laufend = 0
-        self.letzte_nutzung = 0.0
+        self.nutzung = Nutzung()
         self.verbindungsfehler = 0           # in Folge, über alle Domains
         self._freigaben: dict[str, asyncio.Task] = {}
         self._listen_lock = asyncio.Lock()
@@ -358,7 +368,8 @@ class InternetProxy:
             'Antworte ausschließlich mit JSON: {"urteil": "erlaubt" oder "blockiert", "begruendung": "ein Satz"}')
         # Denkende Modelle brauchen vor der Antwort oft 2000–3000 Tokens (wie kognition.antwort)
         for _ in range(2):
-            r = await self.llm.chat([{"role": "user", "content": prompt}], max_tokens=8000)
+            r = await self.llm.chat([{"role": "user", "content": prompt}], max_tokens=8000,
+                                    wer="Internet-Bewertung")
             text = r["content"]
             if text.strip() or r.get("stop_reason") != "length":
                 break
@@ -457,7 +468,7 @@ class InternetProxy:
                             f"AND url IN ({marken}) AND (begruendung IS NULL OR begruendung != 'Weiterleitung') LIMIT 1",
                             (script, seit, *varianten)))
 
-    @_nutzung
+    @_nutzung(_abruf_text)
     async def fetch(self, script: str | None, url: str, *, mode: str = "text", method: str = "GET",
                     headers: dict | None = None, data: str | None = None, json_body=None) -> dict:
         if mode not in ("text", "raw"):
@@ -555,7 +566,7 @@ class InternetProxy:
         return out
 
     # -- Suche --------------------------------------------------------------
-    @_nutzung
+    @_nutzung(_such_text)
     async def search(self, script: str | None, query: str, anzahl: int = 10) -> list[dict]:
         query = (query or "").strip()
         if not query:
@@ -640,7 +651,8 @@ class InternetProxy:
     def kurzstatus(self) -> dict:
         """Für die Live-Anzeige in der Kopfzeile."""
         return {"aktiv": self.cfg.aktiv,
-                "genutzt": self.laufend > 0 or time.time() - self.letzte_nutzung < NUTZUNG_ANZEIGE_S,
+                "genutzt": self.nutzung.aktiv(),
+                "aktivitaet": self.nutzung.stand(),
                 "gestoert": self.verbindungsfehler >= STOERUNG_AB}
 
     def status(self) -> dict:

@@ -155,7 +155,7 @@ class FakeLLM:
     def __init__(self, *antworten):
         self.antworten, self.prompts = list(antworten), []
 
-    async def chat(self, messages, tools=None, max_tokens=None):
+    async def chat(self, messages, tools=None, max_tokens=None, **_):
         self.prompts.append(messages[-1]["content"])
         return {"content": self.antworten.pop(0) if self.antworten else "", "stop_reason": "end_turn"}
 

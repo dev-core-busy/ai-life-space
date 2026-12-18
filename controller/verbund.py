@@ -36,6 +36,7 @@ import httpx
 from lifespace.kognition import lesbar
 
 from . import netz
+from .nutzung import kurz
 
 log = logging.getLogger("verbund")
 
@@ -181,7 +182,8 @@ class Verbund:
         self._grenze = _Grenze()
         self._stand: dict[str, dict] = {}         # Partner (klein) -> erreichbar, fehler, geprueft, kontakt
         self.genutzt_bis = 0.0
-        self._faeden: dict[str, dict] = {}       # Faden -> partner, ts, ende (für die Anzeige „Gespräch läuft“)
+        self._uebertragung = ""                  # Kurzfassung der letzten Übertragung
+        self._faeden: dict[str, dict] = {}       # Faden -> partner, ts, ende, runde, richtung, text (Anzeige „Gespräch läuft“)
 
     # -- Konfiguration ------------------------------------------------------------------------------------------
     @property
@@ -226,23 +228,35 @@ class Verbund:
                                                    "ein": self._grenze.stand((n.lower(), "nachricht", "ein"))}})
         return {"aktiv": self.vc.aktiv, "name": self.name, "genutzt": jetzt < self.genutzt_bis,
                 "gespraech": self.gespraeche(jetzt),
+                "aktivitaet": {"uebertragung": self._uebertragung if jetzt < self.genutzt_bis else "",
+                               "gespraeche": self._gespraeche_kurz(jetzt)},
                 "nachrichten_pro_stunde": self.vc.nachrichten_pro_stunde,
                 "abfragen_pro_stunde": self.vc.abfragen_pro_stunde, "runden_max": self.vc.runden_max,
                 "partner": partner}
 
-    def _benutzt(self):
-        self.genutzt_bis = time.time() + GENUTZT_S
+    def _benutzt(self, was: str):
+        self.genutzt_bis, self._uebertragung = time.time() + GENUTZT_S, was
 
-    def _faden_merken(self, faden: str, partner: str, ende: bool):
+    def _faden_merken(self, faden: str, partner: str, ende: bool, richtung: str, runde: int, text: str):
         jetzt = time.time()
         self._faeden = {f: v for f, v in self._faeden.items() if jetzt - v["ts"] < GESPRAECH_S}
-        self._faeden[faden] = {"partner": partner, "ts": jetzt, "ende": bool(ende)}
+        self._faeden[faden] = {"partner": partner, "ts": jetzt, "ende": bool(ende), "richtung": richtung,
+                               "runde": runde, "text": kurz(text)}
 
     def gespraeche(self, jetzt: float | None = None) -> list[str]:
         """Partner, mit denen gerade ein Gespräch läuft: offener Faden mit einer Nachricht aus den letzten
         ``GESPRAECH_S`` Sekunden – solange denkt in der Regel einer der beiden Geister gerade an seiner Antwort."""
         jetzt = time.time() if jetzt is None else jetzt
-        return sorted({v["partner"] for v in self._faeden.values() if not v["ende"] and jetzt - v["ts"] < GESPRAECH_S})
+        return sorted({v["partner"] for v in self._offene(jetzt)})
+
+    def _offene(self, jetzt: float) -> list[dict]:
+        return [v for v in self._faeden.values() if not v["ende"] and jetzt - v["ts"] < GESPRAECH_S]
+
+    def _gespraeche_kurz(self, jetzt: float) -> list[dict]:
+        """Je offenem Gespräch die letzte Nachricht, neueste zuerst (Kurzfassung am Symbol in der Kopfzeile)."""
+        return [{"partner": v["partner"], "richtung": v["richtung"], "runde": v["runde"], "runden_max": self.vc.runden_max,
+                 "text": v["text"], "vor_s": max(0, round(jetzt - v["ts"]))}
+                for v in sorted(self._offene(jetzt), key=lambda v: -v["ts"])[:5]]
 
     def _grenze_pruefen(self, partner: str, art: str, richtung: str):
         maximum = self.vc.nachrichten_pro_stunde if art == "nachricht" else self.vc.abfragen_pro_stunde
@@ -352,11 +366,11 @@ class Verbund:
         ende = bool(ende) or runde >= self.vc.runden_max
         daten = {"id": nid, "text": text, "faden": faden, "runde": runde, "antwort_auf": antwort_auf or None,
                  "ende": ende}
-        self._benutzt()
+        self._benutzt(f"Nachricht an {name}")
         await self.anfrage(name, "nachricht", daten)
         eintrag = {**daten, "ts": time.time(), "richtung": "aus", "partner": name, "art": "nachricht", "von": von}
         self.store.verbund_add(eintrag)
-        self._faden_merken(faden, name, ende)
+        self._faden_merken(faden, name, ende, "aus", runde, text)
         await self.publish("verbund.gesendet", {k: eintrag[k] for k in ("id", "text", "faden", "runde", "ende")}
                            | {"an": name})
         return {"id": nid, "faden": faden, "runde": runde, "ende": ende, "an": name}
@@ -368,7 +382,7 @@ class Verbund:
         if art not in WISSEN_ARTEN:
             raise VerbundFehler(f"Unbekannte Art {art!r} (erlaubt: {', '.join(WISSEN_ARTEN)})")
         self._grenze_pruefen(partner, "wissen", "aus")
-        self._benutzt()
+        self._benutzt(f"Wissensabfrage an {partner}")
         erg = await self.anfrage(partner, "wissen", {"art": art, "suche": str(suche or "")[:200], "name": str(name or "")[:41],
                                                      **({"faden": faden} if faden else {})})
         self.store.verbund_add({"id": neue_id(), "ts": time.time(), "richtung": "aus", "partner": partner, "art": "wissen",
@@ -456,12 +470,12 @@ class Verbund:
         antwort_auf = d.get("antwort_auf")
         antwort_auf = antwort_auf if isinstance(antwort_auf, str) and ID_MUSTER.match(antwort_auf) else None
         self._grenze_pruefen(partner, "nachricht", "ein")
-        self._benutzt()
+        self._benutzt(f"Nachricht von {partner}")
         ende = bool(d.get("ende")) or runde >= self.vc.runden_max
         eintrag = {"id": nid, "ts": time.time(), "richtung": "ein", "partner": partner, "art": "nachricht",
                    "text": text, "faden": faden, "runde": runde, "antwort_auf": antwort_auf, "ende": ende}
         self.store.verbund_add(eintrag)
-        self._faden_merken(faden, partner, ende)
+        self._faden_merken(faden, partner, ende, "ein", runde, text)
         await self.publish("verbund.nachricht", {"id": nid, "von": partner, "text": text, "faden": faden, "runde": runde,
                                                  "antwort_auf": antwort_auf, "ende": ende,
                                                  "runden_max": self.vc.runden_max})
@@ -472,7 +486,7 @@ class Verbund:
         if art not in WISSEN_ARTEN:
             raise VerbundFehler(f"Unbekannte Art {art!r}")
         self._grenze_pruefen(partner, "wissen", "ein")
-        self._benutzt()
+        self._benutzt(f"Wissensabfrage von {partner}")
         erg = self.wissen(art, {"suche": str(d.get("suche") or "")[:200], "name": str(d.get("name") or "")[:41]})
         self.store.verbund_add({"id": neue_id(), "ts": time.time(), "richtung": "ein", "partner": partner, "art": "wissen",
                                 "text": _wissen_text(art, d.get("suche"), d.get("name"), erg),

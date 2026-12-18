@@ -111,6 +111,10 @@ def test_gespraech_hin_und_zurueck(paar):
     assert status["partner"][0]["erreichbar"] is True and status["genutzt"]
     # Anzeige „Gespräch läuft“ (Kopfzeilen-Symbol): offener Faden mit frischer Nachricht – auf beiden Seiten
     assert status["gespraech"] == ["ARIS"] and aris.verbund.status()["gespraech"] == ["Kyma"]
+    # … mit Kurzfassung der letzten Nachricht für den Mouse-Over
+    assert status["aktivitaet"]["uebertragung"] == "Nachricht von ARIS"
+    [g] = status["aktivitaet"]["gespraeche"]
+    assert (g["partner"], g["richtung"], g["runde"], g["runden_max"], g["text"]) == ("ARIS", "ein", 2, 6, "Wie man Bilder findet.")
     lauf(_mit(kyma, kyma.verbund.senden("", "Danke, bis bald.", antwort_auf=zurueck["id"], ende=True)))
     assert kyma.verbund.status()["gespraech"] == [] and aris.verbund.status()["gespraech"] == []
     lauf(_mit(kyma, kyma.verbund.senden("ARIS", "Noch etwas?")))

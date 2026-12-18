@@ -225,7 +225,7 @@ class Schule:
 
     async def _llm(self, prompt: str) -> str:
         for _ in range(2):                       # denkende Modelle: leere Antwort bei Längenabbruch einmal wiederholen
-            r = await self.llm.chat([{"role": "user", "content": prompt}], max_tokens=8000)
+            r = await self.llm.chat([{"role": "user", "content": prompt}], max_tokens=8000, wer="Schule")
             text = str(r.get("content") or "")
             if text.strip() or r.get("stop_reason") != "length":
                 return text

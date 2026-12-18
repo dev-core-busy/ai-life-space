@@ -202,9 +202,11 @@ def test_abgeschaltetes_internet_sperrt_abruf_und_suche(tmp_path, server):
     for aufruf in (lambda: px.fetch("s1", server + "/seite"), lambda: px.search("s1", "test")):
         with pytest.raises(InternetError, match="abgeschaltet"):
             run(aufruf())
-    assert px.kurzstatus() == {"aktiv": False, "genutzt": False, "gestoert": False}
+    ruhe = {"anzahl": 0, "laufend": [], "zuletzt": None}
+    assert px.kurzstatus() == {"aktiv": False, "genutzt": False, "aktivitaet": ruhe, "gestoert": False}
     px.cfg.aktiv = True
-    assert run(px.search("s1", "test")) and px.kurzstatus()["genutzt"] and px.laufend == 0
+    assert run(px.search("s1", "test")) and px.kurzstatus()["genutzt"] and px.nutzung.anzahl == 0
+    assert px.kurzstatus()["aktivitaet"]["zuletzt"] == {"wer": "s1", "was": "sucht „test“", "dauer_s": 0}
 
 
 def test_verbindungsfehler_in_folge_gelten_als_stoerung(tmp_path, server):
@@ -214,7 +216,8 @@ def test_verbindungsfehler_in_folge_gelten_als_stoerung(tmp_path, server):
             assert not px.kurzstatus()["gestoert"]
             with pytest.raises(InternetError):
                 await px.fetch("s1", "http://127.0.0.1:9/zu")        # dort lauscht nichts
-        assert px.kurzstatus()["gestoert"] and px.laufend == 0
+        assert px.kurzstatus()["gestoert"] and px.nutzung.anzahl == 0
+        assert px.kurzstatus()["aktivitaet"]["zuletzt"]["was"] == "liest 127.0.0.1"      # ohne Pfad
         await px.fetch("s1", server + "/seite")
         assert not px.kurzstatus()["gestoert"]
     run(go())

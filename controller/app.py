@@ -1030,7 +1030,8 @@ class Controller:
         vorrang = bool(params.get("vorrang")) and self.approvals.anwesend()
         try:
             result = await self.llm.chat(params.get("messages"), params.get("tools"),
-                                         params.get("max_tokens"), on_delta if stream else None, vorrang=vorrang)
+                                         params.get("max_tokens"), on_delta if stream else None, vorrang=vorrang,
+                                         wer=ctx.script)
         except ValueError as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
         except RateLimitExceeded as exc:
@@ -1764,7 +1765,8 @@ class Controller:
     async def _a_llm_test(self, ctx, params):
         prompt = str(params.get("prompt") or "Antworte nur mit: OK")
         try:
-            r = await self.llm.chat([{"role": "user", "content": prompt}], max_tokens=params.get("max_tokens"))
+            r = await self.llm.chat([{"role": "user", "content": prompt}], max_tokens=params.get("max_tokens"),
+                                    wer="Verbindungstest")
         except (LLMError, ValueError) as exc:
             raise _err(exc, protocol.UPSTREAM_ERROR) from exc
         return {"antwort": r["content"].strip(), "usage": r["usage"], "stop_reason": r["stop_reason"],
