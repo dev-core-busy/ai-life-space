@@ -79,6 +79,7 @@ class InternetConfig:
     interne_ausnahmen: list[str] = field(default_factory=list)   # Rechnername, Adresse oder Netz
     suche_anbieter: str = "searxng"              # searxng (eigene Instanz) | brave | wikipedia
     suche_sprache: str = "de"                    # wikipedia: Sprachversion
+    wikipedia_kontakt: str = ""                  # Webadresse oder E-Mail, geht nur an *.wikipedia.org (dort verlangt)
     suche_url: str = "http://searxng:8080"       # searxng: Basis-URL der Instanz (Compose-Dienst)
     suche_key: str = ""                          # brave: API-Key (secrets.toml)
     # Ehrliche Kennung als automatisierter Abruf (keine Browser-Tarnung; z. B. von Wikimedia verlangt)
@@ -89,6 +90,9 @@ class InternetConfig:
             raise ValueError("internet.bei_bewertungsfehler muss blockieren oder erlauben sein")
         if self.suche_anbieter not in SEARCH_PROVIDERS:
             raise ValueError(f"internet.suche_anbieter muss {', '.join(SEARCH_PROVIDERS)} sein")
+        self.wikipedia_kontakt = (self.wikipedia_kontakt or "").strip()
+        if self.wikipedia_kontakt and not re.fullmatch(r"(https?://|[\w.+-]+@)[\w./~%+-]+", self.wikipedia_kontakt, re.ASCII):
+            raise ValueError("internet.wikipedia_kontakt muss eine Webadresse oder E-Mail-Adresse sein")
         netz.netze(self.gesperrte_netze)
         netz.ausnahmen(self.interne_ausnahmen)
 
@@ -431,6 +435,13 @@ class InternetProxy:
             return {"domain": domain, "urteil": urteil, "quelle": "ki-fehler",
                     "begruendung": f"KI-Bewertung nicht möglich: {exc}"[:500]}
 
+    def _wikipedia_kennung(self, url: str) -> dict:
+        """Wikipedia lehnt automatische Abrufe ohne Kontaktangabe ab (HTTP 403). Alle anderen bekommen sie nie zu sehen."""
+        u = urlsplit(url)
+        if not self.cfg.wikipedia_kontakt or u.scheme != "https" or not (u.hostname or "").endswith(".wikipedia.org"):
+            return {}
+        return {"User-Agent": f"ai-life-space/1.0 ({self.cfg.wikipedia_kontakt}; automatisierter KI-Agent) python-httpx"}
+
     # -- Abruf --------------------------------------------------------------
     def _log(self, script, url, domain, status, quelle, begr, http_status=None, size=None, started=None):
         self._q("INSERT INTO internet_log (ts, script, url, domain, status, quelle, begruendung, http_status, "
@@ -474,7 +485,10 @@ class InternetProxy:
                 self._log(script, current, domain, "BLOCKIERT", v["quelle"], v["begruendung"], started=started)
                 raise Blocked(domain, v["quelle"], v["begruendung"])
             try:
-                req = self.aussen().build_request(method, current, headers=headers or None,
+                kopf = dict(headers or {})
+                if not any(k.lower() == "user-agent" for k in kopf):
+                    kopf |= self._wikipedia_kennung(current)          # je Station neu: geht bei Weiterleitungen nicht mit
+                req = self.aussen().build_request(method, current, headers=kopf or None,
                                                   content=data.encode() if isinstance(data, str) else None,
                                                   json=json_body)
                 resp = await self.aussen().send(req, stream=True)
@@ -569,12 +583,17 @@ class InternetProxy:
                     r = await self.client().get(self.cfg.suche_url.rstrip("/") + "/search",
                                                 params={"q": query, "format": "json"})
                     r.raise_for_status()
+                    antwort = r.json()
                     items = [{"titel": x.get("title", ""), "url": x.get("url", ""), "auszug": x.get("content", "")}
-                             for x in r.json().get("results", [])]
+                             for x in antwort.get("results", [])]
+                    abgewiesen = ", ".join(f"{e[0]}: {e[1]}" for e in antwort.get("unresponsive_engines") or [])
+                    if not items and abgewiesen:         # „0 Treffer“ hieße fälschlich: dazu gibt es nichts
+                        raise InternetError(f"alle Suchmaschinen weisen ab: {abgewiesen}")
                 except (httpx.HTTPError, InternetError, ValueError) as exc:
                     # Eigene SearXNG-Instanz nicht erreichbar → offizielle Wikipedia-Such-API als Ersatz
                     self._log(script, f"suche:searxng:{query}", None, "FEHLER", "suche",
-                              f"SearXNG nicht verfügbar ({type(exc).__name__}) – Ersatz: Wikipedia", started=started)
+                              f"SearXNG nicht verfügbar ({exc if isinstance(exc, InternetError) else type(exc).__name__}) "
+                              "– Ersatz: Wikipedia", started=started)
                     p = "wikipedia"
                     items = await self._wikipedia(query, anzahl)
         except httpx.HTTPError as exc:
@@ -591,8 +610,11 @@ class InternetProxy:
         """Offizielle MediaWiki-Such-API (ohne Schlüssel)."""
         from html import unescape
         lang = re.sub(r"[^a-z]", "", self.cfg.suche_sprache.lower()) or "de"
-        r = await self.client().get(f"https://{lang}.wikipedia.org/w/api.php", params={
+        url = f"https://{lang}.wikipedia.org/w/api.php"
+        r = await self.client().get(url, headers=self._wikipedia_kennung(url), params={
             "action": "query", "list": "search", "srsearch": query, "srlimit": anzahl, "format": "json"})
+        if r.status_code == 403 and not self.cfg.wikipedia_kontakt:
+            raise InternetError("Wikipedia lehnt Abrufe ohne Kontaktangabe ab (Konfiguration → Internet)")
         r.raise_for_status()
         return [{"titel": t["title"], "url": f"https://{lang}.wikipedia.org/wiki/{quote_plus(t['title'].replace(' ', '_'), safe='_')}",
                  "auszug": unescape(re.sub(r"<[^>]+>", "", t.get("snippet", "")))}

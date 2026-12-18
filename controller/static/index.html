@@ -644,6 +644,7 @@
           <label>Timeout (s)</label><input name="timeout" type="number" min="1">
           <label>Suchanbieter</label><select name="suche_anbieter"><option value="searxng">SearXNG (eigene Instanz)</option><option value="brave">Brave Search</option><option value="wikipedia">Wikipedia (offizielle API)</option></select>
           <label>SearXNG-URL</label><input name="suche_url" placeholder="http://searxng:8080">
+          <label>Kontakt für Wikipedia</label><input name="wikipedia_kontakt" placeholder="https://… oder E-Mail">
           <label>Brave-API-Key</label><input name="suche_key" type="password" placeholder="leer = unverändert">
         </form>
         <div class="row" style="margin-top:12px"><button class="btn primary" id="in-save">Speichern</button><span class="muted" id="in-key"></span></div>
@@ -1887,6 +1888,7 @@ const HINWEISE = {
     max_bytes: "Größte Antwort, die der Proxy an ein Skript weitergibt. Größere Downloads werden mit einer Fehlermeldung abgebrochen – das schützt Arbeitsspeicher und Kontingente.",
     timeout: "Höchstdauer einer einzelnen Anfrage ins Internet in Sekunden. Danach bekommt das Skript eine Fehlermeldung statt einer Antwort.",
     suche_anbieter: "Woher die Websuche der Skripte ihre Ergebnisse holt. Empfohlen ist die eigene SearXNG-Instanz (im Compose enthalten, ohne Konto); Wikipedia ist ein Ersatz, der nur Artikel findet.",
+    wikipedia_kontakt: "Webadresse oder E-Mail, unter der du erreichbar bist. Wikipedia lehnt automatische Abrufe ohne diese Angabe ab; sie geht nur an Wikipedia, an keine andere Seite.",
     suche_url: "Adresse der SearXNG-Instanz, nur beim Suchanbieter SearXNG nötig. Im Docker-Betrieb ist das der interne Dienst http://searxng:8080.",
     suche_key: "Zugangsschlüssel für die Brave Search API, nur beim Suchanbieter Brave nötig. Leer lassen = der gespeicherte Schlüssel bleibt unverändert.",
   },

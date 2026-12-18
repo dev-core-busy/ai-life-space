@@ -161,6 +161,9 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Websuche mit Ersatz (0.11.51):** Weisen alle Suchmaschinen hinter SearXNG die Anfrage ab, sucht der Proxy bei Wikipedia,
+  statt „0 Treffer“ zu melden; der Grund steht im Internet-Verlauf. Wikipedia verlangt dafür eine Kontaktangabe
+  (Konfiguration → Internet → Kontakt für Wikipedia). Sie geht nur an Wikipedia.
 - **Schutz vor Schadsoftware, Stufe 3 (0.11.50):** Ein Netzfilter sperrt dem ganzen Container das interne Netz samt Rechner,
   außer zu freigegebenen Zielen. Er gilt auch, wenn der Controller selbst übernommen würde: Gesetzt wird er vor dessen Start,
   das Recht zum Ändern ist danach weg, und die Freigaben stehen in `.env` auf dem Rechner. Abgewiesene Versuche zeigt die

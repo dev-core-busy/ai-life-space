@@ -262,3 +262,61 @@ def test_searxng_falls_back_to_wikipedia(tmp_path):
     px._http = httpx.AsyncClient(transport=httpx.MockTransport(antwort))
     assert run(px.search("s1", "Linux"))[0]["titel"] == "Linux"
     assert any("Ersatz: Wikipedia" in (h["begruendung"] or "") for h in px.history())
+
+
+def _mit_antworten(px, antwort):
+    import httpx
+    px._http = httpx.AsyncClient(transport=httpx.MockTransport(antwort), headers={"User-Agent": px.cfg.user_agent})
+    px._aussen = httpx.AsyncClient(transport=httpx.MockTransport(antwort), headers={"User-Agent": px.cfg.user_agent})
+
+    async def oeffentlich(host, port):
+        return ["93.184.215.14"]
+    px.waechter.adressen = oeffentlich
+
+
+def test_alle_suchmaschinen_weisen_ab(tmp_path):
+    """Abgewiesen ist nicht dasselbe wie nichts gefunden: dann sucht Wikipedia, und der Verlauf nennt den Grund."""
+    import httpx
+    abgewiesen, wikipedia = [["eine", "CAPTCHA"]], [200]
+
+    def antwort(request):
+        if "wikipedia" in request.url.host:
+            return httpx.Response(wikipedia[0], json={"query": {"search": [{"title": "Welle", "snippet": ""}]}})
+        return httpx.Response(200, json={"results": [], "unresponsive_engines": abgewiesen})
+    px = proxy(tmp_path)
+    _mit_antworten(px, antwort)
+    assert run(px.search("s1", "Wellen"))[0]["titel"] == "Welle"
+    assert any("eine: CAPTCHA" in (h["begruendung"] or "") for h in px.history())
+    wikipedia[0] = 403
+    with pytest.raises(InternetError, match="Kontaktangabe"):
+        run(px.search("s1", "Wellen"))
+    abgewiesen.clear()
+    assert run(px.search("s1", "Wellen")) == []               # wirklich nichts gefunden
+
+
+def test_kontakt_geht_nur_an_wikipedia(tmp_path):
+    import httpx
+    gesehen = {}
+
+    def antwort(request):
+        gesehen[str(request.url.copy_with(query=None))] = request.headers.get_list("user-agent")
+        if request.url.path == "/weiter":
+            return httpx.Response(302, headers={"location": "https://andere.example/ziel"})
+        return httpx.Response(200, json={"query": {"search": []}})
+    px = proxy(tmp_path, suche_anbieter="wikipedia", wikipedia_kontakt="https://projekt.example/x")
+    _mit_antworten(px, antwort)
+    run(px.search("s1", "Wellen"))
+    for url in ("https://de.wikipedia.org/weiter", "http://de.wikipedia.org/offen", "https://wikipedia.org.boese.example/a"):
+        run(px.fetch("s1", url))
+    mit = {u for u, ua in gesehen.items() if "projekt.example" in ua[0]}
+    assert mit == {"https://de.wikipedia.org/w/api.php", "https://de.wikipedia.org/weiter"}
+    assert len(gesehen) == 5 and all(len(ua) == 1 for ua in gesehen.values())
+    run(px.fetch("s1", "https://de.wikipedia.org/eigene", headers={"user-agent": "eigen"}))
+    assert gesehen["https://de.wikipedia.org/eigene"] == ["eigen"]
+
+
+@pytest.mark.parametrize("wert", ["kein kontakt", "https://x.example/\r\nX-Boese: 1", "a@b.example) (", "ftp://x"])
+def test_unbrauchbarer_kontakt(wert):
+    with pytest.raises(ValueError, match="wikipedia_kontakt"):
+        InternetConfig(wikipedia_kontakt=wert)
+    assert InternetConfig(wikipedia_kontakt=" mail@x.example ").wikipedia_kontakt == "mail@x.example"

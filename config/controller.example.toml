@@ -76,6 +76,7 @@ interne_ausnahmen = []              # Rechnername, Adresse oder Netz, das Skript
 # springt die offizielle Wikipedia-Such-API ein. brave: Key in secrets.toml [internet] suche_key.
 suche_anbieter = "searxng"          # searxng | brave | wikipedia
 suche_url = "http://searxng:8080"   # nur searxng
+wikipedia_kontakt = ""              # Webadresse oder E-Mail; Wikipedia verlangt sie, sonst Fehler 403 (geht nur dorthin)
 
 # --------------------------------------------------------------------------- Hardware
 # Jedes Gerät ist standardmäßig aus. quelle = "sim" simuliert das Gerät (ohne Hardware).
