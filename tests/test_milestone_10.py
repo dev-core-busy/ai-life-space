@@ -172,6 +172,69 @@ def test_revive_keeps_autostart_scripts_alive(make_config, controller_factory):
         admin.close()
 
 
+@needs_bwrap
+def test_dauerlaeufer_der_sich_gleich_beendet_wird_nicht_endlos_belebt(make_config, controller_factory):
+    """Live: sechs Skripte starteten alle 5 Minuten, taten nichts und beendeten sich."""
+    import os
+    cfg = make_config()
+    d = cfg.life_space_dir / "leerlauf"
+    d.mkdir()
+    (d / "main.sh").write_text("true\n")
+    (d / "skript.yaml").write_text("autostart: true\n")
+    rc = controller_factory(cfg)
+    sb = rc.controller.sandbox
+
+    def fertig():
+        while sb.runs["leerlauf"].running:
+            time.sleep(0.05)
+        time.sleep(0.1)
+    fertig()
+    belebt = []
+    for _ in range(5):
+        belebt += rc.run(sb.revive(pause_s=0))
+        fertig()
+    assert belebt == ["leerlauf"] * 2 and sb.leerlauf("leerlauf")                 # drei Versuche, dann Ruhe
+    assert "nicht mehr laufend neu gestartet" in sb.tail_log("leerlauf", 50)
+    assert rc.controller.lebenszyklus.befund("leerlauf", 0, time.time()).startswith("leerlauf")
+    spaeter = time.time() + 5
+    (d / "main.sh").write_text("sleep 60\n")
+    os.utime(d / "main.sh", (spaeter, spaeter))
+    assert rc.run(sb.revive(pause_s=0)) == ["leerlauf"]                           # geändert: neuer Versuch
+
+
+@needs_bwrap
+def test_ereignis_waehrend_der_arbeit_geht_nicht_verloren(make_config, controller_factory):
+    cfg = make_config()
+    for name in ("haken_selbst", "haken_werk"):
+        d = cfg.life_space_dir / name
+        d.mkdir()
+        (d / "main.py").write_text("import time, lifespace\nn = lifespace.events.trigger()['data']['n']\ntime.sleep(0.5)\n"
+                                   "open('gesehen.txt', 'a').write(f'{n} ')\n")
+        (d / "skript.yaml").write_text("ausloeser: [haken.*]\n")
+    rc = controller_factory(cfg)
+    ctl = rc.controller
+
+    def gesehen(name):
+        p = cfg.life_space_dir / name / "gesehen.txt"
+        return p.read_text().split() if p.exists() else []
+    ctl.store.herkunft_setzen("haken_selbst", "selbst", "geist", "")
+    for n in range(3):
+        rc.run(ctl.events.publish("haken.zug", {"n": n}, von="controller"))
+    ende = time.time() + 15
+    while time.time() < ende and len(gesehen("haken_selbst")) < 3:
+        time.sleep(0.1)
+    assert gesehen("haken_selbst") == ["0", "1", "2"]                             # eins nach dem anderen
+    assert gesehen("haken_werk") == ["0"]                                         # Werksstand: Auslassen ist gewollt
+
+
+def test_leeres_programm():
+    from controller.manifest import leeres_programm
+    for leer in ("", "\n# nur ein Kommentar\n", '"""Doku"""\n', "pass\n"):
+        assert leeres_programm(leer)
+    for voll in ("print(1)", "import os", "def ("):
+        assert not leeres_programm(voll)
+
+
 def test_next_cron_run():
     from datetime import datetime
     from controller.cron import naechster, parse

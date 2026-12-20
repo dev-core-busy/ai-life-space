@@ -8,6 +8,8 @@ Lebenszyklus:
 Befunde (gemessen vom Controller, nicht von Skripten gemeldet):
   kaputt       ``ABSTURZ_MAX`` Abstürze in 24 h, oder viele fehlgeschlagene Controller-Aufrufe
   unruhig      hochgerechnet mehr als ``UNRUHIG_AUFRUFE`` Controller-Aufrufe am Tag (Schleife ohne Pause)
+  leer         die Startdatei enthält kein Programm
+  leerlauf     als Dauerläufer eingetragen, beendet sich aber nach jedem Start gleich wieder
   wirkungslos  ``WIRKUNGSLOS_S`` lang nichts bewirkt: kein Ereignis, das ein anderes Skript empfangen hat, keine
                Ausgabe an den Menschen (``dialog.*``), kein Lautsprecher, keine Leinwand, kein Verbund, kein Skript
 
@@ -30,6 +32,9 @@ import shutil
 import time
 from collections import deque
 from pathlib import Path
+
+from .manifest import leeres_programm
+from .sandbox import SandboxError
 
 log = logging.getLogger(__name__)
 
@@ -96,6 +101,16 @@ class Lebenszyklus:
     # -- Befund ---------------------------------------------------------------
     def befund(self, name: str, bezug: float, wirkung: float | None, jetzt: float | None = None) -> str:
         jetzt = jetzt or time.time()
+        if self.sandbox:
+            try:
+                datei = self.sandbox.manifest(name).einstiegspunkt
+                if datei.endswith(".py") and leeres_programm((self.cfg.life_space_dir / name / datei).read_text(errors="replace")):
+                    return f"leer: {datei} enthält kein Programm"
+            except (OSError, SandboxError):
+                pass
+            if self.sandbox.leerlauf(name):
+                return ("leerlauf: als Dauerläufer (autostart) eingetragen, beendet sich aber nach jedem Start gleich wieder – "
+                        "besser per ausloeser auf ein Ereignis starten")
         seit = max(bezug, jetzt - 24 * 3600)
         n = sum(1 for t in self.abstuerze.get(name, ()) if t >= seit)
         if n >= ABSTURZ_MAX:

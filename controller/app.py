@@ -65,6 +65,7 @@ class Controller:
         self.cfg = cfg
         self._stopping = False
         self._ereignisstarts: dict[str, deque] = {}
+        self._wartende_ereignisse: dict[str, deque] = {}        # kamen, während das Skript noch arbeitete
         self._llm_laufend: dict[tuple, asyncio.Future] = {}   # (Verbindung, Anfrage) → laufender LLM-Aufruf eines Skripts
         self._llm_abgebrochen: set[tuple] = set()
         self.live_wecker: set[asyncio.Event] = set()          # offene Oberflächen (web.py, /api/live)
@@ -266,6 +267,10 @@ class Controller:
             self.lebenszyklus.absturz(name)
         await self.events.publish("skript.beendet", {"name": name, "returncode": returncode,
                                                      "manuell": manuell}, von="controller")
+        if manuell or returncode != 0:             # gestoppt oder abgestürzt: nichts nachholen
+            self._wartende_ereignisse.pop(name, None)
+        else:
+            await self._wartendes_ereignis(name)
 
     EREIGNISSTARTS_MAX = 20            # je Skript in EREIGNISSTARTS_FENSTER_S – Schutz vor Ereignisketten
     EREIGNISSTARTS_FENSTER_S = 600
@@ -338,29 +343,56 @@ class Controller:
                 continue            # ein Skript startet sich nicht selbst über eigene Ereignisse
             if event["topic"].startswith("skript.") and daten.get("name") == name:
                 continue            # … auch nicht über Controller-Meldungen über sich selbst (Ende → Neustart)
-            run, st = self.sandbox.runs.get(name), self.sandbox.states.get(name)
-            if (run and run.running) or (st and st.manually_stopped):
+            st = self.sandbox.states.get(name)
+            if st and st.manually_stopped:
                 continue
             try:
                 mf = self.sandbox.manifest(name)
             except SandboxError:
                 continue
             if any(topic_matches(p, event["topic"]) for p in mf.ausloeser):
-                starts = self._ereignisstarts.setdefault(name, deque())
-                while starts and time.time() - starts[0] > self.EREIGNISSTARTS_FENSTER_S:
-                    starts.popleft()
-                if len(starts) >= self.EREIGNISSTARTS_MAX:
-                    log.warning("Auslöser %s für %s: mehr als %d Starts in %d s – ausgelassen", event["topic"], name,
-                                self.EREIGNISSTARTS_MAX, self.EREIGNISSTARTS_FENSTER_S)
-                    continue
-                starts.append(time.time())
-                try:
-                    await self.sandbox.start(name, env={
-                        "LIFESPACE_ANLASS": "ereignis",
-                        "LIFESPACE_EVENT": json.dumps(event, ensure_ascii=False, default=str)})
-                    log.info("Skript %s durch Ereignis %s gestartet", name, event["topic"])
-                except SandboxError as exc:
-                    log.warning("Auslöser %s für %s: %s", event["topic"], name, exc)
+                await self._durch_ereignis(name, mf, event)
+
+    EREIGNISSE_WARTEND = 5             # so viele merkt sich der Controller je Skript, solange es noch am vorigen arbeitet
+    EREIGNIS_VERFALL_S = 120
+
+    async def _durch_ereignis(self, name: str, mf, event: dict):
+        run = self.sandbox.runs.get(name)
+        if run and run.running:
+            # Nur selbst entwickelte, reine Ereignis-Skripte: Dauerläufer hören selbst zu, und beim Werksstand
+            # (neugier, reflexion) ist das Auslassen gewollt – jede Anregung nachzuholen kostete nur Tokens.
+            if not mf.autostart and (self.store.herkunft().get(name) or {}).get("art") == "selbst":
+                self._wartende_ereignisse.setdefault(name, deque(maxlen=self.EREIGNISSE_WARTEND)).append(event)
+            return
+        starts = self._ereignisstarts.setdefault(name, deque())
+        while starts and time.time() - starts[0] > self.EREIGNISSTARTS_FENSTER_S:
+            starts.popleft()
+        if len(starts) >= self.EREIGNISSTARTS_MAX:
+            log.warning("Auslöser %s für %s: mehr als %d Starts in %d s – ausgelassen", event["topic"], name,
+                        self.EREIGNISSTARTS_MAX, self.EREIGNISSTARTS_FENSTER_S)
+            return
+        starts.append(time.time())
+        try:
+            await self.sandbox.start(name, env={
+                "LIFESPACE_ANLASS": "ereignis",
+                "LIFESPACE_EVENT": json.dumps(event, ensure_ascii=False, default=str)})
+            log.info("Skript %s durch Ereignis %s gestartet", name, event["topic"])
+        except SandboxError as exc:
+            log.warning("Auslöser %s für %s: %s", event["topic"], name, exc)
+
+    async def _wartendes_ereignis(self, name: str):
+        """Das Skript ist fertig: das nächste Ereignis, das während seiner Arbeit kam."""
+        warten = self._wartende_ereignisse.get(name)
+        while warten:
+            event = warten.popleft()
+            if time.time() - float(event.get("ts") or 0) > self.EREIGNIS_VERFALL_S or self._start_block():
+                continue
+            try:
+                mf = self.sandbox.manifest(name)
+            except SandboxError:
+                return
+            if not mf.autostart and any(topic_matches(p, event["topic"]) for p in mf.ausloeser):
+                return await self._durch_ereignis(name, mf, event)
 
     async def _scheduler(self):
         """Startet Skripte zu den Zeiten aus ``zeitplan`` (Prüfung zu jeder vollen Minute)."""
@@ -893,7 +925,7 @@ class Controller:
 
         import yaml
 
-        from .manifest import NAME_RE
+        from .manifest import NAME_RE, leeres_programm
         from .optimizer import _safe_rel
 
         name = str(params.get("name") or "")
@@ -928,6 +960,9 @@ class Controller:
                 manifest.update({"autostart": True, "neustart": manifest.get("neustart") or "bei_fehler"})
             (folder / "skript.yaml").write_text(yaml.safe_dump(manifest, allow_unicode=True, sort_keys=False))
             mf = self.sandbox.manifest(name)
+            start = folder / mf.einstiegspunkt
+            if start.suffix == ".py" and leeres_programm(start.read_text()):
+                raise RpcError(protocol.INVALID_PARAMS, f"{mf.einstiegspunkt} enthält kein Programm")
         except (RpcError, SandboxError) as exc:
             _sh.rmtree(folder, ignore_errors=True)
             raise exc if isinstance(exc, RpcError) else _err(exc, protocol.INVALID_PARAMS)

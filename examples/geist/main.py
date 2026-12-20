@@ -1597,9 +1597,14 @@ offene_lernauftraege = EigeneListe([])      # Lernaufträge des laufenden Ziels 
 SKRIPT_VORLAGE = """Ein Skript läuft isoliert und erreicht alles nur über das SDK `lifespace`:
 lifespace.llm.ask(text) / llm.chat(nachrichten), lifespace.web.fetch(url)["text"], lifespace.web.search(text),
 lifespace.memory.get/set(schluessel, wert, geteilt=True), lifespace.events.publish(thema, daten) /
-subscribe(muster, handler) / wait(muster, timeout), from lifespace import kognition as kg (kg.merke(text, typ=…),
+subscribe(muster, handler) / wait(muster, timeout) – alles ohne async/await, from lifespace import kognition as kg (kg.merke(text, typ=…),
 kg.erinnere(anfrage), kg.frage_json(prompt, standard)). Kein Netz, keine Dateien außerhalb des eigenen Ordners.
-Fehler abfangen, kurz ausgeben (print), sparsam mit dem LLM umgehen."""
+Fehler abfangen, kurz ausgeben (print), sparsam mit dem LLM umgehen.
+Start: am besten per Ereignis. Mit `ausloeser` startet der Controller das Skript, sobald ein passendes Ereignis kommt;
+`lifespace.events.trigger()` liefert es als {"topic", "data", "von", "ts"}. Das Skript erledigt genau diese Aufgabe und endet;
+was es sich merken muss, legt es in lifespace.memory ab. Nur wer ohne Pause beobachten muss, läuft dauerhaft (autostart) –
+und endet dann nie. Wichtige Ereignisse: dialog.eingabe, dialog.antwort (data: text, auf, auf_ts), person.kommt,
+person.geht, ziel.erledigt, faehigkeit.gelernt, vorhaben.erreicht."""
 
 
 # Hochfrequente oder interne Ereignisse als Auslöser würden Ereignisketten ohne Limit erzeugen
@@ -1627,11 +1632,14 @@ def skript_anlegen(e: dict) -> str:
         return f"Fehler: heute schon {SKRIPTE_PRO_TAG} Skripte entwickelt – morgen wieder"
     plan = kg.frage_json(
         f"Entwickle ein neues Python-Skript namens {name}. Zweck: {e.get('zweck')}\n\n{SKRIPT_VORLAGE}\n\n"
-        "Lege fest, wann es laufen soll: dauerhaft (autostart), per Zeitplan (Cron, z. B. '0 * * * *') oder bei "
-        "Ereignissen (ausloeser, z. B. ['dialog.eingabe']). "
+        "Lege fest, wann es laufen soll, in dieser Reihenfolge: bei Ereignissen (ausloeser, z. B. ['dialog.antwort']); wenn kein "
+        "Ereignis passt, per Zeitplan (Cron, z. B. '0 * * * *'); dauerhaft (autostart) nur, wenn es ununterbrochen "
+        "beobachten muss. "
         '{"code": "…vollständiger Quelltext von main.py…", "ziel": "…", "zeitplan": "", "ausloeser": [], '
         '"autostart": false}', {})
     code = str((plan or {}).get("code") or "")
+    if not code.strip():                    # live: zwei Skripte mit leerer main.py, die alle 5 Minuten starteten
+        return "Fehler: kein Quelltext erhalten – mit engerem Zweck noch einmal versuchen"
     try:
         ast.parse(code)
     except SyntaxError as exc:
@@ -1644,7 +1652,7 @@ def skript_anlegen(e: dict) -> str:
         erlaubt = [str(a) for a in plan["ausloeser"] if auslöser_erlaubt(str(a))][:5]
         if erlaubt:
             manifest["ausloeser"] = erlaubt
-    if plan.get("autostart"):
+    if plan.get("autostart") and not manifest.get("ausloeser"):     # Ereignisse gehen vor: kein Leerlauf dazwischen
         manifest["autostart"] = True
     try:
         erg = lifespace.process.spawn(name, {"main.py": code}, manifest=manifest)
@@ -2595,7 +2603,8 @@ def skript_pruefen(k: dict):
         "Entscheide ehrlich: VERBESSERN, wenn der Zweck mir, meinem Menschen oder einem Vorhaben wirklich nützt und "
         "der Befund behebbar ist – dann liefere den vollständigen neuen Quelltext, der den Befund behebt (bei "
         "„wirkungslos“ muss das Skript etwas bewirken, das ein anderes Skript oder der Mensch tatsächlich nutzt; bei "
-        "„unruhig“ braucht es Pausen statt einer Schleife). ARCHIVIEREN, wenn der Zweck überholt ist, es nur um sich "
+        "„unruhig“ braucht es Pausen statt einer Schleife; bei „leerlauf“ liefere zusätzlich skript.yaml mit ausloeser statt "
+        "autostart, der Rest bleibt gleich). ARCHIVIEREN, wenn der Zweck überholt ist, es nur um sich "
         "selbst kreist oder ein anderes Skript dasselbe tut. Archivieren ist zurücknehmbar.\n"
         '{"entscheidung": "verbessern"|"archivieren", "begruendung": "…", '
         '"dateien": {"main.py": "…vollständiger neuer Quelltext, nur beim Verbessern…"}}', None, max_tokens=PRUEFUNG_TOKENS)

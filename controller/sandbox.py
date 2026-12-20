@@ -54,6 +54,11 @@ def laufzeit_mounts() -> list[str]:
 
 RESTART_WINDOW = 600          # Sekunden, in denen max_neustarts gezählt werden
 RESTART_DELAY_MAX = 60.0
+# Ein „Dauerläufer“, der sich nach jedem Start gleich wieder regulär beendet, ist keiner: Er wird nicht alle 5 Minuten aufs
+# Neue belebt (live: sechs Skripte, zwei davon mit leerer main.py, 1020-mal derselbe Eintrag im Gedächtnis)
+LEERLAUF_S = 60
+LEERLAUF_MAX = 3
+LEERLAUF_PAUSE_S = 24 * 3600
 
 
 class SandboxError(Exception):
@@ -83,6 +88,7 @@ class ScriptState:
     gave_up_at: float = 0.0
     manually_stopped: bool = False
     restart_pending: asyncio.Task | None = None
+    leerlaeufe: int = 0                  # so oft in Folge gleich wieder regulär beendet
 
 
 class SandboxManager:
@@ -371,8 +377,32 @@ class SandboxManager:
                 log.exception("on_exit für %s", run.name)
         if run.stopped_manually:
             return
+        self._leerlauf_zaehlen(run, mf)
         if mf.neustart == "immer" or (mf.neustart == "bei_fehler" and run.returncode != 0):
             self._schedule_restart(run.name, mf)
+
+    def _leerlauf_zaehlen(self, run: ScriptRun, mf: Manifest):
+        st = self.state(run.name)
+        if not (mf.autostart and run.returncode == 0 and run.ended - run.started < LEERLAUF_S):
+            st.leerlaeufe = 0
+            return
+        st.leerlaeufe += 1
+        if st.leerlaeufe == LEERLAUF_MAX:
+            self._log(run.name, f"{LEERLAUF_MAX}-mal gleich wieder beendet – wird nicht mehr laufend neu gestartet. Als Dauerläufer "
+                                "muss es weiterlaufen; sonst gehört ein ausloeser (Ereignis) oder zeitplan ins Manifest")
+            log.warning("Skript %s beendet sich nach jedem Start gleich wieder – keine Wiederbelebung", run.name)
+
+    def leerlauf(self, name: str) -> bool:
+        """Beendet sich nach jedem Start gleich wieder – und wurde seither nicht geändert."""
+        st, run = self.states.get(name), self.runs.get(name)
+        if not st or not run or st.leerlaeufe < LEERLAUF_MAX:
+            return False
+        try:
+            geaendert = max(p.stat().st_mtime for p in (self.cfg.life_space_dir / name).iterdir()
+                            if p.suffix in (".py", ".sh", ".yaml"))
+        except (OSError, ValueError):
+            return True
+        return geaendert <= run.started
 
     def _schedule_restart(self, name: str, mf: Manifest):
         st = self.state(name)
@@ -523,6 +553,8 @@ class SandboxManager:
                                                   (st.restart_pending and not st.restart_pending.done()))):
                 continue
             if st and st.gave_up and time.time() - st.gave_up_at < pause_s:
+                continue
+            if self.leerlauf(name) and time.time() - run.ended < LEERLAUF_PAUSE_S:
                 continue
             try:
                 if not self.manifest(name).autostart:

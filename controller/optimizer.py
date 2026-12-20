@@ -155,6 +155,9 @@ class Optimizer:
                 target.write_text(content)
             for rel in deletions:
                 (new_dir / script / rel).unlink()
+            start = old_mf.einstiegspunkt if old_mf else "main.py"
+            if any(str(r) == start and r.suffix == ".py" and manifest_mod.leeres_programm(c) for r, c in changes.items()):
+                return self._reject(script, beschreibung, dateien, f"{start} enthält kein Programm")
             try:
                 new_mf = manifest_mod.load(new_dir / script)
             except ManifestError as exc:

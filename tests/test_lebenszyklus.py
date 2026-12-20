@@ -169,6 +169,23 @@ def test_geist_archiviert_und_verwirft_kaputten_code(monkeypatch):
     assert aufrufe == []
 
 
+def test_geist_legt_skripte_mit_ausloeser_statt_dauerlauf_an(monkeypatch):
+    g = lade("geist")
+    plan = {"code": "print(1)", "ziel": "z", "ausloeser": ["dialog.antwort"], "autostart": True}
+    angelegt = []
+    monkeypatch.setattr(g.lifespace.memory, "erhoehen", lambda *a, **k: 1)
+    monkeypatch.setattr(g.kg, "frage_json", lambda *a, **k: plan)
+    monkeypatch.setattr(g.kg, "merke", lambda *a, **k: None)
+    monkeypatch.setattr(g.lifespace.process, "spawn", lambda n, d, manifest: angelegt.append(manifest) or {})
+    g.skript_anlegen({"name": "haken", "zweck": "z"})
+    assert angelegt[0]["ausloeser"] == ["dialog.antwort"] and "autostart" not in angelegt[0]
+    plan["ausloeser"] = []
+    g.skript_anlegen({"name": "dauer", "zweck": "z"})
+    assert angelegt[1]["autostart"] is True
+    plan["code"] = " "
+    assert g.skript_anlegen({"name": "leer", "zweck": "z"}).startswith("Fehler") and len(angelegt) == 2
+
+
 def test_geist_nimmt_nur_eigene_pruefungen_vom_controller_an():
     g = lade("geist")
     while not g.eingang.empty():

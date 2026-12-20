@@ -161,6 +161,10 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Skripte starten per Ereignis (0.11.60):** Neue Skripte des Geistes bekommen bevorzugt einen `ausloeser` statt Dauerlauf:
+  Das Ereignis startet sie, sie erledigen ihre Aufgabe und enden. Kommt währenddessen das nächste, wird es danach
+  zugestellt. Dauerläufer, die sich dreimal gleich wieder beenden, startet der Controller nicht mehr alle 5 Minuten neu,
+  sondern legt sie ihrem Entwickler zur Verbesserung vor. Skripte ohne Programm werden gar nicht erst angelegt.
 - **Nur deine Stimme zählt (0.11.58):** Unter Konfiguration → Hardware → Mikrofon einmal 25 Sekunden vorlesen. Danach vergleicht
   [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) jede Aufnahme mit deiner Stimme, bevor daraus Text wird: Fernseher, Videos und
   andere Menschen werden verworfen, aus gemischten Aufnahmen bleiben nur deine Stellen, und ein Satz endet auch, wenn der Fernseher

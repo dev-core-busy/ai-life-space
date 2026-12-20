@@ -23,6 +23,7 @@ Ohne Manifest gilt: Einstiegspunkt ``main.py`` oder ``main.sh``, kein Autostart,
 
 from __future__ import annotations
 
+import ast
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -38,6 +39,15 @@ _KNOWN = {"einstiegspunkt", "ziel", "messwert", "autostart", "zeitplan", "neusta
           "max_neustarts", "ausloeser", "test", "messwert_richtung", "messwert_abstand", "test_timeout", "limits"}
 LIMIT_KEYS = ("ram_mb", "cpu_s", "prozesse", "dateigroesse_mb", "nice")
 DIRECTIONS = ("hoch", "niedrig")
+
+
+def leeres_programm(code: str) -> bool:
+    """Gültiges Python, das nichts tut: leer, nur Kommentare, Docstring oder ``pass``."""
+    try:
+        return all(isinstance(k, ast.Pass) or isinstance(k, ast.Expr) and isinstance(k.value, ast.Constant)
+                   for k in ast.parse(code).body)
+    except (SyntaxError, ValueError):
+        return False                     # Syntaxfehler melden andere Prüfungen
 
 
 class ManifestError(Exception):
