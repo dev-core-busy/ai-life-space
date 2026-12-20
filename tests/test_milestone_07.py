@@ -82,7 +82,9 @@ def test_limits_applied(make_config, controller_factory):
     controller_factory(cfg)
     assert start_and_wait(cfg, "begrenzt")["returncode"] == 0
     r = json.loads((d / "limits.json").read_text())
-    assert r["ram"] == 300 * 1024 * 1024 and r["fsize"] == 5 * 1024 * 1024 and r["nice"] == 10
+    assert r["ram"] == 300 * 1024 * 1024 and r["fsize"] == 5 * 1024 * 1024
+    # nice zählt auf die eigene Priorität drauf: Die Selbstaktualisierung startet die Tests selbst schon mit nice 10
+    assert r["nice"] == min(os.nice(0) + 10, 19)
     st = start_and_wait(cfg, "schleife")                     # CPU-Limit beendet die Endlosschleife
     assert st["returncode"] != 0
 
