@@ -597,6 +597,72 @@ def test_anwesenheit_kommen_und_gehen_entprellt(anw):
     assert ("person.kommt", {"id": "p1", "bekannt": True}) not in an.schritt(True, ["p1"], 101)
 
 
+def test_abfrage_sucht_personen_nur_wenn_noetig(anw):
+    ab = anw.Abfrage()
+    # Erste Abfrage: alles und ohne Rücksicht auf den Stand des Controllers (das Skript kennt noch kein Ergebnis)
+    assert ab.parameter(False, 0) == {"personen": True, "nur_bei_aenderung": False}
+    ab.ergebnis({"personen": [], "gesichter": []}, True, [], 0)
+    assert not ab.jemand and ab.parameter(False, 3) == {"personen": True, "nur_bei_aenderung": True}
+    assert ab.parameter(True, 3)["nur_bei_aenderung"] is False                          # etwas zu bestätigen
+    assert ab.parameter(False, anw.SPAETESTENS_S)["nur_bei_aenderung"] is False         # spätestens dann doch
+    # Gesicht zu sehen: nur noch Gesichter, Personen erst nach KOERPER_S – dann auch ohne neue Veränderung
+    ab.ergebnis({"personen": [{}], "gesichter": [{}]}, True, ["p1"], 20)
+    assert ab.parameter(False, 21) == {"personen": False, "nur_bei_aenderung": True}
+    ab.ergebnis({"personen": [], "gesichter": [{}]}, False, ["p1"], 21)
+    assert ab.koerper == 1 and ab.erkannt == ["p1"]
+    assert ab.parameter(False, 20 + anw.KOERPER_S) == {"personen": True, "nur_bei_aenderung": False}
+    # Gesicht weg: sofort nach Personen suchen (abgewandt oder gegangen?)
+    ab.ergebnis({"personen": [], "gesichter": []}, False, [], 22)
+    assert ab.jemand and ab.parameter(False, 23) == {"personen": True, "nur_bei_aenderung": False}
+    ab.ergebnis({"personen": [], "gesichter": []}, True, [], 23)
+    assert not ab.jemand
+
+
+def test_bild_aenderung_bemerkt_kleines_und_uebersieht_rauschen():
+    import random
+    from controller.hardware import AENDERUNG_SCHWELLE, MOTION_H, MOTION_W, bild_aenderung, motion_score
+    z = random.Random(1)
+    leer = bytes([100] * (MOTION_W * MOTION_H))
+    rauschen = bytes(100 + z.randint(-4, 4) for _ in leer)
+    assert bild_aenderung(leer, rauschen) < AENDERUNG_SCHWELLE
+    person = bytearray(leer)                                # kleine Gestalt weit hinten: 6 × 14 Bildpunkte
+    for y in range(20, 34):
+        for x in range(30, 36):
+            person[y * MOTION_W + x] = 160
+    assert motion_score(leer, bytes(person)) < 2            # im Mittel über das ganze Bild geht sie unter
+    assert bild_aenderung(leer, bytes(person)) > AENDERUNG_SCHWELLE
+    assert bild_aenderung(leer, b"") == 255.0               # nicht vergleichbar → im Zweifel analysieren
+
+
+def test_unveraendertes_kamerabild_wird_nicht_analysiert(ctl, monkeypatch):
+    rc = ctl()
+    hw, zaehler = rc.controller.hardware, []
+    grau = {"bild": bytes([100] * 3072)}
+
+    async def schnappschuss(timeout=10.0):
+        return b"\xff\xd8\xff\xd9"
+
+    async def analysieren(jpeg, personen=True, gesichter=True):
+        zaehler.append(personen)
+        return {"personen": [], "gesichter": []}
+    monkeypatch.setattr(hw.kamera, "snapshot", schnappschuss)
+    monkeypatch.setattr(hw.kamera, "graubild", lambda: grau["bild"])
+    monkeypatch.setattr(hw.vision, "analysieren", analysieren)
+    frage = lifespace.vision.analysieren
+    assert "unveraendert" not in frage(nur_bei_aenderung=True) and len(zaehler) == 1     # noch kein Vergleichsbild
+    assert frage(nur_bei_aenderung=True)["unveraendert"] and len(zaehler) == 1
+    frage()                                                                              # ohne Wunsch immer
+    assert len(zaehler) == 2
+    # Langsame Veränderung: verglichen wird mit dem zuletzt analysierten Bild, nicht mit dem vorigen
+    for hell in (102, 104):
+        grau["bild"] = bytes([hell] * 3072)
+        assert frage(nur_bei_aenderung=True)["unveraendert"]
+    grau["bild"] = bytes([106] * 3072)
+    assert "unveraendert" not in frage(nur_bei_aenderung=True) and len(zaehler) == 3
+    grau["bild"] = None                                                                  # kein Graustufenbild → analysieren
+    assert "unveraendert" not in frage(nur_bei_aenderung=True) and len(zaehler) == 4
+
+
 def test_anwesenheit_pruefstand_liefert_messwert():
     r = subprocess.run([sys.executable, "test.py"], cwd=ROOT / "examples/anwesenheit", capture_output=True, text=True,
                        env={**os.environ, "PYTHONPATH": str(ROOT / "sdk")}, timeout=120)

@@ -714,6 +714,22 @@ def motion_score(a: bytes, b: bytes) -> float:
 
 
 MOTION_W, MOTION_H = 64, 48
+AENDERUNG_BLOCK = 8                # Kantenlänge der Bildfelder für ``bild_aenderung``
+AENDERUNG_SCHWELLE = 5.0           # ab dieser Abweichung eines Feldes gilt das Bild als verändert
+GRAU_FRISCH_S = 2.0                # ältere Graustufenbilder sagen nichts mehr über das aktuelle Bild
+
+
+def bild_aenderung(a: bytes, b: bytes) -> float:
+    """Stärkste mittlere Abweichung eines Bildfeldes (8×8 von 64×48 Graustufen).
+
+    Anders als ``motion_score`` (Mittel über das ganze Bild) fällt so auch jemand auf, der nur einen kleinen
+    Teil des Bildes einnimmt; das Rauschen der Kamera mittelt sich im Feld weg."""
+    if len(a) != MOTION_W * MOTION_H or len(b) != len(a):
+        return 255.0
+    n, summen = AENDERUNG_BLOCK, [0] * ((MOTION_W // AENDERUNG_BLOCK) * (MOTION_H // AENDERUNG_BLOCK))
+    for i, (x, y) in enumerate(zip(a, b)):
+        summen[i // MOTION_W // n * (MOTION_W // n) + i % MOTION_W // n] += abs(x - y)
+    return max(summen) / (n * n)
 
 
 class Kamera:
@@ -729,6 +745,7 @@ class Kamera:
         self._proc: asyncio.subprocess.Process | None = None
         self._last_use = 0.0
         self._prev_gray: bytes | None = None
+        self._gray_ts = 0.0
         self._last_motion = 0.0
         self.fehler = ""
         self.frames = 0
@@ -858,7 +875,11 @@ class Kamera:
             if score >= self.cfg.bewegung_schwelle and now - self._last_motion >= self.cfg.bewegung_pause_s:
                 self._last_motion = now
                 _im_hintergrund(self.on_motion(round(score, 1)))
-        self._prev_gray = gray
+        self._prev_gray, self._gray_ts = gray, time.monotonic()
+
+    def graubild(self) -> bytes | None:
+        """Aktuelles Graustufenbild (64×48) oder None, wenn keines vorliegt, das zum aktuellen Bild passt."""
+        return self._prev_gray if time.monotonic() - self._gray_ts < GRAU_FRISCH_S else None
 
     async def snapshot(self, timeout: float = 10.0) -> bytes:
         self.ensure()

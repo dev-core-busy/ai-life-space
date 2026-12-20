@@ -27,7 +27,8 @@ from .events import EventBus, EventError, matches as topic_matches
 from .gitstore import GitError, LifeSpaceGit
 from .lebenszyklus import Lebenszyklus, LebenszyklusFehler, zurueckholen
 from .lernstand import Lernstaende, LernstandError
-from .hardware import HardwareError, HardwareHub, ohne_weckwort, pcm_to_wav, weckwort_gefunden, weckwort_treffer
+from .hardware import (AENDERUNG_SCHWELLE, HardwareError, HardwareHub, bild_aenderung, ohne_weckwort, pcm_to_wav,
+                       weckwort_gefunden, weckwort_treffer)
 from .internet import Blocked, InternetError, InternetProxy
 from .ipc import CallContext, RpcError, RpcServer
 from .llm import LLMError, LLMService, RateLimitExceeded
@@ -67,6 +68,7 @@ class Controller:
         self._llm_abgebrochen: set[tuple] = set()
         self.live_wecker: set[asyncio.Event] = set()          # offene Oberflächen (web.py, /api/live)
         self.dialog_nr = 0                       # zählt jede Änderung am Gespräch
+        self._vision_stand: dict[str, bytes] = {}  # Skript → Graustufenbild der letzten Analyse (_hw_vision)
         self._dialog_stand = 0.0                 # Zeit der letzten gespeicherten Nachricht
         self._teil: dict | None = None           # Antwort, die gerade entsteht
         self._gespraech: dict | None = None      # Anzeige: gehört bzw. der Geist denkt gerade darüber nach
@@ -744,19 +746,28 @@ class Controller:
         return {"teil": self._teil, "gespraech": self._gespraechsstand(), "stand": self._dialog_stand}
 
     async def _hw_vision(self, ctx, params):
-        """Personen und Gesichter im übergebenen Bild bzw. im aktuellen Kamerabild."""
-        self._mark(ctx, "Bildanalyse")
+        """Personen und Gesichter im übergebenen Bild bzw. im aktuellen Kamerabild.
+
+        ``nur_bei_aenderung``: Hat sich das Kamerabild seit der letzten Analyse für dieses Skript nicht verändert,
+        kommt nur ``{"unveraendert": true}`` zurück – die Erkennung kostet sonst auf kleinen Rechnern einen halben Kern."""
+        grau = None
         try:
             if params.get("jpeg_base64"):
                 jpg, ts = base64.b64decode(str(params["jpeg_base64"]), validate=True), time.time()
             else:
                 self._mark(ctx, "Kamera")
                 jpg = await self.hardware.kamera.snapshot()
-                ts = self.hardware.kamera.last_ts
+                ts, grau = self.hardware.kamera.last_ts, self.hardware.kamera.graubild()
+                alt = self._vision_stand.get(ctx.script)
+                if params.get("nur_bei_aenderung") and grau and alt and bild_aenderung(alt, grau) < AENDERUNG_SCHWELLE:
+                    return {"unveraendert": True, "ts": ts}
+            self._mark(ctx, "Bildanalyse")
             out = await self.hardware.vision.analysieren(jpg, bool(params.get("personen", True)),
                                                         bool(params.get("gesichter", True)))
         except (HardwareError, VisionFehler, ValueError) as exc:
             raise self._hw(exc) from exc
+        if grau:                                   # Vergleichsbild: das zuletzt wirklich analysierte, nicht das vorige
+            self._vision_stand[ctx.script] = grau
         if params.get("bild"):
             out["jpeg_base64"] = base64.b64encode(jpg).decode()
         return {**out, "ts": ts}

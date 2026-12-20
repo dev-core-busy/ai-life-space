@@ -1,7 +1,8 @@
 """Anwesenheit – wer ist da? Personen und Gesichter vor der Kamera, ohne LLM.
 
 Dauerläufer. Fragt die Bildanalyse des Controllers (``lifespace.vision``: Personen mit YOLOX, Gesichter
-mit YuNet, Gesichtsmerkmale mit SFace) im Takt von 1–3 s ab, ordnet Gesichter bekannten Personen zu,
+mit YuNet, Gesichtsmerkmale mit SFace) im Takt von 1–3 s ab – gerechnet wird nur, wenn sich im Bild etwas
+verändert hat, und die teure Personensuche nur, wenn kein Gesicht zu sehen ist (``Abfrage``). Es ordnet Gesichter bekannten Personen zu,
 legt Unbekannte an, sobald sie mehrfach stabil zu sehen sind, und hält den Zustand aktuell.
 
 Geteiltes Gedächtnis:
@@ -37,6 +38,8 @@ PERSON_WEG_S = 90               # so lange eine erkannte Person nicht zu sehen �
 WIEDERKEHR_STILL_S = 300        # kommt jemand so kurz nach dem Gehen wieder: keine neue Meldung
 TAKT_AKTIV_S = 1.0
 TAKT_RUHIG_S = 3.0
+SPAETESTENS_S = 15              # so oft wird auch ein unverändertes Bild analysiert
+KOERPER_S = 10                  # Gesicht zu sehen: Personensuche (etwa zehnmal so teuer) nur so oft
 DA_MELDUNG_S = 60
 UNBENANNT_VERGESSEN_TAGE = 30   # nie benannte, lange nicht gesehene Gesichter löschen (Datensparsamkeit)
 
@@ -172,6 +175,32 @@ class Anwesenheit:
         return ereignisse
 
 
+class Abfrage:
+    """Was die nächste Bildanalyse leisten muss und was vom letzten Ergebnis weiter gilt – ohne Controller testbar."""
+
+    def __init__(self):
+        self.koerper = self.gesichter = 0
+        self.erkannt: list[str] = []
+        self.analysiert = self.koerper_ts = float("-inf")
+        self.koerper_offen = True              # seit der letzten Personensuche hat sich das Bild verändert
+
+    def parameter(self, dringend: bool, jetzt: float) -> dict:
+        """``dringend``: Es ist etwas zu bestätigen (jemand taucht auf, ein Unbekannter wird gerade kennengelernt)."""
+        personen = not self.gesichter or jetzt - self.koerper_ts >= KOERPER_S
+        sofort = dringend or jetzt - self.analysiert >= SPAETESTENS_S or (personen and self.koerper_offen)
+        return {"personen": personen, "nur_bei_aenderung": not sofort}
+
+    def ergebnis(self, r: dict, personen: bool, erkannt: list[str], jetzt: float):
+        self.analysiert, self.gesichter, self.erkannt = jetzt, len(r.get("gesichter") or []), erkannt
+        if personen:
+            self.koerper, self.koerper_ts = len(r.get("personen") or []), jetzt
+        self.koerper_offen = not personen
+
+    @property
+    def jemand(self) -> bool:
+        return bool(self.koerper or self.gesichter)
+
+
 # ------------------------------------------------------------------ Gedächtnis
 def laden() -> dict[str, dict]:
     out = {}
@@ -226,16 +255,18 @@ def name(zu: Zuordnung, pid) -> str:
 
 def main():
     zu = Zuordnung(laden())
-    an = Anwesenheit()
+    an, ab = Anwesenheit(), Abfrage()
     gespeichert = {pid: time.time() for pid in zu.personen}
     letzte_ladung = letzte_da = letzter_zustand = letzte_metrik = 0.0
     zustand_alt = None
     pause, fehler_alt = 5.0, ""
     print(f"Anwesenheit bereit – {len(zu.personen)} bekannte Gesichter.", flush=True)
     while True:
+        frage = ab.parameter(bool(zu.kandidaten) or (an.positiv > 0 and not an.anwesend), time.time())
         try:
-            r = lifespace.vision.analysieren()
+            r = lifespace.vision.analysieren(**frage)
         except lifespace.LifespaceError as exc:
+            ab = Abfrage()                             # nach einer Lücke gilt das letzte Ergebnis nicht weiter
             if exc.message != fehler_alt:
                 print(f"Bildanalyse nicht verfügbar: {exc.message}", flush=True)
                 fehler_alt = exc.message
@@ -250,23 +281,25 @@ def main():
             if jetzt - letzte_ladung > 30:
                 abgleichen(zu, jetzt)
                 letzte_ladung = jetzt
-            koerper, gesichter = r.get("personen") or [], r.get("gesichter") or []
-            erkannt, neu = zu.zuordnen(gesichter, jetzt)
+            neu = []
+            if not r.get("unveraendert"):
+                erkannt, neu = zu.zuordnen(r.get("gesichter") or [], jetzt)
+                ab.ergebnis(r, frage["personen"], erkannt, jetzt)
             speichern(zu, gespeichert, jetzt)
             for pid in neu:
                 lifespace.events.publish("person.neu", {"id": pid})
-            for topic, daten in an.schritt(bool(koerper or gesichter), erkannt, jetzt):
+            for topic, daten in an.schritt(ab.jemand, ab.erkannt, jetzt):
                 lifespace.events.publish(topic, {**daten, "name": name(zu, daten.get("id"))})
             personen = [{"id": pid, "name": name(zu, pid), "seit": d["seit"], "zuletzt": d["zuletzt"]}
                         for pid, d in an.da.items()]
-            zustand = {"anwesend": an.anwesend, "seit": an.seit, "koerper": len(koerper), "gesichter": len(gesichter),
+            zustand = {"anwesend": an.anwesend, "seit": an.seit, "koerper": ab.koerper, "gesichter": ab.gesichter,
                        "personen": personen}
             vergleich = {**zustand, "personen": [(p["id"], p["name"]) for p in personen]}
             if vergleich != zustand_alt or jetzt - letzter_zustand > 10:
                 lifespace.memory.set("anwesenheit", {**zustand, "aktualisiert": jetzt}, geteilt=True)
                 zustand_alt, letzter_zustand = vergleich, jetzt
             if an.anwesend and jetzt - letzte_da > DA_MELDUNG_S:
-                lifespace.events.publish("person.da", {"personen": personen, "anzahl": max(len(koerper), len(gesichter))})
+                lifespace.events.publish("person.da", {"personen": personen, "anzahl": max(ab.koerper, ab.gesichter)})
                 letzte_da = jetzt
             if jetzt - letzte_metrik > 60:
                 lifespace.memory.set("metrik:anwesenheit", {**zu.zaehler, "bekannt": len(zu.personen),

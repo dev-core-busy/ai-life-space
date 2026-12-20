@@ -306,6 +306,8 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   YuNet, Gesichtsmerkmale zum Wiedererkennen mit SFace). Die Modelle lädt der Controller beim ersten
   Gebrauch nach `data/modelle/` – nur aus festen Quellen mit SHA-256-Prüfung bzw. fester Revision.
   Während der Lautsprecher spricht, hört das Mikrofon nicht hin (keine Rückkopplung).
+  Die Bildanalyse rechnet nur, wenn sich im Bild etwas verändert hat (`nur_bei_aenderung=True`), spätestens aber
+  alle 15 s; solange ein Gesicht zu sehen ist, läuft die teure Personensuche nur alle 10 s.
   Das Skript `anwesenheit` erkennt, wer vor der Kamera ist: Unbekannte werden nach mehreren stabilen
   Sichtungen angelegt, Namen vergibt der Mensch (Seite „Geist“ → Personen) oder der Geist im Gespräch
   („Ich bin Maria“). Ereignisse `person.kommt`/`.geht`/`.neu`/`.da`; Anwesenheit vor der Kamera zählt auch

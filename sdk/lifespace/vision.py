@@ -18,9 +18,13 @@ SCHWELLE = 0.363          # Empfehlung von OpenCV für SFace; höher = strenger
 
 
 def analysieren(bild: bytes | None = None, personen: bool = True, gesichter: bool = True,
-                mit_bild: bool = False, timeout: float | None = 120) -> dict:
-    """``mit_bild``: das analysierte Kamerabild (JPEG, base64) mitliefern (``jpeg_base64``)."""
-    params = {"personen": personen, "gesichter": gesichter, "bild": mit_bild}
+                mit_bild: bool = False, timeout: float | None = 120, nur_bei_aenderung: bool = False) -> dict:
+    """``mit_bild``: das analysierte Kamerabild (JPEG, base64) mitliefern (``jpeg_base64``).
+
+    ``nur_bei_aenderung`` (nur Kamerabild): Ist seit der letzten Analyse für dieses Skript nichts im Bild passiert,
+    kommt ohne Rechenaufwand ``{"unveraendert": True, "ts"}`` zurück – dann gilt das vorige Ergebnis weiter.
+    Personen zu suchen kostet etwa das Zehnfache der Gesichtssuche: ``personen=False``, wenn Gesichter reichen."""
+    params = {"personen": personen, "gesichter": gesichter, "bild": mit_bild, "nur_bei_aenderung": nur_bei_aenderung}
     if bild is not None:
         params["jpeg_base64"] = base64.b64encode(bild).decode()
     return default_client().call("vision.analysieren", params, timeout)

@@ -24,10 +24,12 @@ from .worker import dienen
 YOLO_GROESSE = 640
 PERSON_SCHWELLE = 0.45
 GESICHT_SCHWELLE = 0.8
+THREADS = 2                     # mehr verkürzt kaum, kostet auf vielen Kernen aber doppelt so viel Rechenzeit
 
 
 class Analyse:
     def __init__(self, verzeichnis: Path):
+        cv2.setNumThreads(THREADS)
         self.finder = cv2.FaceDetectorYN.create(str(verzeichnis / "face_detection_yunet_2023mar.onnx"), "",
                                                 (320, 320), GESICHT_SCHWELLE, 0.3, 50)
         self.merkmale = cv2.FaceRecognizerSF.create(str(verzeichnis / "face_recognition_sface_2021dec.onnx"), "")
