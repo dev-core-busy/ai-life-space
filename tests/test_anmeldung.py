@@ -154,7 +154,7 @@ def test_bremse_nach_fehlversuchen(web, monkeypatch):
 GESPERRT = {
     "anmeldung.gast_entfernen", "anmeldung.gast_setzen", "anmeldung.passwort_setzen", "anmeldung.status", "config.set",
     "dialog.loeschen", "events.publish", "freigabe.entscheiden", "geist.aufraeumen", "geist.entwicklung_pruefen",
-    "geist.vorgabe_entfernen", "geist.vorgabe_setzen", "geist.vorgaben_pruefen", "geist.ziel", "git.commit",
+    "geist.vorgabe_entfernen", "gespraech.berichtigen", "geist.vorgabe_setzen", "geist.vorgaben_pruefen", "geist.ziel", "git.commit",
     "git.rollback", "internet.listen_aktualisieren", "internet.pruefen", "internet.urteil_setzen", "kamera.foto",
     "lautsprecher.sagen", "lautsprecher.stopp", "lautsprecher.testton", "lebenszyklus.pruefen", "leinwand.fehler",
     "leinwand.zustand", "llm.test", "mikrofon.test", "mikrofon.weckwort_pruefen", "mikrofon.weckwort_test",

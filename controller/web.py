@@ -55,7 +55,7 @@ LESEN: dict[str, frozenset] = {m: frozenset(p) for m, p in {
     "events.recent": (), "audit.tail": (), "freigabe.offen": (), "freigabe.liste": (),
     "internet.verlauf": (), "internet.urteile": (), "verbund.verlauf": (),
     "geist.zustand": (), "geist.vorgaben": (), "geist.einbettung": (), "memory.overview": (), "personen.liste": (),
-    "geist.innensicht": ("art",), "geist.erziehung": ("starten",), "schule.liste": (), "oberstufe.liste": (),
+    "geist.innensicht": ("art",), "gespraech.messung": (), "geist.erziehung": ("starten",), "schule.liste": (), "oberstufe.liste": (),
     "dialog.verlauf": (), "leinwand.laden": (), "leinwand.nachrichten": (),
 }.items()}
 
@@ -351,7 +351,8 @@ def create_app(controller) -> FastAPI:
 
     @app.websocket("/api/geraet")
     async def geraet(ws: WebSocket):
-        """Erste Nachricht ``{"typ": "hallo", "geraete": [...], "name": ..., "gespraech": bool}``, danach Binärrahmen
+        """Erste Nachricht ``{"typ": "hallo", "geraete": [...], "name": ..., "gespraech": bool}`` (mit ``leitung`` und
+        ``wiedergabe`` erkennt der Controller nach einem Abriss denselben Browser wieder), danach Binärrahmen
         (Ton, Bilder), ``{"typ": "fertig", "id": n}`` nach einer Wiedergabe und ``{"typ": "gespraech", "an": bool}``."""
         if not angemeldet(ws) or not _gleicher_ursprung(ws.headers):
             await ws.close(code=4401)
@@ -368,11 +369,13 @@ def create_app(controller) -> FastAPI:
                 await ws.close(code=4400)
                 return
             await browser.verbinden(verbindung, [str(g) for g in hallo["geraete"]], str(hallo.get("name") or ""),
-                                    hallo.get("gespraech") is True)
+                                    hallo.get("gespraech") is True, str(hallo.get("leitung") or ""), hallo.get("wiedergabe"))
             while True:
                 m = await ws.receive()
                 if m["type"] == "websocket.disconnect":
-                    absicht = m.get("code") in (1000, 1005)        # ausgeschaltet; 1001/1006: Seite lädt neu, Netz weg
+                    # Nur 1000 schickt der Browser beim Ausschalten. 1001: Seite lädt neu; 1005/1006: Netz weg
+                    # (uvicorn meldet auch einen harten Abriss ohne Abschied als 1005)
+                    absicht = m.get("code") == 1000
                     break
                 if m.get("bytes"):
                     browser.empfangen(verbindung, m["bytes"])

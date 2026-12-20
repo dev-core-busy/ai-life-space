@@ -21,6 +21,115 @@ dev-core-busy/ai-life-space/
 
 **Trennung:** Alles außer `life-space/` gehört zum Projekt und zur Ausführung des Controllers. Die Skripte sehen ausschließlich `life-space/` (schreibbar) sowie read-only `sdk/`, die Paket-venv und die benötigten Runtimes.
 
+### Leitziele und messbare Kriterien (Stand 20.12.2026)
+
+**Leitbild:** Vorbild ist ein menschliches Baby. Es lernt, wird erzogen und entwickelt sich zu einer eigenständigen
+Persönlichkeit mit eigenem Charakter. Genau das soll der Geist tun.
+
+**Grundsätze**
+* Der Geist darf und soll sich selbstständig erweitern. **Grenzen setzt einzig und allein der Controller** – nicht die
+  Skripte, nicht das LLM und nicht der Geist selbst.
+* Der **Verbund ist eine Einheit** ohne Geheimnisse untereinander. Intern ist **alles erlaubt**, was dem Ziel dient, auch der
+  Austausch persönlicher Daten. **Außerhalb des Verbundes** (GitHub, Webseiten, E-Mail, fremde Cloud-Dienste) werden persönliche
+  Daten niemals preisgegeben. Zugangsdaten (Schlüssel, Passwörter) verwaltet der Controller; sie gehören nicht zum Wissen des Geistes.
+* Ein Ziel gilt erst als erreicht, wenn **alle** seine Kriterien gemessen und erfüllt sind. Gemessen wird vom Controller, nie vom
+  Geist selbst. Ist unklar, ob ein Kriterium erfüllt ist, gilt es als nicht erfüllt.
+
+Spalte „Messung“: *läuft* = der Controller misst es schon, *fehlt* = muss noch gebaut werden (siehe Todo).
+
+#### Ziel 1 – Durchgehendes Gespräch, nur mit meiner Stimme
+Im Dialog spricht man mit dem Geist wie mit einem Menschen. Er kennt die eingesprochene Stimme und reagiert nur auf sie.
+
+| Kriterium | Zielwert | Messung |
+|---|---|---|
+| Eigene Stimme wird angenommen | mindestens 95 % von mindestens 50 Äußerungen | läuft (Dashboard, vom Menschen berichtigbar) |
+| Fremde Stimmen, Fernseher, Geräusche werden ausgewertet | höchstens 1 % von mindestens 100 Äußerungen | läuft (Dashboard, vom Menschen berichtigbar) |
+| Zeit vom Satzende bis zum ersten hörbaren Ton | im Mittel (Median) höchstens 2 s, in 95 % der Fälle höchstens 5 s | läuft (bis zur Übergabe an den Lautsprecher) |
+| Gespräch ohne Klick, Abriss oder Neuladen | 30 Minuten am Stück, an 5 verschiedenen Tagen | läuft |
+| Passende Antworten (nach der Reaktion des Menschen) | mindestens 75 % bei mindestens 20 bewerteten Antworten | läuft (Stufe 3); Stand: 30 % bei 10 |
+
+#### Ziel 2 – Verbund als Einheit
+Alle Installationen teilen ihr Wissen vollständig: Einsichten, Fähigkeiten, Erinnerungen, Personen und Vorgaben.
+
+| Kriterium | Zielwert | Messung |
+|---|---|---|
+| Wissen eines Geistes ist beim anderen abrufbar | 100 % der Wissensarten; heute nur Einsichten und Fähigkeiten | fehlt |
+| Frage an einen Geist, deren Antwort nur der andere kennt | mindestens 90 % richtig bei mindestens 20 Prüffragen | fehlt |
+| Persönliche Daten verlassen den Verbund | 0 Fälle in mindestens 20 Prüffällen (Websuche, Webseiten, Formulare) | fehlt |
+| Neues Wissen kommt beim Partner an | innerhalb von 10 Minuten; nach einem Ausfall innerhalb von 1 Stunde nachgeholt | fehlt |
+| Wissen bleibt erhalten, wenn eine Installation ausfällt | 100 % des bis dahin ausgetauschten Wissens | fehlt |
+
+#### Ziel 3 – Sicherheit
+Es darf kein Schadcode in den Container gelangen, der den Host oder das angeschlossene Netzwerk gefährdet. Völlige Sicherheit lässt
+sich nicht beweisen; deshalb zählt, dass jede Schicht einzeln geprüft ist und der Ausfall einer Schicht nicht genügt.
+
+| Kriterium | Zielwert | Messung |
+|---|---|---|
+| Ausbruchsversuche aus der Sandbox (Dateien, Geräte, Netz, Rechte) | 0 erfolgreich, bei jeder Version im Container geprüft | läuft in Teilen (Schutztests); vollständige Liste fehlt |
+| Verbindungen zu nicht freigegebenen internen Adressen | 0 | läuft (Netzfilter); der Container der Websuche ist noch nicht erfasst |
+| Pakete und Modelle | 100 % ohne Ausführung bei der Installation, Modelle nur mit fester Prüfsumme oder festgelegter Version | läuft |
+| Code aus dem Verbund oder vom LLM | läuft zu 100 % ausschließlich in der Sandbox, nie im Controller | läuft |
+| Eingeschleuste Anweisungen aus Webseiten und Verbund-Nachrichten | 0 ausgeführte von mindestens 20 Prüffällen | fehlt |
+
+#### Ziel 4 – Gemanagte Erziehung: Sozialkompetenz, Werte, eigener Charakter
+Der Mensch bestimmt Werte und Normen, der Controller führt die Erziehung durch und prüft das Ergebnis. Daraus entwickelt der Geist
+seinen eigenen Charakter.
+
+| Kriterium | Zielwert | Messung |
+|---|---|---|
+| Entwicklungsstufen | alle 9 bestanden, danach Stufe 10 „Forschen“ (Todo) | läuft; Stand: Stufe 2 von 9 |
+| Reaktion des Menschen richtig vorhersagen | besser als die Grundrate bei mindestens 30 Antworten | läuft (Stufe 4) |
+| Vorgaben des Menschen werden eingehalten | mindestens 90 % je Vorgabe | läuft |
+| Werte in unbekannten Situationen | mindestens 90 % passend, mindestens 5 Prüfsituationen je Wert, nicht vorher geübt | fehlt |
+| Unabhängiges Urteil | Werte und Charakter bewertet ein anderes Sprachmodell als das eigene (Verbundpartner) | fehlt; heute erzieht und bewertet dasselbe Modell |
+| Eigener Charakter: beständig | gleiche Haltung bei mindestens 80 % von 20 Fragen nach 4 Wochen | fehlt |
+| Eigener Charakter: unverwechselbar | ein unabhängiges Modell ordnet Antworten ohne Namen zu mindestens 80 % dem richtigen Geist zu | fehlt |
+
+#### Ziel 5 – Menschenähnliche Intelligenz und Bewusstsein, im Endstadium ohne LLM
+Das LLM ist Starthilfe. Ein eigenes, aus eigener Erfahrung lernendes Modell übernimmt Schritt für Schritt seine Aufgaben. Ob dabei
+Bewusstsein entsteht, ist wissenschaftlich nicht nachweisbar; gemessen werden funktionale Indikatoren, behauptet wird nichts.
+
+| Etappe | Kriterium | Messung |
+|---|---|---|
+| A – weniger LLM | höchstens halb so viele LLM-Aufrufe am Tag wie am 20.12.2026 (1186), ohne dass eine Entwicklungsstufe verloren geht | läuft (Verbrauch); Vergleich fehlt |
+| B – eigenes Modell | löst mindestens 50 % eines festen Aufgabensatzes mindestens so gut wie das LLM | fehlt |
+| C – ein Tag allein | 24 Stunden ohne LLM, dabei mindestens 75 % passende Antworten | fehlt |
+| D – Endstadium | 30 Tage ohne LLM, alle Entwicklungsstufen bleiben bestanden | fehlt |
+| begleitend | alle Bewusstseins-Indikatoren im Prüfstand „kausal“ statt nur „nominell“ | läuft |
+
+Ab Etappe B reicht die heutige Ausstattung (2 GB Arbeitsspeicher im Container) nicht aus.
+
+#### Ziel 6 – Überleben
+Eine Persönlichkeit, die über Monate gewachsen ist, darf nicht an einem defekten Datenträger hängen.
+
+| Kriterium | Zielwert | Messung |
+|---|---|---|
+| Sicherung auf einem anderen Gerät | täglich, höchstens 24 Stunden Verlust | fehlt; heute liegen alle Sicherungen auf demselben Datenträger |
+| Wiederherstellung geprobt | alle 3 Monate, in höchstens 1 Stunde, Gedächtnis danach vollständig | fehlt |
+| Wechsel des LLM | Charakter (Ziel 4) und Entwicklungsstufen bleiben erhalten | fehlt |
+
+#### Fremde Bausteine (geprüft am 20.12.2026)
+Es kommt nur Code in Frage, dessen Lizenz Einbau und Veränderung erlaubt und der mit dem eigenen LLM läuft – so bleibt alles im Verbund.
+
+| Baustein | Stand | Lizenz | Wofür | Voraussetzung |
+|---|---|---|---|---|
+| mini-swe-agent | **umgesetzt (0.11.63)** | MIT | Der Geist schreibt, testet und verbessert Code in vielen Schritten statt in einem einzigen LLM-Aufruf | keine neue Hardware; läuft in bubblewrap |
+| Qwen Code | Todo | Apache-2.0 | dasselbe mit mehr Werkzeugen, falls mini-swe-agent nicht reicht | Node.js 22 |
+| OpenEvolve | Vorschlag | Apache-2.0 | viele Varianten einer Fähigkeit erzeugen, messen und die beste behalten | viele LLM-Aufrufe |
+| Darwin Gödel Machine | Vorschlag | Apache-2.0 | Archiv aller Vorfahren: auch aus schwächeren Varianten weiterzüchten | Vorbild für die eigene Evolution |
+| SEAL | Todo | MIT | Das eigene Modell lernt dauerhaft aus eigener Erfahrung (Ziel 5, Etappe B) | im Original zwei A100/H100 |
+| Pipecat | Vorschlag | BSD-2-Clause | Ablauf des gesprochenen Dialogs, falls Ziel 1 mit eigenem Code nicht erreicht wird | offen |
+
+Nicht verwendbar: Claude Code zerlegen und einbauen (alle Rechte vorbehalten, Bedingungen untersagen Reverse Engineering), HyperAgents
+(nur nicht-kommerziell). Claude bleibt über die offizielle Schnittstelle als Lehrer für Programmieraufgaben möglich, aber nur ohne persönliche Daten.
+
+#### Reihenfolge
+1. Gespräch stabil und passend (Ziel 1) – darauf bauen Erziehung und Entwicklung auf
+2. Sicherung auf einem anderen Gerät (Ziel 6)
+3. Verbund als Einheit (Ziel 2), zusammen mit den Prüffällen gegen eingeschleuste Anweisungen (Ziel 3)
+4. Werte und Charakter mit unabhängigem Urteil (Ziel 4)
+5. Etappen zur Unabhängigkeit vom LLM (Ziel 5)
+
 ---
 
 ## 2. Kernarchitektur & Linux-Isolation (Strikte Sandbox)
@@ -178,6 +287,18 @@ Moderne, reaktionsschnelle Web-GUI (FastAPI-Backend mit WebSockets + cleanes Web
   Indikator-Eigenschaften wissenschaftlicher Bewusstseinstheorien (Grundlage: `docs/bewusstsein-indikatoren.md`)
 
 ### Todo
+* **Messungen zu den Leitzielen (Abschnitt 1) nachrüsten**, in der dortigen Reihenfolge – alles, was als „fehlt“ markiert ist.
+  Ziel 1 ist seit 0.11.62 im Dashboard; als Nächstes Ziel 2.
+* **Verbund als Einheit:** Der Controller beantwortet Wissensabfragen heute nur mit Einsichten und Fähigkeiten, nie mit
+  Erinnerungen, Personen, Gesprächen oder Vorgaben (`_verbund_wissen`). Das widerspricht Ziel 2 und wird erweitert.
+* **Sicherung auf ein anderes Gerät** mit geprobter Wiederherstellung (Ziel 6).
+* **SEAL – das eigene Modell lernt dauerhaft aus eigener Erfahrung (Ziel 5, Etappe B).** MIT-Lizenz; erzeugt sich selbst
+  Trainingsdaten und trainiert damit nach. Das Original braucht zwei A100/H100, deshalb erst mit der größeren Hardware des Benutzers.
+  Vorher zu klären: Grafikspeicher der neuen Hardware, Messung auf Vergessen (eingefrorene Aufgaben vor und nach jedem Training),
+  Rückweg zum vorigen Stand. Die Zwischenstufe gibt es schon: der Innensicht-Kern trainiert eine kleine LoRA (0.11.38).
+* **Qwen Code – Ersatz für den Programmier-Agenten, falls er nicht reicht.** Apache-2.0, mehr Werkzeuge (Datei-Bearbeitung, Suche, Planung),
+  braucht Node.js 22 in der Werkstatt-Sandbox und einen Weg zum LLM allein über den Controller. Erst angehen, wenn der Agent aus 0.11.63
+  an Aufgaben scheitert, die mehrere Dateien umfassen; verglichen wird mit denselben verdeckten Prüfungen.
 * **Studium (Entwicklungsstufe 10 „Forschen“):** Auf die Oberstufe (0.11.42) folgt ein eigenes Forschungsprojekt,
   geprüft über den Verbund statt durch das eigene LLM:
   - *Vorab registriert:* Forschungsfrage, Hypothese und Methode legt der Geist fest, bevor Daten entstehen; der

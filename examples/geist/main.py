@@ -1599,7 +1599,8 @@ lifespace.llm.ask(text) / llm.chat(nachrichten), lifespace.web.fetch(url)["text"
 lifespace.memory.get/set(schluessel, wert, geteilt=True), lifespace.events.publish(thema, daten) /
 subscribe(muster, handler) / wait(muster, timeout) – alles ohne async/await, from lifespace import kognition as kg (kg.merke(text, typ=…),
 kg.erinnere(anfrage), kg.frage_json(prompt, standard)). Kein Netz, keine Dateien außerhalb des eigenen Ordners.
-Fehler abfangen, kurz ausgeben (print), sparsam mit dem LLM umgehen.
+Fehler abfangen, kurz ausgeben (print), sparsam mit dem LLM umgehen. max_tokens beim LLM weglassen: Es denkt
+erst nach und antwortete sonst leer.
 Start: am besten per Ereignis. Mit `ausloeser` startet der Controller das Skript, sobald ein passendes Ereignis kommt;
 `lifespace.events.trigger()` liefert es als {"topic", "data", "von", "ts"}. Das Skript erledigt genau diese Aufgabe und endet;
 was es sich merken muss, legt es in lifespace.memory ab. Nur wer ohne Pause beobachten muss, läuft dauerhaft (autostart) –
@@ -1621,6 +1622,71 @@ SKRIPTE_PRO_TAG = 3
 aktuelles_ziel = EigenesDict({})           # das Ziel, an dem gerade gearbeitet wird (für skript_anlegen)
 
 
+# Probelauf in der Werkstatt: mit dem Beispielereignis, höchstens 25 s (Dauerläufer werden dann beendet)
+SKRIPT_PROBE = ("[ -f ereignis.json ] && export LIFESPACE_EVENT=\"$(cat ereignis.json)\"; timeout 25 python main.py; c=$?; "
+                "echo \"PROBELAUF=$c\"; [ $c -eq 0 ] || [ $c -eq 124 ]")
+
+
+SKRIPT_SDK = ("memory", "events:publish,subscribe,wait,trigger", "llm:ask,chat", "web", "kognition:merke,erinnere,frage_json,"
+              "letzte_episoden,stichwoerter,einsichten,ziele")
+SKRIPT_WARTEN_S = 300            # auf LLM-Kontingent: kürzer als bei faehigkeiten, hier wartet der ganze Zyklus
+
+
+def skript_einwand(dateien: dict, ausgabe: str, dauerhaft) -> str:
+    """Was gegen ein in der Werkstatt geschriebenes Skript spricht („“ = nichts)."""
+    import ast
+    for pfad, code in dateien.items():
+        if pfad.endswith(".py"):
+            try:
+                baum = ast.parse(code)
+            except SyntaxError as exc:
+                return f"{pfad}: Syntaxfehler in Zeile {exc.lineno}: {exc.msg}"
+            if pfad == "main.py" and all(isinstance(k, (ast.Pass, ast.Import, ast.ImportFrom)) or isinstance(k, ast.Expr)
+                                         and isinstance(k.value, ast.Constant) for k in baum.body):
+                return "main.py enthält kein Programm"
+    if dauerhaft and "PROBELAUF=0" in ausgabe:
+        return ("Ein Dauerläufer (autostart) darf nicht von selbst enden, dieser endete sofort. Nimm ausloeser oder zeitplan, "
+                "oder lass ihn wirklich laufen.")
+    return ""
+
+
+def skript_programmieren(name: str, zweck: str) -> dict | None:
+    """Plan samt Quelltext ({"code", "ziel", "zeitplan", "ausloeser", "autostart"}), in der Werkstatt geschrieben und
+    ausprobiert; ``{"fehler": …}``, wenn es nicht gelang; ``None``, wenn es hier keine Werkstatt gibt."""
+    def plan_aus(dateien: dict) -> dict:
+        plan = kg.json_aus(dateien.get("plan.json", ""), {})
+        return plan if isinstance(plan, dict) else {}
+
+    def pruefen(dateien: dict, ausgabe: str, _) -> str:
+        plan = plan_aus(dateien)
+        if "main.py" not in dateien or not plan:
+            return "main.py oder eine gültige plan.json fehlt"
+        ausloeser = plan.get("ausloeser") if isinstance(plan.get("ausloeser"), list) else []
+        if (verboten := [a for a in ausloeser if not auslöser_erlaubt(str(a))]):
+            return f"Als Auslöser nicht erlaubt: {', '.join(map(str, verboten))}"
+        if not (ausloeser or plan.get("zeitplan") or plan.get("autostart")):
+            return "plan.json nennt weder ausloeser noch zeitplan noch autostart – das Skript liefe nie"
+        return skript_einwand(dateien, ausgabe, plan.get("autostart") and not ausloeser and not plan.get("zeitplan"))
+    erg = lifespace.programmierer.arbeite(
+        f"Entwickle ein neues Python-Skript namens {name}. Zweck: {zweck}\n\n{SKRIPT_VORLAGE}\n\n"
+        "Lege drei Dateien an, am besten in einem Befehl:\n- main.py: das Skript. Ohne Ereignis gestartet darf es nicht abstürzen. "
+        "Gelesen wird in der Werkstatt das echte Gedächtnis: Probiere es mit den echten Einträgen aus (Erinnerungen unter ep: "
+        "sind dicts mit text, typ, quelle, erstellt) und fange Fehler nicht so ab, dass du sie übersiehst.\n"
+        '- plan.json: {"ziel": "<in einem Satz, was das Skript tut>", "ausloeser": [], "zeitplan": "", "autostart": false}. Lege fest, wann es laufen soll, '
+        "in dieser Reihenfolge: bei Ereignissen (ausloeser, z. B. [\"dialog.antwort\"]); wenn kein Ereignis passt, per Zeitplan "
+        "(Cron, z. B. \"0 * * * *\"); dauerhaft (autostart) nur, wenn es ununterbrochen beobachten muss.\n"
+        '- ereignis.json: bei ausloeser ein Beispiel zum Ausprobieren, {"topic": "…", "data": {…}, "von": "…", "ts": 0}',
+        abgabe=["main.py", "plan.json"], pruefbefehl=SKRIPT_PROBE, pruefen=pruefen, warten_s=SKRIPT_WARTEN_S, sdk=SKRIPT_SDK,
+        laufend_pruefen=True)
+    print(f"Skript {name} programmiert: {erg['status']} nach {erg['schritte']} Schritten, {erg['tokens']} Tokens, "
+          f"{erg['dauer_s']} s {erg['grund'][:200]}", flush=True)
+    if erg["status"] in ("ohne_werkzeuge", "werkstatt"):
+        return None
+    if erg["status"] != "fertig":
+        return {"fehler": erg["grund"][:300], "spaeter": erg["status"] == "llm"}
+    return {**plan_aus(erg["dateien"]), "code": erg["dateien"]["main.py"]}
+
+
 def skript_anlegen(e: dict) -> str:
     import ast
     import re
@@ -1630,7 +1696,12 @@ def skript_anlegen(e: dict) -> str:
     if lifespace.memory.erhoehen(f"metrik:skripte_angelegt:{time.strftime('%Y-%m-%d')}", 1, SKRIPTE_PRO_TAG,
                                  geteilt=True) is None:
         return f"Fehler: heute schon {SKRIPTE_PRO_TAG} Skripte entwickelt – morgen wieder"
-    plan = kg.frage_json(
+    plan = skript_programmieren(name, str(e.get("zweck") or ""))
+    if plan and plan.get("fehler"):
+        if plan.get("spaeter"):                  # LLM-Kontingent: kein Versuch verbraucht
+            lifespace.memory.erhoehen(f"metrik:skripte_angelegt:{time.strftime('%Y-%m-%d')}", -1, geteilt=True)
+        return f"Fehler: Skript nicht fertig geworden – {plan['fehler']}"
+    plan = plan or kg.frage_json(
         f"Entwickle ein neues Python-Skript namens {name}. Zweck: {e.get('zweck')}\n\n{SKRIPT_VORLAGE}\n\n"
         "Lege fest, wann es laufen soll, in dieser Reihenfolge: bei Ereignissen (ausloeser, z. B. ['dialog.antwort']); wenn kein "
         "Ereignis passt, per Zeitplan (Cron, z. B. '0 * * * *'); dauerhaft (autostart) nur, wenn es ununterbrochen "
@@ -2577,6 +2648,42 @@ PRUEFUNG_TOKENS = 16000                  # ein ganzes Skript plus Denken
 SKRIPT_VORHABEN_MAX = 200
 
 
+def skript_verbessern(name: str, d: dict, dateien: dict, begruendung: str) -> dict:
+    """Geänderte Dateien eines eigenen Skripts, in der Werkstatt berichtigt und ausprobiert; ``{}``, wenn es nicht gelang."""
+    alt = {str(p): i for p, i in dateien.items() if isinstance(i, str)}
+    auftrag = (f"Mein Skript „{name}“ ist auffällig und soll verbessert werden.\nZweck: {str(d.get('ziel') or '')[:300]}\n"
+               f"Befund (gemessen): {str(d.get('befund') or '')[:400]}\nWas zu ändern ist: {begruendung}\n\n"
+               f"Log (Ende):\n{str(d.get('log') or '')[-3000:]}\n\n{SKRIPT_VORLAGE}")
+
+    def pruefen(neu: dict, ausgabe: str, werkstatt) -> str:
+        if all(alt.get(p) == i for p, i in neu.items()):
+            return "Keine Datei wurde geändert"
+        mf = werkstatt.manifest()
+        if mf.get("fehler"):
+            return f"skript.yaml: {mf['fehler']}"
+        if mf.get("neustart") == "immer" and not mf.get("autostart"):
+            return "skript.yaml: neustart: immer passt nur zu einem Dauerläufer (autostart) – sonst bei_fehler"
+        return skript_einwand(neu, ausgabe, mf.get("autostart"))
+    if alt:
+        erg = lifespace.programmierer.arbeite(
+            f"{auftrag}\n\nFinde die Ursache, behebe sie in den vorhandenen Dateien und lass den Rest, wie er ist. In skript.yaml "
+            "stehen die Startart (ausloeser als Liste, zeitplan, autostart) und die Grenzen. Startet das Skript per ausloeser, lege zum "
+            'Ausprobieren eine ereignis.json an: {"topic": "…", "data": {…}, "von": "…", "ts": 0}',
+            alt, abgabe=["*.py", "skript.yaml"], pruefbefehl=SKRIPT_PROBE, warten_s=SKRIPT_WARTEN_S, sdk=SKRIPT_SDK, laufend_pruefen=True,
+            pruefen=pruefen)
+        print(f"Skript {name} verbessert: {erg['status']} nach {erg['schritte']} Schritten, {erg['tokens']} Tokens, "
+              f"{erg['dauer_s']} s {erg['grund'][:200]}", flush=True)
+        if erg["status"] == "fertig":
+            return {p: i for p, i in erg["dateien"].items() if alt.get(p) != i}
+        if erg["status"] not in ("ohne_werkzeuge", "werkstatt"):
+            return {}
+    quelltext = "\n\n".join(f"### {p}\n{i[:12000]}" for p, i in list(alt.items())[:8])
+    erg = kg.frage_json(f"{auftrag}\n\nQuelltext:\n{quelltext[:24000]}\n\n"
+                        '{"dateien": {"main.py": "…vollständiger neuer Quelltext…"}}', None, max_tokens=PRUEFUNG_TOKENS)
+    neu = erg.get("dateien") if isinstance(erg, dict) and isinstance(erg.get("dateien"), dict) else {}
+    return {str(p): i for p, i in neu.items() if isinstance(i, str) and i.strip()}
+
+
 def skript_pruefen(k: dict):
     """Der Controller hat eines meiner Skripte als kaputt, unruhig oder wirkungslos befunden. Ich entscheide:
     verbessern (neue Fassung, danach Bewährungsfrist) oder archivieren (zurücknehmbar). Ohne verwertbare
@@ -2601,13 +2708,14 @@ def skript_pruefen(k: dict):
         f"Meine laufenden Vorhaben:\n{laufend}\n\nQuelltext:\n{code[:24000]}\n\n"
         f"Log (Ende):\n{str(d.get('log') or '')[-4000:]}\n\n{SKRIPT_VORLAGE}\n\n"
         "Entscheide ehrlich: VERBESSERN, wenn der Zweck mir, meinem Menschen oder einem Vorhaben wirklich nützt und "
-        "der Befund behebbar ist – dann liefere den vollständigen neuen Quelltext, der den Befund behebt (bei "
+        "der Befund behebbar ist – dann nenne, was zu ändern ist (bei "
         "„wirkungslos“ muss das Skript etwas bewirken, das ein anderes Skript oder der Mensch tatsächlich nutzt; bei "
-        "„unruhig“ braucht es Pausen statt einer Schleife; bei „leerlauf“ liefere zusätzlich skript.yaml mit ausloeser statt "
-        "autostart, der Rest bleibt gleich). ARCHIVIEREN, wenn der Zweck überholt ist, es nur um sich "
+        "„unruhig“ braucht es Pausen statt einer Schleife; bei „leerlauf“ gehört in skript.yaml ausloeser statt "
+        "autostart). ARCHIVIEREN, wenn der Zweck überholt ist, es nur um sich "
         "selbst kreist oder ein anderes Skript dasselbe tut. Archivieren ist zurücknehmbar.\n"
-        '{"entscheidung": "verbessern"|"archivieren", "begruendung": "…", '
-        '"dateien": {"main.py": "…vollständiger neuer Quelltext, nur beim Verbessern…"}}', None, max_tokens=PRUEFUNG_TOKENS)
+        "Der Quelltext selbst kommt in einem zweiten Schritt, hier nur die Entscheidung.\n"
+        '{"entscheidung": "verbessern"|"archivieren", "begruendung": "… (beim Verbessern: was genau zu ändern ist)"}', None,
+        max_tokens=PRUEFUNG_TOKENS)
     if not isinstance(erg, dict):
         return
     entscheidung = str(erg.get("entscheidung") or "").strip().lower()
@@ -2616,6 +2724,7 @@ def skript_pruefen(k: dict):
     neu = {str(pfad): inhalt for pfad, inhalt in neu.items() if isinstance(inhalt, str) and inhalt.strip()}
     if entscheidung == "verbessern":
         import ast
+        neu = neu or skript_verbessern(name, d, dateien, begruendung)
         try:
             for pfad, inhalt in neu.items():
                 if pfad.endswith(".py"):

@@ -123,6 +123,14 @@ CREATE TABLE IF NOT EXISTS schule_pruefung (
     daten TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS schule_pruefung_auftrag ON schule_pruefung (auftrag);
+CREATE TABLE IF NOT EXISTS messung (
+    nr INTEGER PRIMARY KEY,
+    ts REAL NOT NULL,
+    art TEXT NOT NULL,
+    wert REAL NOT NULL,
+    daten TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS messung_art_ts ON messung (art, ts);
 """
 SHARED = "_geteilt"
 MAX_VALUE = 1024 * 1024
@@ -763,6 +771,28 @@ class Store:
         for ts, name, wert in self._q("SELECT ts, name, wert FROM zeitreihe WHERE ts >= ? ORDER BY ts", (seit,)):
             out.setdefault(name, []).append([round(ts), wert])
         return out
+
+    # -- Messung zum Gespräch (controller/messung.py) --------------------------
+    MESSUNG_MAX, MESSUNG_TAGE = 5000, 90          # je Art; ein laufender Fernseher liefert sonst endlos Einträge
+
+    def messung_add(self, art: str, wert: float, daten: dict):
+        jetzt = time.time()
+        with self._lock:
+            self._db.execute("INSERT INTO messung (ts, art, wert, daten) VALUES (?,?,?,?)",
+                             (jetzt, art, float(wert), json.dumps(daten, ensure_ascii=False)))
+            self._db.execute("DELETE FROM messung WHERE art=? AND (ts < ? OR nr <= (SELECT nr FROM messung WHERE art=? "
+                             "ORDER BY nr DESC LIMIT 1 OFFSET ?))", (art, jetzt - self.MESSUNG_TAGE * 86400, art, self.MESSUNG_MAX))
+
+    def messungen(self, art: str, seit: float = 0.0) -> list[dict]:
+        return [{"nr": nr, "ts": ts, "wert": wert, "daten": json.loads(d)} for nr, ts, wert, d in
+                self._q("SELECT nr, ts, wert, daten FROM messung WHERE art=? AND ts >= ? ORDER BY nr", (art, seit))]
+
+    def messung_aendern(self, nr, art: str, neu: dict) -> bool:
+        zeile = self._q("SELECT daten FROM messung WHERE nr=? AND art=?", (nr, art)) if isinstance(nr, int) else []
+        if not zeile:
+            return False
+        self._q("UPDATE messung SET daten=? WHERE nr=?", (json.dumps({**json.loads(zeile[0][0]), **neu}, ensure_ascii=False), nr))
+        return True
 
     # -- Herkunft der Skripte (nicht von Skripten fälschbar) ------------------
     def herkunft_setzen(self, script: str, art: str, von: str | None, ziel: str = ""):

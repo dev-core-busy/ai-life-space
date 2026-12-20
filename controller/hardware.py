@@ -45,6 +45,7 @@ from .modelle import WHISPER, Modelle
 from .sprecher import Sprecher, SprecherFehler, Urteil
 from .stimme import nur_stimme
 from .tts import TTS, TTSConfig, TTSFehler
+from .messung import ANTWORT_MAX_S
 from .vision import Vision, VisionConfig
 from .worker import Worker, WorkerFehler
 
@@ -58,6 +59,7 @@ AUDIO_SOURCES = ("sim", "alsa", "pulse", "browser")
 CAMERA_SOURCES = ("sim", "v4l2", "browser")
 BROWSER_GERAETE = ("mikrofon", "kamera", "lautsprecher")
 VERMISST_S = 60.0                  # riss die Verbindung ab, gilt der Browser so lange als „gleich wieder da“ …
+HALTEN_S = 15.0                    # so lange bleibt nach einem Abriss alles offen: Der Browser liefert den Ton der Lücke nach
 VERMISST_WARTEN_S = 12.0           # … und eine Antwort wartet so lange auf seinen Lautsprecher
 BROWSER_TIMEOUT_S = 5.0            # so lange ohne Daten vom Browser → Gerät meldet einen Fehler
 B_TON, B_JPEG, B_GRAU = 1, 2, 3    # Binärrahmen vom Browser: 1 Byte Art + Nutzdaten
@@ -383,13 +385,31 @@ class BrowserGeraete:
         self.seit = 0.0
         self.kamera: KameraConfig | None = None
         self.bedarf: dict[str, bool] = {g: False for g in ("mikrofon", "kamera")}
-        self.audio: asyncio.Queue[bytes] = asyncio.Queue(50)
+        self.audio: asyncio.Queue[bytes] = asyncio.Queue(400)
+        self.leitung = ""                      # Kennung, unter der derselbe Browser nach einem Abriss wiederkommt
+        self._ton_nr = 0                       # so viele Tonstücke kamen auf dieser Leitung an
+        self._halt: asyncio.Task | None = None # läuft, solange auf die Rückkehr gewartet wird
+        self._stopp_offen = False
+        self.gespraech_seit = 0.0
+        self.messen = lambda art, wert, daten=None: None
         self.bilder: asyncio.Queue[tuple[str, bytes]] = asyncio.Queue(10)
         self._wiedergaben: dict[int, asyncio.Future] = {}
         self._nr = 0
 
+    @property
+    def haelt(self) -> bool:
+        """Abgerissen, aber gleich wieder da: Gespräch, Aufnahme und angefangener Satz bleiben stehen."""
+        return self._halt is not None
+
     def bietet(self, name: str) -> bool:
-        return self.verbindung is not None and name in self.geraete
+        return (self.verbindung is not None or self.haelt) and name in self.geraete
+
+    def _gespraech(self, an: bool, grund: str = ""):
+        if an and not self.gespraech:
+            self.gespraech_seit = time.time()
+        elif self.gespraech and not an:
+            self.messen("gespraech", time.time() - self.gespraech_seit, {"grund": grund})
+        self.gespraech = an
 
     def status(self) -> dict:
         return {"verbunden": self.verbindung is not None, "name": self.name, "seit": self.seit or None,
@@ -421,12 +441,53 @@ class BrowserGeraete:
         dieses Browsers gelten, alles Gesagte ist an das System gerichtet."""
         return self.gespraech and name in ("mikrofon", "lautsprecher") and self.bietet(name)
 
-    async def verbinden(self, verbindung, geraete, name: str = "", gespraech: bool = False):
+    def _halt_beenden(self):
+        if self._halt and self._halt is not asyncio.current_task():
+            self._halt.cancel()
+        self._halt = None
+
+    async def _wiederkommen(self, verbindung, wiedergabe):
+        """Derselbe Browser nach einem Abriss: nichts neu öffnen, nur das Fehlende nachholen."""
+        alt, riss = self.verbindung, self._vermisst
+        luecke = time.monotonic() - riss[2] if riss else 0.0
+        self._halt_beenden()
+        self.verbindung, self._vermisst = verbindung, None
+        if alt is not None:                      # der Browser merkte den Abriss vor uns
+            try:
+                await alt.close(4409)
+            except Exception:  # noqa: BLE001
+                pass
+        log.info("Browser als Gerät wieder da nach %.1f s – es geht weiter", luecke)
+        self.messen("luecke", luecke)
+        await self._senden({"typ": "bereit", "geraete": sorted(self.geraete), "bedarf": self.bedarf,
+                            "kamera": self._kamera_konfig(), "ton": self._ton_nr})
+        w = wiedergabe if isinstance(wiedergabe, dict) else {}
+        fertig = w.get("fertig") if isinstance(w.get("fertig"), list) else []
+        for nr, fut in list(self._wiedergaben.items()):
+            if not fut.done() and nr != w.get("spielt"):
+                fut.set_result(nr in fertig)     # unbekannt: kam nie an → noch einmal senden
+        if self._stopp_offen:
+            self._stopp_offen = False
+            await self._senden({"typ": "stopp"})
+        self._da.set()
+
+    async def verbinden(self, verbindung, geraete, name: str = "", gespraech: bool = False, leitung: str = "",
+                        wiedergabe=None):
+        neu = {g for g in (geraete or []) if g in BROWSER_GERAETE}
+        if leitung and leitung == self.leitung and neu == self.geraete and (self.verbindung is not None or self.haelt):
+            await self._wiederkommen(verbindung, wiedergabe)
+            await self.gespraech_setzen(verbindung, gespraech)
+            return
         alt = self.verbindung
-        self.verbindung, self.gespraech = verbindung, gespraech
+        if self.haelt:
+            self._halt_beenden()
+            self._abbrechen("Ein anderer Browser hat übernommen")
+        self._gespraech(False, "abgelöst")
+        self.verbindung, self.leitung, self._ton_nr, self._stopp_offen = verbindung, str(leitung or "")[:64], 0, False
+        self._gespraech(gespraech)
         self._vermisst = None
         self._da.set()
-        self.geraete = {g for g in (geraete or []) if g in BROWSER_GERAETE}
+        self.geraete = neu
         self.name, self.seit = str(name or "")[:80], time.time()
         for q in (self.audio, self.bilder):
             while not q.empty():
@@ -462,10 +523,27 @@ class BrowserGeraete:
             return
         self._vermisst = None if absicht else (frozenset(self.geraete), self.gespraech, time.monotonic())
         self._da.clear()
-        self.verbindung, self.geraete, self.gespraech = None, set(), False
+        self.verbindung = None
+        if self.leitung and not absicht:
+            log.info("Browser als Gerät abgerissen – bis zu %.0f s wird auf ihn gewartet", HALTEN_S)
+            self._halt = asyncio.create_task(self._halten())
+            return
+        await self._aufgeben("beendet" if absicht else "abgerissen")
+
+    async def _halten(self):
+        await asyncio.sleep(HALTEN_S)
+        self._halt = None
+        await self._aufgeben("abgerissen")
+
+    async def _aufgeben(self, grund: str):
+        self._gespraech(False, grund)
+        self.geraete, self.leitung = set(), ""
         self._abbrechen("Browser wurde getrennt")
         log.info("Browser als Gerät getrennt")
         await self._wechsel()
+
+    async def schliessen(self):
+        self._halt_beenden()
 
     async def _wechsel(self):
         if self.on_wechsel:
@@ -487,6 +565,7 @@ class BrowserGeraete:
             return
         art, nutz = daten[0], bytes(daten[1:])
         if art == B_TON and "mikrofon" in self.geraete:
+            self._ton_nr += 1
             _einreihen(self.audio, nutz[: len(nutz) // 2 * 2])
         elif art == B_JPEG and "kamera" in self.geraete:
             _einreihen(self.bilder, ("jpeg", nutz))
@@ -495,7 +574,7 @@ class BrowserGeraete:
 
     async def gespraech_setzen(self, verbindung, an: bool):
         if verbindung is self.verbindung and an != self.gespraech:
-            self.gespraech = an
+            self._gespraech(an, "beendet")
             await self._wechsel()
 
     def nachricht(self, verbindung, m: dict):
@@ -515,6 +594,9 @@ class BrowserGeraete:
         if self.bedarf.get(name) == an:
             return
         self.bedarf[name] = an
+        if an and name == "mikrofon":
+            while not self.audio.empty():        # Reste der letzten Aufnahme
+                self.audio.get_nowait()
         if self.verbindung is not None:
             try:
                 await self._senden({"typ": "bedarf", name: an})
@@ -532,21 +614,36 @@ class BrowserGeraete:
     async def abspielen(self, pcm: bytes, lautstaerke: float, sprache: bool = False):
         if not self.bietet("lautsprecher"):
             raise HardwareError("Kein Browser als Lautsprecher verbunden")
-        self._nr += 1
-        nr = self._nr
-        fut = asyncio.get_running_loop().create_future()
-        self._wiedergaben[nr] = fut
-        try:
-            await self._senden({"typ": "wiedergabe", "id": nr, "lautstaerke": round(lautstaerke, 3), "rate": RATE,
-                                "sprache": sprache})
-            await self._senden(pcm)
-            await asyncio.wait_for(fut, len(pcm) / (RATE * 2) + 10)
-        except asyncio.TimeoutError as exc:
-            raise HardwareError("Browser meldet das Ende der Wiedergabe nicht") from exc
-        finally:
-            self._wiedergaben.pop(nr, None)
+        for _ in range(5):                       # nach einem Abriss mitten im Senden noch einmal
+            await self.abwarten("lautsprecher")
+            self._nr += 1
+            nr, leitung = self._nr, self.leitung
+            fut = asyncio.get_running_loop().create_future()
+            self._wiedergaben[nr] = fut
+            try:
+                await self._senden({"typ": "wiedergabe", "id": nr, "lautstaerke": round(lautstaerke, 3), "rate": RATE,
+                                    "sprache": sprache})
+                await self._senden(pcm)
+                if await asyncio.wait_for(fut, len(pcm) / (RATE * 2) + 10 + (HALTEN_S if leitung else 0)):
+                    return
+            except asyncio.TimeoutError as exc:
+                raise HardwareError("Browser meldet das Ende der Wiedergabe nicht") from exc
+            except HardwareError:
+                if leitung:
+                    await asyncio.sleep(0.2)     # der Abriss selbst wird erst gleich bemerkt
+                if not (leitung and self.haelt):
+                    raise
+            finally:
+                self._wiedergaben.pop(nr, None)
+        raise HardwareError("Verbindung zum Browser reißt immer wieder ab")
 
     async def stoppen(self) -> bool:
+        if self.haelt:
+            self._stopp_offen = True             # er spielt weiter, was er schon hat
+            for fut in self._wiedergaben.values():
+                if not fut.done():
+                    fut.set_result(True)
+            return True
         if not self._wiedergaben or self.verbindung is None:
             return False
         try:
@@ -646,6 +743,8 @@ class Mikrofon:
                 try:
                     buf += await asyncio.wait_for(self.browser.audio.get(), BROWSER_TIMEOUT_S)
                 except asyncio.TimeoutError as exc:
+                    if self.browser.haelt:
+                        continue
                     raise HardwareError("Browser liefert keinen Ton (Mikrofon gesperrt oder Seite wartet auf "
                                         "einen Klick?)") from exc
                 while len(buf) >= CHUNK_BYTES:
@@ -1394,6 +1493,8 @@ class HardwareHub:
         self.lautsprecher = Lautsprecher(cfg.lautsprecher, data_dir / "lautsprecher")
         self.browser = BrowserGeraete(on_wechsel=self._browser_wechsel)
         self.browser.kamera = cfg.kamera
+        self._messen = lambda art, wert, daten=None: None
+        self._frage_ende = 0.0                         # Ende des letzten an mich gerichteten Satzes, auf den noch kein Ton kam
         for geraet in (self.mikrofon, self.kamera, self.lautsprecher):
             geraet.browser = self.browser
         self.mikrofon.stumm = self.lautsprecher.spricht
@@ -1413,6 +1514,20 @@ class HardwareHub:
         self._stimm_hoerer: list[asyncio.Queue] = []  # Stimmtest: bekommt auch das Verworfene, mit Messwert
         self._stimme_nachziehen()
         self._test_hoerer: list[asyncio.Queue] = []   # Weckwort-Test: Gehörtes geht NUR dorthin, nicht an Skripte
+
+    @property
+    def messen(self):
+        return self._messen
+
+    @messen.setter
+    def messen(self, notieren):
+        """``notieren(art, wert, daten)`` – eine gestörte Messung darf das Gespräch nie stören."""
+        def sicher(art, wert, daten=None):
+            try:
+                notieren(art, wert, daten)
+            except Exception:  # noqa: BLE001
+                log.exception("Messung %s", art)
+        self._messen = self.browser.messen = sicher
 
     async def reconfigure(self, cfg: HardwareConfig):
         """Neue Einstellungen übernehmen; geänderte oder abgeschaltete Geräte neu öffnen bzw. schließen."""
@@ -1449,6 +1564,7 @@ class HardwareHub:
             self.kamera.ensure()
 
     async def stop(self):
+        await self.browser.schliessen()
         await self.mikrofon.stop()
         await self.kamera.stop()
         await self.lautsprecher.stop()
@@ -1589,6 +1705,10 @@ class HardwareHub:
                         info = await self.lautsprecher.play(wav, script, prioritaet, 1.0, False, sprache=True,
                                                             sitzung=sitzung)
                         dauer += info["dauer_s"]
+                        if letzte is None and sitzung and self._frage_ende:
+                            wartezeit, self._frage_ende = time.monotonic() - self._frage_ende, 0.0
+                            if wartezeit < ANTWORT_MAX_S:
+                                self._messen("antwortzeit", wartezeit)
                         if letzte is None and beginn:
                             await beginn()
                         letzte = self.lautsprecher.queue.qsize()
@@ -1728,6 +1848,8 @@ class HardwareHub:
                     q.put_nowait({"ich": urteil.ich, "wert": urteil.wert, "dauer_s": urteil.dauer_s, "entfernt_s": urteil.entfernt_s,
                                   "text": name_richten(text or "", self.cfg.mikrofon.weckwort)})
             return
+        if urteil and urteil.dauer_s and not test:
+            self._messen("stimme", urteil.wert, {"ich": urteil.ich, "dauer_s": urteil.dauer_s})
         if text is None:
             return
         if test:
@@ -1746,6 +1868,7 @@ class HardwareHub:
             self._satzende = ende                        # (eine Fortsetzung verlängert sich nicht endlos selbst)
         if mit_weckwort or folgefrage or not noetig:
             self._angesprochen = time.monotonic()
+            self._frage_ende = ende - self.cfg.mikrofon.stille_ms / 1000
         zusatz = {"einwurf": True} if einwurf else {}
         if einwurf and einwuerfe.nur_stopp(ohne_weckwort(text, mic.weckwort, mic.weckwort_aehnlichkeit)):
             zusatz["nur_stopp"] = True                   # verstummt ist es schon – darauf ist nichts zu sagen

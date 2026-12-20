@@ -109,10 +109,11 @@ class RateLimiter:
             out[name] = {"requests": len(recent), "tokens": sum(recent)}
         return out
 
-    def check(self, vorrang: bool = False):
-        """Ohne ``vorrang`` gilt nur ``HINTERGRUND_ANTEIL`` der Limits – der Rest ist für den Menschen reserviert."""
+    def check(self, vorrang: bool = False, anteil: float | None = None):
+        """Ohne ``vorrang`` gilt nur ``anteil`` (Standard ``HINTERGRUND_ANTEIL``) der Limits – der Rest ist für den Menschen
+        reserviert."""
         usage = self.usage()
-        anteil = 1.0 if vorrang else HINTERGRUND_ANTEIL
+        anteil = 1.0 if vorrang else HINTERGRUND_ANTEIL if anteil is None else anteil
         zusatz = "" if vorrang else f" – Rest für Gespräche reserviert (Hintergrund bis {round(anteil * 100)} %)"
         for name in self.WINDOWS:
             req_limit = getattr(self.limits, f"requests_per_{name}")
@@ -125,10 +126,10 @@ class RateLimiter:
     def record(self, tokens: int):
         self._events.append([time.time(), tokens])
 
-    def reservieren(self, vorrang: bool = False) -> list:
+    def reservieren(self, vorrang: bool = False, anteil: float | None = None) -> list:
         """Prüfen UND sofort verbuchen (Tokens werden nach dem Aufruf nachgetragen): gleichzeitige
         Aufrufe können die Limits so nicht gemeinsam überschreiten."""
-        self.check(vorrang)
+        self.check(vorrang, anteil)
         eintrag = [time.time(), 0]
         self._events.append(eintrag)
         return eintrag
@@ -762,17 +763,18 @@ class LLMService:
 
     async def chat(self, messages, tools=None, max_tokens=None, on_delta: OnDelta = None, *,
                    vorrang: bool = False, wer: str | None = None, denken: bool | None = None,
-                   sofort: bool = False) -> dict:
+                   sofort: bool = False, anteil: float | None = None) -> dict:
         """``vorrang``: ein Mensch wartet auf das Ergebnis – darf die für Gespräche reservierten Limits nutzen.
         ``wer``: Aufrufer für die Anzeige in der Kopfzeile. ``denken=False``: ohne stilles Nachdenken antworten
         (Gespräch: erster Satz nach 0,2 statt 4 s). ``sofort``: Ein Mensch wartet JETZT – Hintergrundarbeit tritt
-        zurück (beginnt später, auf einem belegten Server wird sie angehalten und danach wiederholt)."""
+        zurück (beginnt später, auf einem belegten Server wird sie angehalten und danach wiederholt). ``anteil``: so viel
+        der Limits darf dieser Hintergrundaufruf nutzen (Standard ``HINTERGRUND_ANTEIL``)."""
         if not self.cfg.aktiv:
             raise LLMError("Das LLM ist abgeschaltet (Schalter in der Kopfzeile der Oberfläche)")
         messages = validate_messages(messages)
         tools = validate_tools(tools)
         with self.nutzung.lauf(wer, "im Gespräch" if vorrang else ""):
-            args = (messages, tools, max_tokens, on_delta, vorrang, denken)
+            args = (messages, tools, max_tokens, on_delta, vorrang, denken, anteil)
             return await (self._mit_vortritt(*args) if sofort else self._im_hintergrund(*args))
 
     async def _mit_vortritt(self, *args) -> dict:
@@ -828,8 +830,9 @@ class LLMService:
                 self._hintergrund.pop(lauf, None)
                 self._verdraengt.discard(lauf)
 
-    async def _chat(self, messages, tools, max_tokens, on_delta, vorrang: bool = False, denken=None, state=None) -> dict:
-        reservierung = self.limiter.reservieren(vorrang)
+    async def _chat(self, messages, tools, max_tokens, on_delta, vorrang: bool = False, denken=None, anteil=None,
+                    state=None) -> dict:
+        reservierung = self.limiter.reservieren(vorrang, anteil)
         state = state if state is not None else {"streamed": False}
         gestreamt = [0]
 

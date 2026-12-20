@@ -152,7 +152,8 @@ def test():
     assert …
     assert …
 '''
-REGELN = ("Regeln: benannte Argumente mit Standardwerten, Rückgabe als dict. Erlaubt ist alles, was der Controller "
+REGELN = ("Regeln: benannte Argumente mit Standardwerten, Rückgabe als dict; nennt der Auftrag Argumente, Rückgabefelder oder "
+          "Formate, gelten genau diese. Erlaubt ist alles, was der Controller "
           "zulässt: lifespace.web.fetch(url) (dict mit 'text', 'titel'), lifespace.web.search(text, anzahl=5) (Liste "
           "mit 'titel', 'url', 'auszug'), lifespace.llm.ask(text), lifespace.memory, alle installierten Python-Pakete "
           "(fehlende installiert lifespace.packages.install('name')). test() prüft die eigene Logik verlässlich OHNE "
@@ -188,6 +189,42 @@ def code_anfragen(prompt: str, mit_kopf: bool) -> tuple[dict, str, str]:
     return kopf, "", "keine Antwort mit Quelltext"
 
 
+def programmieren(prompt: str, dateien: dict, erlaubt, schritte: int = 24) -> tuple[str, str, str] | None:
+    """(Name, Quelltext, Grund) – das LLM schreibt das Modul in der Werkstatt, führt es aus und berichtigt sich, bis
+    ``test.py`` besteht. ``None``: geht hier nicht (keine Werkzeugaufrufe, keine Werkstatt) – dann wie früher in einem Zug."""
+    pruefdatei = Path("test.py").read_text()
+
+    def pruefen(fertige: dict, ausgabe: str, _) -> str:
+        geaendert = {p: c for p, c in fertige.items() if dateien.get(p) != c}
+        if len(geaendert) != 1:
+            return (f"Es muss genau eine Datei skills/<name>.py neu bzw. geändert sein, es sind {len(geaendert)}: "
+                    f"{', '.join(sorted(geaendert)) or 'keine'}")
+        pfad, code = next(iter(geaendert.items()))
+        name = Path(pfad).stem
+        if (grund := erlaubt(name, code)):
+            return grund
+        zeile = next((z for z in ausgabe.splitlines() if z.split()[1:2] == [f"{name}:"]), "")
+        return "" if zeile.startswith("OK ") else f"test.py meldet: {zeile or 'nichts zu dieser Fähigkeit'}"
+
+    erg = lifespace.programmierer.arbeite(
+        prompt + f"\n\nHalte das Modul knapp (höchstens {CODE_ZEILEN} Zeilen). Probiere ausfuehren() vor der Abgabe auch wirklich "
+        "aus – mit echten Daten, wenn sie Netz oder LLM nutzt. python test.py lädt jede Datei in skills/, ruft test() auf und verlangt "
+        "mindestens zwei assert; lesen musst du sie nicht, ändern darfst du sie nicht. Im Modul selbst wird test() nicht aufgerufen. "
+        "Einzelne Aufrufe: python -c 'from skills.name import ausfuehren; print(ausfuehren(…))'",
+        dateien, abgabe=["skills/*.py"], pruefbefehl="python test.py", pruefen=pruefen, fest={"test.py": pruefdatei},
+        schritte=schritte, laufend_pruefen=True, sdk=("memory:get,set,keys,search", "web", "llm:ask", "packages:install"))
+    print(f"Programmiert: {erg['status']} nach {erg['schritte']} Schritten, {erg['tokens']} Tokens, {erg['dauer_s']} s "
+          f"{erg['grund'][:200]}", flush=True)
+    if erg["status"] in ("ohne_werkzeuge", "werkstatt"):
+        return None
+    if erg["status"] == "llm":
+        return "", "", f"LLM nicht verfügbar: {erg['grund']}"[:300]
+    if erg["status"] != "fertig":
+        return "", "", f"nicht fertig geworden: {erg['grund']}"[:400]
+    pfad, code = next((p, c) for p, c in erg["dateien"].items() if dateien.get(p) != c)
+    return Path(pfad).stem, code, ""
+
+
 def ablehnen(name: str, beschreibung: str, auftrag: str, grund: str):
     lifespace.events.publish("faehigkeit.abgelehnt", {"name": name, "beschreibung": beschreibung, "grund": grund,
                                                       **({"auftrag": auftrag} if auftrag else {})})
@@ -215,6 +252,20 @@ def doppelt(name: str, code: str, vorhanden: list[dict]) -> str | None:
     return None
 
 
+def passende(beschreibung: str, vorhanden: list[dict]) -> str:
+    """Name einer vorhandenen Fähigkeit, die das Gewünschte schon fast kann („“ = keine). Die Frage kostet wenig und kommt
+    VOR dem Programmieren – sonst fiele die Doppelung erst nach vielen Schritten auf."""
+    if not vorhanden:
+        return ""
+    erg = kg.frage_json(
+        f"Gewünscht ist die Fähigkeit: {beschreibung}\n\nVorhandene Fähigkeiten:\n"
+        + "\n".join(f"- {f['name']}: {f['beschreibung'][:90]}" for f in vorhanden[-80:])
+        + "\n\nTut eine davon schon fast dasselbe, sodass man besser sie erweitert? Im Zweifel nein.\n"
+        '{"verbessern": "<Name oder leer>"}', {})
+    name = str(erg.get("verbessern") or "").strip() if isinstance(erg, dict) else ""
+    return name if any(f["name"] == name for f in vorhanden) else ""
+
+
 def lernen(daten: dict):
     beschreibung = str(daten.get("beschreibung") or "").strip()[:800]
     auftrag = str(daten.get("auftrag") or "")[:40]
@@ -224,22 +275,40 @@ def lernen(daten: dict):
     vorhanden = verzeichnis()
     if re.fullmatch(r"[a-z][a-z0-9_]{1,40}", verbessern) and (SKILLS / f"{verbessern}.py").is_file():
         alt = (SKILLS / f"{verbessern}.py").read_text()[:12000]
-        _, code, grund = code_anfragen(
+        auftragstext = (
             f"Verbessere die Fähigkeit {verbessern}: {beschreibung}\n\nBisheriger Quelltext:\n{alt}\n\n{REGELN} "
             "Übernommen wird die Verbesserung nur, wenn ihr Test danach weiter besteht und MEHR nachweist als vorher "
-            "(zusätzliche aussagekräftige assert für das neue Verhalten). Name und Aufruf bleiben gleich.", False)
+            "(zusätzliche aussagekräftige assert für das neue Verhalten). Name und Aufruf bleiben gleich.")
+        erg = programmieren(
+            f"{auftragstext}\n\nSie liegt in skills/{verbessern}.py – ändere diese Datei.",
+            {f"skills/{verbessern}.py": (SKILLS / f"{verbessern}.py").read_text()},
+            lambda n, _: "" if n == verbessern else f"Nur skills/{verbessern}.py ändern")
+        _, code, grund = erg or code_anfragen(auftragstext, False)
         if grund:
             ablehnen(verbessern, beschreibung, auftrag, grund)
             return
         einreichen(verbessern, code, beschreibung, f"Fähigkeit {verbessern} verbessert: {beschreibung}",
                    auftrag=auftrag, ersetzen=True)
         return
-    plan, code, grund = code_anfragen(
-        f"Schreibe eine neue Fähigkeit als Python-Modul: {beschreibung}\n\n"
-        "Vorhandene Fähigkeiten (nicht doppeln – passt eine schon fast, nenne ihren Namen in \"verbessern\" "
-        "statt neu zu schreiben, der Quelltext-Block entfällt dann):\n"
-        + "\n".join(f"- {f['name']}: {f['beschreibung'][:90]}" for f in vorhanden[-80:]) +
-        f"\n\nAufbau:\n{VORLAGE}\n{REGELN}", True)
+    if (ziel := passende(beschreibung, vorhanden)) and not daten.get("_umgeleitet"):
+        lernen({**daten, "verbessern": ziel, "_umgeleitet": True})
+        return
+    kopf = f"Schreibe eine neue Fähigkeit als Python-Modul: {beschreibung}\n\n"
+    liste = "\n".join(f"- {f['name']}: {f['beschreibung'][:90]}" for f in vorhanden[-80:])
+
+    def erlaubt(n: str, quelltext: str) -> str:
+        if not re.fullmatch(r"[a-z][a-z0-9_]{1,40}", n) or (SKILLS / f"{n}.py").exists():
+            return f"Der Name {n} ist ungültig oder schon vergeben – wähle einen anderen Dateinamen"
+        return ""
+    erg = programmieren(f"{kopf}Lege sie als skills/<name>.py an; den Namen (snake_case, sagt was sie tut) wählst du. Vergeben sind "
+                        f"schon: {', '.join(f['name'] for f in vorhanden[-80:]) or 'keine'}.\n\nAufbau:\n{VORLAGE}\n{REGELN}",
+                        {"skills/__init__.py": ""}, erlaubt)
+    if erg:
+        plan, code, grund = {"name": erg[0]}, erg[1], erg[2]
+    else:
+        plan, code, grund = code_anfragen(
+            f"{kopf}Vorhandene Fähigkeiten (nicht doppeln – passt eine schon fast, nenne ihren Namen in \"verbessern\" "
+            f"statt neu zu schreiben, der Quelltext-Block entfällt dann):\n{liste}\n\nAufbau:\n{VORLAGE}\n{REGELN}", True)
     ziel = str(plan.get("verbessern") or "").strip()
     if ziel and not daten.get("_umgeleitet") and re.fullmatch(r"[a-z][a-z0-9_]{1,40}", ziel) \
             and (SKILLS / f"{ziel}.py").is_file():

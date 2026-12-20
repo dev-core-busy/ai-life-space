@@ -39,9 +39,11 @@ from .packages import PackageError, Packages
 from .sandbox import SandboxError, SandboxManager
 from .store import SHARED, Store, StoreError
 from .updater import RESTART_EXIT_CODE, UpdateError, Updater
+from .werkstatt import Werkstatt, WerkstattFehler
 from .verbund import FAEHIGKEIT_MUSTER, CODE_MAX, Verbund, VerbundFehler, schluessel_erzeugen
 from . import moeglichkeiten as moeglichkeiten_mod
-from .entwicklung import Entwicklung
+from .entwicklung import BEZUG_MIN, BEZUG_QUOTE, Entwicklung
+from .messung import Gespraechsmessung
 from .erziehung import Erziehung
 from .oberstufe import Oberstufe
 from .schule import SchulFehler, Schule
@@ -90,6 +92,8 @@ class Controller:
         self.internet = InternetProxy(cfg.internet, cfg.data_dir, self.llm, self.approvals)
         self.hardware = HardwareHub(cfg.hardware, cfg.data_dir,
                                     publish=lambda t, d: self.events.publish(t, d, von="controller"))
+        self.messung = Gespraechsmessung(self.store)
+        self.hardware.messen = self.messung.notieren
         self.einbettung = Einbettung(self.store, self.hardware.modelle,
                                      aktiv=lambda: self.cfg.geist.semantische_suche and not self.pause)
         self.usage: dict[str, dict[str, float]] = {}   # Skript -> Schnittstelle -> letzte Nutzung
@@ -127,8 +131,9 @@ class Controller:
                                      mensch_da=lambda: self.approvals.anwesend() or self.hardware.browser.gespraech)
         self.sandbox.on_start = self._on_script_start
         self.sandbox.on_exit = self._on_script_exit
+        self.werkstatt = Werkstatt(self.sandbox, cfg.data_dir, self._mem_get)
         self.ipc = RpcServer(
-            cfg.ipc_socket, self._script_methods(), mode=0o660,
+            cfg.ipc_socket, self.werkstatt.huelle(self._script_methods()), mode=0o660,
             identify=self.sandbox.identify, allow_unidentified=cfg.allow_unidentified,
             audit=self._audit_ipc, on_disconnect=self.events.unsubscribe,
         )
@@ -630,6 +635,12 @@ class Controller:
             "self.propose_change": self._self_propose,
             "self.restart": self._self_restart,
             "self.retire": self._self_retire,
+            "werkstatt.oeffnen": self._werkstatt(lambda w, ctx, p: w.oeffnen(ctx.script, p.get("dateien"), ctx.conn)),
+            "werkstatt.ausfuehren": self._werkstatt(lambda w, ctx, p: w.ausfuehren(
+                ctx.script, p.get("id"), p.get("befehl"), p.get("zeit_s"), p.get("dateien"))),
+            "werkstatt.lesen": self._werkstatt(lambda w, ctx, p: w.lesen(ctx.script, p.get("id"), p.get("muster"))),
+            "werkstatt.manifest": self._werkstatt(lambda w, ctx, p: w.manifest(ctx.script, p.get("id"))),
+            "werkstatt.schliessen": self._werkstatt(lambda w, ctx, p: w.schliessen(ctx.script, p.get("id"))),
             "geist.grenzen": self._geist_grenzen,
             "geist.vorgabe_melden": self._geist_vorgabe_melden,
             "schule.abgeben": self._schule_abgeben,
@@ -652,6 +663,14 @@ class Controller:
             "verbund.senden": self._vb_senden,
             "verbund.wissen": self._vb_wissen,
         }
+
+    def _werkstatt(self, f):
+        async def aufruf(ctx, params):
+            try:
+                return await f(self.werkstatt, ctx, params)
+            except WerkstattFehler as exc:
+                raise _err(exc) from exc
+        return aufruf
 
     # Schnittstellen-Nutzung (Live-Anzeige je Skript)
     IFACES = {"llm": "LLM", "web": "Internet", "kamera": "Kamera", "mikrofon": "Mikrofon",
@@ -1136,7 +1155,8 @@ class Controller:
         kennung = (ctx.conn, ctx.request_id)
         lauf = asyncio.ensure_future(self.llm.chat(
             params.get("messages"), params.get("tools"), params.get("max_tokens"), on_delta if stream else None,
-            vorrang=vorrang, wer=ctx.script, denken=denken, sofort=sofort))
+            vorrang=vorrang, wer=ctx.script, denken=denken, sofort=sofort,
+            anteil=self.werkstatt.llm_anteil(ctx.script)))
         self._llm_laufend[kennung] = lauf
         try:
             result = await lauf
@@ -1248,6 +1268,8 @@ class Controller:
             "events.recent": self._a_events_recent,
             "dialog.verlauf": self._a_dialog_verlauf,
             "dialog.loeschen": self._a_dialog_loeschen,
+            "gespraech.messung": self._a_gespraech_messung,
+            "gespraech.berichtigen": self._a_gespraech_berichtigen,
             "leinwand.laden": self._a_lw_laden,
             "leinwand.nachrichten": self._a_lw_nachrichten,
             "leinwand.zustand": self._a_lw_zustand,
@@ -2107,6 +2129,21 @@ class Controller:
         if not ok:
             raise _err(StoreError("Eintrag nicht gefunden"))
         return {"geloescht": params.get("id")}
+
+    async def _a_gespraech_messung(self, ctx, params):
+        """Ziel 1: Stand je Kriterium und die letzten Stimmurteile."""
+        proben = self.entwicklung.daten(self.entwicklung.zustand())["dialog_proben"]
+        n = len(proben)
+        quote = sum(p["ok"] for p in proben) / n if n else 0.0
+        passend = {"anzahl": n, "stand": f"{quote * 100:.0f} %" if n else "noch nichts gemessen", "mindestens": BEZUG_MIN,
+                   "ziel": f"mindestens {BEZUG_QUOTE * 100:.0f} %", "erfuellt": None if n < BEZUG_MIN else quote >= BEZUG_QUOTE}
+        b = self.hardware.browser
+        return await asyncio.to_thread(self.messung.stand, passend, b.gespraech_seit if b.gespraech else 0.0)
+
+    async def _a_gespraech_berichtigen(self, ctx, params):
+        if not isinstance(params.get("ich"), bool) or not self.messung.berichtigen(params.get("nr"), params["ich"]):
+            raise _err(StoreError("Eintrag nicht gefunden"))
+        return {"nr": params["nr"], "ich": params["ich"]}
 
     # Leinwände (controller/leinwand.py): Skripte zeichnen, die Oberfläche zeigt sie isoliert an
     def _lw(self, fn, *args):

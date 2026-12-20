@@ -34,7 +34,7 @@
   body.nur-lesen .btn.primary, body.nur-lesen .btn.danger, body.nur-lesen .schreibt, body.nur-lesen #pause-btn,
   body.nur-lesen #p-anmeldung, body.nur-lesen #chat-in, body.nur-lesen #chat-mik,
   body.nur-lesen .untermenue button[data-unter="ausloesen"],
-  body.nur-lesen :is([onclick^="rpcAct"], [onclick^="setVerdict"], [onclick^="optRestore"], [data-urteil],
+  body.nur-lesen :is([data-stimmurteil], [onclick^="rpcAct"], [onclick^="setVerdict"], [onclick^="optRestore"], [data-urteil],
     [data-innensicht], [data-aktion], [data-act="test"], [data-loeschen], [data-vb-pruefen], [data-vb-entfernen],
     [data-vb-bearbeiten], [data-sch-weg], [data-sch-pruefen], [data-sch-aktiv], [data-person-speichern],
     [data-person-loeschen], [data-ob-weg], [data-ob-bewerten], [data-vorgabe-weg]) { display: none !important; }
@@ -402,6 +402,14 @@
         <select id="d-zeitraum" style="width:auto;margin-left:auto"><option value="6">6 Stunden</option>
           <option value="24" selected>24 Stunden</option><option value="168">7 Tage</option><option value="720">30 Tage</option></select></div>
       <div class="viz-grid" id="d-charts"></div>
+    </div>
+    <div class="panel" id="p-gespraech-messung">
+      <h2>Ziel 1: Gespräch nur mit deiner Stimme <span class="info" title="Gemessen vom Controller über die letzten 30 Tage, gespeichert werden nur Zahlen – kein Ton, kein Text. „Noch offen“ heißt: Es fehlen Messungen für ein Urteil.">ⓘ</span></h2>
+      <table><thead><tr><th>Kriterium</th><th>Stand</th><th>Ziel</th><th>Messungen</th><th></th></tr></thead><tbody id="gm-kriterien"></tbody></table>
+      <div class="muted" id="gm-luecken" style="margin-top:8px"></div>
+      <details class="eintrag" id="gm-urteile" style="margin-top:10px"><summary>Letzte Stimmurteile prüfen</summary>
+        <div class="muted" style="margin:6px 0">Ob ein Urteil stimmt, weißt nur du. Was du nicht berichtigst, zählt als richtig.</div>
+        <table><thead><tr><th>Zeit</th><th>Länge</th><th>Ähnlichkeit</th><th>Urteil</th><th></th></tr></thead><tbody id="gm-stimmen"></tbody></table></details>
     </div>
     <div class="panel" id="p-bedarf"><h2>Innerer Zustand <span class="info" title="Gemessene Zustände der Geist-Skripte, keine Selbstauskunft. Mit der Maus über eine Kachel fahren für die Erklärung.">ⓘ</span></h2>
       <div class="viz-zustand" id="d-zustand"></div><div id="d-bedarf"></div></div>
@@ -1820,7 +1828,27 @@ async function loadDashboard() {
   if (!d || lauf !== dashLauf) return;          // eine neuere Anfrage (anderer Zeitraum) ist unterwegs
   dashDaten = d;
   zeichneDashboard(d);
+  loadGespraechMessung();
 }
+async function loadGespraechMessung() {
+  const m = await rpc("gespraech.messung").catch(() => null);
+  if (!m) return;
+  const urteil = k => k.erfuellt === true ? '<b style="color:var(--st-gut)">✓ erreicht</b>'
+    : k.erfuellt === false ? '<b style="color:var(--st-krit)">✗ nicht erreicht</b>' : '<span class="muted">noch offen</span>';
+  $("#gm-kriterien").innerHTML = m.kriterien.map(k => `<tr><td>${esc(k.name)}</td><td><b>${esc(k.stand)}</b></td><td class="muted">${esc(k.ziel)}</td>
+    <td class="muted">${esc(k.anzahl)}${k.anzahl < k.mindestens ? ` von ${esc(k.mindestens)}` : ""}</td><td>${urteil(k)}</td></tr>`).join("");
+  $("#gm-luecken").textContent = m.luecken ? `Verbindung ${m.luecken}-mal abgerissen und überbrückt, längste Lücke ${zahl(m.luecke_laengste_s)} s.` : "Kein Verbindungsabriss während eines Gesprächs.";
+  $("#gm-stimmen").innerHTML = m.stimmen.map(s => {
+    const ich = s.wahr ?? s.ich;
+    return `<tr><td style="white-space:nowrap">${fmtTime(s.ts)}</td><td>${esc(zahl(s.dauer_s))} s</td><td>${esc(zahl(s.wert))}</td>
+      <td>${s.ich ? "du" : "nicht du"}${s.wahr != null && s.wahr !== s.ich ? ' <span class="badge">falsch</span>' : ""}</td>
+      <td><button class="btn" data-stimmurteil="${esc(s.nr)}" data-ich="${ich ? 0 : 1}">${ich ? "Das war ich nicht" : "Das war ich"}</button></td></tr>`; }).join("")
+    || '<tr><td colspan="5" class="muted">Noch keine – sie entstehen, sobald deine Stimme eingesprochen ist und das Mikrofon zuhört.</td></tr>';
+}
+$("#gm-stimmen").addEventListener("click", async ev => {
+  const b = ev.target.closest("[data-stimmurteil]");
+  if (b && await act(() => rpc("gespraech.berichtigen", {nr: +b.dataset.stimmurteil, ich: b.dataset.ich === "1"}), "Berichtigt")) loadGespraechMessung();
+});
 function zeichneDashboard(d) {
   const ind = d.indikatoren || {};
   const st = {kausal: ind.kausal || 0, nominell: ind.nominell || 0, fehlt: ind.fehlt || 0};
@@ -3533,7 +3561,11 @@ const SVG = inhalt => `<svg width="16" height="16" viewBox="0 0 24 24" fill="non
   stroke-linecap="round" stroke-linejoin="round" style="display:block;margin:auto">${inhalt}</svg>`;
 // Dieser Browser als Gerät (WS /api/geraet): Ton als PCM 16 kHz, Bilder als JPEG + 64×48-Graubild
 const GER = {ws: null, stream: null, ctx: null, timer: null, quelle: null, kopf: null, bedarf: {}, gewollt: false, versuche: 0,
-             kamera: {breite: 640, hoehe: 480, fps: 5, jpeg_qualitaet: 0.85}, fehler: ""};
+             kamera: {breite: 640, hoehe: 480, fps: 5, jpeg_qualitaet: 0.85}, fehler: "",
+             leitung: "", bereit: false, ton: [], tonNr: 0, fertig: [], spielt: null, stau: 0, stauSeit: 0, abSeit: 0};
+const GER_TON_MAX = 200;          // 20 s Ton vorhalten: Reißt die Verbindung ab, geht nichts Gesagtes verloren
+const GER_STAU_MS = 2500;         // so lange nimmt das Netz nichts mehr ab → Verbindung ist tot, auch wenn sie noch „offen“ ist
+const GER_VERSUCH_MS = 3000;      // ein Verbindungsversuch, der länger braucht, wird neu begonnen
 const GER_WORKLET = `class P extends AudioWorkletProcessor {
   constructor() { super(); this.r = sampleRate / 16000; this.p = 0; this.sum = 0; this.n = 0; this.buf = new Int16Array(1600); this.k = 0; }
   process(inputs) {
@@ -3556,6 +3588,47 @@ function gerSenden(art, daten) {
   const ws = GER.ws;
   if (!ws || ws.readyState !== 1 || ws.bufferedAmount > 2e6) return;
   const b = new Uint8Array(daten.byteLength + 1); b[0] = art; b.set(new Uint8Array(daten), 1); ws.send(b);
+}
+// Ton vom Mikrofon: numeriert vorhalten und senden. Nach einem Abriss sagt der Controller, bis wohin er ihn bekam.
+function gerTon(daten) {
+  if (!GER.bedarf.mikrofon) return;
+  GER.ton.push([++GER.tonNr, daten]);
+  if (GER.ton.length > GER_TON_MAX) GER.ton.shift();
+  const ws = GER.ws;
+  if (!ws || ws.readyState !== 1 || !GER.bereit) return;
+  const b = ws.bufferedAmount, jetzt = performance.now();
+  if (!b || b < GER.stau) GER.stauSeit = jetzt;
+  GER.stau = b;
+  if (jetzt - GER.stauSeit > GER_STAU_MS) return gerAbriss(ws);
+  gerSenden(1, daten);
+}
+function gerNachliefern(bis) {
+  const offen = Number.isInteger(bis) ? GER.ton.filter(([nr]) => nr > bis) : [];
+  GER.tonNr = Number.isInteger(bis) ? bis : 0; GER.ton = [];
+  GER.stau = 0; GER.stauSeit = performance.now();
+  for (const [, daten] of offen) { GER.ton.push([++GER.tonNr, daten]); gerSenden(1, daten); }
+}
+function gerFertig(id, fehler) {
+  GER.fertig = [...GER.fertig, id].slice(-20);
+  if (GER.spielt === id) GER.spielt = null;
+  if (GER.ws && GER.ws.readyState === 1) GER.ws.send(JSON.stringify({typ: "fertig", id, ...(fehler ? {fehler} : {})}));
+}
+// Verbindung weg, Mikrofon und Wiedergabe laufen weiter: sofort und dann jede Sekunde neu verbinden
+function gerAbriss(ws) {
+  if (GER.ws !== ws) return;
+  GER.ws = null; GER.bereit = false; GER.kopf = null;
+  try { ws.close(); } catch (_) {}
+  clearInterval(GER.timer); GER.timer = null;
+  if (!GER.abSeit) GER.abSeit = Date.now();
+  GER.fehler = "Verbindung unterbrochen – verbindet neu, sprich ruhig weiter";
+  if (Date.now() - GER.abSeit > 14000) GER.fehler = "Verbindung unterbrochen – verbindet neu";
+  const s = !GER.versuche ? 0.2 : GER.versuche < 60 ? 1 : 5;
+  GER.versuche++;
+  setTimeout(() => {
+    if (!GER.gewollt || GER.ws) return;
+    if (GER.stream && GER.stream.getTracks().some(t => t.readyState === "ended")) gerVerbinden(); else gerLeitung();
+  }, s * 1000);
+  gerStatus();
 }
 function gerStatus() {
   const verbunden = GER.ws && GER.ws.readyState === 1;
@@ -3652,7 +3725,8 @@ function gerKamera() {
   }, 1000 / Math.max(1, k.fps));
 }
 async function gerAbspielen(kopf, daten) {
-  const fertig = fehler => GER.ws && GER.ws.readyState === 1 && GER.ws.send(JSON.stringify({typ: "fertig", id: kopf.id, ...(fehler ? {fehler} : {})}));
+  const fertig = fehler => gerFertig(kopf.id, fehler);
+  GER.spielt = kopf.id;
   try {
     const ctx = GER.ctx;
     if (ctx.state !== "running") await Promise.race([ctx.resume(), new Promise(r => setTimeout(r, 300))]);
@@ -3782,6 +3856,7 @@ function gerAufraeumen() {
   if (GER.stream) GER.stream.getTracks().forEach(t => t.stop());
   if (GER.ctx) GER.ctx.close().catch(() => {});
   GER.stream = GER.ctx = GER.quelle = GER.kopf = GER.messer = null; GER.bedarf = {};
+  Object.assign(GER, {bereit: false, ton: [], tonNr: 0, fertig: [], spielt: null, abSeit: 0});
   $("#ger-video").srcObject = null;
 }
 async function gerVerbinden() {
@@ -3810,19 +3885,26 @@ async function gerVerbinden() {
       stumm.gain.value = 0;
       const ton = GER.ctx.createMediaStreamSource(GER.stream);
       ton.connect(node).connect(stumm).connect(GER.ctx.destination); ton.connect(GER.messer.mikrofon);
-      node.port.onmessage = e => { if (GER.bedarf.mikrofon) gerSenden(1, e.data.buffer); };
+      node.port.onmessage = e => gerTon(e.data.buffer);
     }
     if (geraete.includes("kamera")) { const v = $("#ger-video"); v.srcObject = GER.stream; gerStatus(); await v.play().catch(() => {}); }
   } catch (e) {
     GER.gewollt = false; gerAufraeumen(); GER.fehler = "Gerät nicht verfügbar: " + (e.message || e.name); gerStatus();
     return toast(GER.fehler, true);
   }
+  GER.leitung = Array.from(crypto.getRandomValues(new Uint8Array(12)), x => x.toString(16).padStart(2, "0")).join("");
+  gerLeitung();
+}
+function gerLeitung() {
+  const geraete = GER.geraete;
   const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/geraet");
   ws.binaryType = "arraybuffer"; GER.ws = ws;
+  setTimeout(() => { if (GER.ws === ws && !GER.bereit) gerAbriss(ws); }, GER.abSeit ? GER_VERSUCH_MS : 10000);
   ws.onopen = () => {
     const ua = navigator.userAgent, br = (/(Firefox|Edg|Chrome|Safari)\/\d+/.exec(ua) || ["Browser"])[0],
       os = (/Android|iPhone|iPad|Windows|Mac OS X|Linux/.exec(ua) || [""])[0], name = br + (os ? " · " + os : "");
-    ws.send(JSON.stringify({typ: "hallo", geraete, name, gespraech: REDEN.an}));
+    ws.send(JSON.stringify({typ: "hallo", geraete, name, gespraech: REDEN.an, leitung: GER.leitung,
+                            wiedergabe: {fertig: GER.fertig, spielt: GER.spielt}}));
   };
   ws.onmessage = e => {
     if (GER.ws !== ws) return;
@@ -3831,7 +3913,7 @@ async function gerVerbinden() {
       return;
     }
     const m = JSON.parse(e.data);
-    if (m.typ === "bereit") { GER.versuche = 0; GER.bedarf = {...m.bedarf}; GER.kamera = m.kamera || GER.kamera; gerKamera(); }
+    if (m.typ === "bereit") { GER.versuche = 0; GER.abSeit = 0; GER.fehler = ""; GER.bereit = true; gerNachliefern(m.ton); GER.bedarf = {...m.bedarf}; GER.kamera = m.kamera || GER.kamera; gerKamera(); }
     else if (m.typ === "bedarf") { Object.assign(GER.bedarf, m); delete GER.bedarf.typ; gerKamera(); }
     else if (m.typ === "konfig") { GER.kamera = m.kamera || GER.kamera; gerKamera(); }
     else if (m.typ === "wiedergabe") { GER.kopf = m; GER.nr = m.id; }
@@ -3840,20 +3922,18 @@ async function gerVerbinden() {
   };
   ws.onclose = e => {
     if (GER.ws !== ws) return;
-    GER.ws = null; GER.bedarf = {};
+    if (GER.gewollt && ![4401, 4403, 4409].includes(e.code)) return gerAbriss(ws);
+    GER.ws = null; GER.bereit = false; GER.bedarf = {};
     clearInterval(GER.timer); GER.timer = null;
     if (e.code === 4409) { GER.gewollt = false; gerAufraeumen(); GER.fehler = "Ein anderer Browser dient jetzt als Gerät"; }
     else if (e.code === 4401) { GER.gewollt = false; gerAufraeumen(); GER.fehler = "Nicht angemeldet"; }
-    else if (GER.gewollt) {
-      const s = GER.versuche++ ? 5 : 1;
-      GER.fehler = `Verbindung unterbrochen – neuer Versuch in ${s} s`; setTimeout(() => GER.gewollt && !GER.ws && gerVerbinden(), s * 1000);
-    }
+    else if (GER.gewollt) { GER.gewollt = false; gerAufraeumen(); GER.fehler = "Dieser Zugang darf keine Geräte anmelden"; }
     gerStatus();
   };
 }
 function gerTrennen() {
   GER.gewollt = false; localStorage.removeItem("als-geraet");
-  const ws = GER.ws; GER.ws = null; if (ws) ws.close();
+  const ws = GER.ws; GER.ws = null; if (ws) ws.close(1000);
   gerAufraeumen(); GER.fehler = ""; gerStatus();
 }
 $("#ger-verbinden").onclick = gerVerbinden;

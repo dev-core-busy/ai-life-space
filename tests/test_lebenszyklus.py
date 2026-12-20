@@ -137,6 +137,12 @@ def test_entscheiden_nur_ueber_rpc_des_entwicklers(make_config, controller_facto
     assert cfg and lz_mod.VERBESSERUNGEN_MAX == 3
 
 
+def ohne_werkstatt(monkeypatch, modul):
+    """Der Rückfall: ein LLM ohne Werkzeugaufrufe bzw. keine freie Werkstatt (Agent selbst: test_werkstatt.py)."""
+    monkeypatch.setattr(modul.lifespace.programmierer, "arbeite", lambda *a, **k: {
+        "status": "werkstatt", "grund": "", "dateien": {}, "schritte": 0, "tokens": 0, "dauer_s": 0})
+
+
 # --------------------------------------------------------------------------- Geist entscheidet
 def geist_pruefung(monkeypatch, antwort):
     g = lade("geist")
@@ -176,6 +182,7 @@ def test_geist_legt_skripte_mit_ausloeser_statt_dauerlauf_an(monkeypatch):
     monkeypatch.setattr(g.lifespace.memory, "erhoehen", lambda *a, **k: 1)
     monkeypatch.setattr(g.kg, "frage_json", lambda *a, **k: plan)
     monkeypatch.setattr(g.kg, "merke", lambda *a, **k: None)
+    ohne_werkstatt(monkeypatch, g)
     monkeypatch.setattr(g.lifespace.process, "spawn", lambda n, d, manifest: angelegt.append(manifest) or {})
     g.skript_anlegen({"name": "haken", "zweck": "z"})
     assert angelegt[0]["ausloeser"] == ["dialog.antwort"] and "autostart" not in angelegt[0]

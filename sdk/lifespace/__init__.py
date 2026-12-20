@@ -12,15 +12,17 @@ Alle Zugriffe nach außen laufen über den Controller::
     lifespace.events.publish("sensor.temperatur", {"wert": 21.5})
     lifespace.self.propose_change({"main.py": neuer_code}, beschreibung="…")
     lifespace.process.spawn("helfer", {"main.py": "print('hallo')"})
+    lifespace.programmierer.arbeite("Schreibe …", abgabe=["main.py"])     # schreiben, ausführen, berichtigen
     lifespace.verbund.senden("ARIS", "Hallo!")     # anderer Geist (verbundene Installation)
 """
 
-from . import dialog, events, kamera, lautsprecher, leinwand, llm, memory, mikrofon, packages, process, stt, verbund, vision, web
+from . import dialog, events, kamera, lautsprecher, leinwand, llm, memory, mikrofon, packages, process, programmierer, stt, verbund, vision, web, werkstatt
 from . import self as self  # noqa: PLW0127 – Modul heißt bewusst "self" (lifespace.self.propose_change)
 from .client import Client, LifespaceError, default_client
 
 __all__ = ["Client", "LifespaceError", "default_client", "dialog", "events", "llm", "memory", "packages",
-           "process", "self", "web", "leinwand", "verbund", "kamera", "mikrofon", "lautsprecher", "stt", "vision", "ping", "whoami"]
+           "process", "self", "web", "leinwand", "verbund", "kamera", "mikrofon", "lautsprecher", "stt", "vision", "programmierer",
+           "werkstatt", "ping", "whoami"]
 
 
 def ping() -> dict:

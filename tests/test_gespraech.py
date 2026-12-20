@@ -828,3 +828,80 @@ def test_zwischenstand_erreicht_die_oberflaeche_sofort(verbunden):
     eigene = [e["id"] for e in c.store.dialog() if e["data"].get("text") == "Das Wetter wird gut."]
     assert eigene and all(c.store.dialog_loeschen(i) for i in eigene)
     assert stand["teil"] is None and stand["stand"] > 0
+
+
+def test_abriss_wird_ueberbrueckt(tmp_path, monkeypatch):
+    """Live: Ein Dienst auf dem Rechner kappte die Verbindung alle paar Minuten für 5 s – mitten im Satz."""
+    async def go():
+        hub = HardwareHub(HardwareConfig(tts=TTSConfig(aktiv=True)), tmp_path)
+        gemessen = []
+        hub.messen = lambda art, wert, daten=None: gemessen.append((art, daten))
+        stueck = bytes([1]) + b"\x01\x00" * 1600
+
+        async def erzeugen(t):
+            yield pcm_to_wav(b"\x01\x00" * 1600)
+        monkeypatch.setattr(hub.tts, "saetze_erzeugen", erzeugen)
+        a, b, c, d = (Browser(hub) for _ in range(4))
+        beide = ["mikrofon", "lautsprecher"]
+        await hub.browser.verbinden(a, beide, gespraech=True, leitung="x")
+        aufnahme = asyncio.create_task(hub.mikrofon.record(0.5))
+        await bis(lambda: hub.browser.bedarf["mikrofon"])
+        for _ in range(2):
+            hub.browser.empfangen(a, stueck)
+        satz = asyncio.create_task(hub.sagen("Morgen regnet es.", "geist", sitzung="s"))
+        await bis(lambda: a.laufend)
+        nr = next(iter(hub.browser._wiedergaben))
+        await hub.browser.trennen(a)
+        assert hub.browser.im_gespraech() and hub.mikrofon.running and hub.kann_sprechen() and not aufnahme.done()
+        # Er hat den Satz zu Ende gespielt und liefert nach, was der Controller nicht bekam
+        await hub.browser.verbinden(b, beide, gespraech=True, leitung="x", wiedergabe={"fertig": [nr]})
+        assert hub.browser._ton_nr == 2 and not b.laufend
+        for _ in range(3):
+            hub.browser.empfangen(b, stueck)
+        assert len(await asyncio.wait_for(aufnahme, 3)) == 16000
+        assert (await asyncio.wait_for(satz, 3))["gesprochen"]
+        # Der nächste Satz kommt nie an → nach der Rückkehr noch einmal; der Browser merkt den Abriss zuerst
+        satz = asyncio.create_task(hub.sagen("Nimm einen Schirm mit.", "geist", sitzung="s"))
+        await bis(lambda: b.laufend)
+        await hub.browser.verbinden(c, beide, gespraech=True, leitung="x", wiedergabe={"fertig": [nr], "spielt": None})
+        await bis(lambda: c.laufend)
+        await hub.browser.trennen(b)                                     # verspätete Meldung der alten Verbindung
+        assert hub.browser.im_gespraech()
+        c.fertig()
+        assert (await asyncio.wait_for(satz, 3))["gesprochen"]
+        assert [g for g in gemessen if g[0] != "antwortzeit"] == [("luecke", None)] * 2
+        await hub.browser.trennen(c)                                     # ein anderer Browser ist keine Rückkehr
+        await hub.browser.verbinden(d, beide, gespraech=True, leitung="y")
+        assert hub.browser._ton_nr == 0 and gemessen[-1] == ("gespraech", {"grund": "abgelöst"})
+        monkeypatch.setattr("controller.hardware.HALTEN_S", 0.05)        # … und irgendwann ist Schluss
+        await hub.browser.trennen(d)
+        await bis(lambda: not hub.browser.gespraech and not hub.mikrofon.running)
+        assert gemessen[-1] == ("gespraech", {"grund": "abgerissen"})
+        await hub.stop()
+    asyncio.run(go())
+
+
+def test_messung_ziel_1(tmp_path):
+    from controller.messung import Gespraechsmessung
+    from controller.store import Store
+    m = Gespraechsmessung(Store(tmp_path / "x.sqlite"))
+    stand = lambda: {k["name"]: k for k in m.stand()["kriterien"]}                   # noqa: E731
+    assert all(k["erfuellt"] is None for k in stand().values())
+    for _ in range(48):
+        m.notieren("stimme", 0.7, {"ich": True, "dauer_s": 2.0})
+    for _ in range(102):
+        m.notieren("stimme", 0.1, {"ich": False, "dauer_s": 2.0})
+    for s in [1.5] * 19 + [4.0]:
+        m.notieren("antwortzeit", s)
+    assert stand()["Deine Stimme wird angenommen"]["erfuellt"] is None               # 48 von 50
+    for e in m.stand()["stimmen"][:2]:
+        assert m.berichtigen(e["nr"], True)                                          # zweimal verwarf er meine Stimme
+    k = stand()
+    assert k["Deine Stimme wird angenommen"]["stand"] == "96 %" and k["Deine Stimme wird angenommen"]["erfuellt"]
+    assert k["Fremde Stimmen werden ausgewertet"]["erfuellt"] and k["Zeit bis zum ersten Ton"]["erfuellt"]
+    assert not m.berichtigen(99999, True) and not m.berichtigen("1", True)
+    m.notieren("gespraech", 2000, {"grund": "beendet"})
+    assert stand()["Gespräch ohne Unterbrechung"]["erfuellt"] is False
+    m.store.MESSUNG_MAX = 10
+    m.notieren("stimme", 0.1, {"ich": False})
+    assert len(m.store.messungen("stimme")) == 10 and len(m.store.messungen("antwortzeit")) == 20

@@ -276,7 +276,8 @@ class SandboxManager:
         return args + ["--", "nice", "-n", str(lim["nice"])]
 
     def build_command(self, name: str, mf: Manifest | None = None, *, life_space: Path | None = None,
-                      entry: str | None = None, extra_env: dict[str, str] | None = None) -> list[str]:
+                      entry: str | None = None, extra_env: dict[str, str] | None = None,
+                      befehl: str | None = None) -> list[str]:
         mf = mf or self.manifest(name)
         entry = entry or mf.einstiegspunkt
         prefix = self._prefix(mf)
@@ -306,7 +307,9 @@ class SandboxManager:
         }
         for k, v in env.items():
             cmd += ["--setenv", k, v]
-        if entry.endswith(".py"):
+        if befehl is not None:
+            cmd += ["--", "/bin/bash", "-c", befehl]
+        elif entry.endswith(".py"):
             cmd += ["--", f"{SANDBOX_VENV}/bin/python", entry]
         else:
             cmd += ["--", "/bin/bash", entry]
@@ -583,18 +586,20 @@ class SandboxManager:
         return started
 
     async def run_probe(self, name: str, life_space: Path, entry: str, timeout: float,
-                        mf: Manifest) -> tuple[int | None, str]:
+                        mf: Manifest, *, befehl: str | None = None, kennung: str = "") -> tuple[int | None, str]:
         """Führt ``entry`` in einer Test-Sandbox aus, deren life-space nur ``life_space`` ist.
 
+        ``befehl`` statt ``entry``: Shell-Befehl (Werkstatt); ``kennung``: als wer die Sandbox am Controller gilt.
         Rückgabe: (Exit-Code oder None bei Zeitüberschreitung, Ausgabe)."""
         if shutil.which("bwrap") is None:
             raise SandboxError("bubblewrap (bwrap) ist nicht installiert")
-        cmd = self.build_command(name, mf, life_space=life_space, entry=entry,
-                                 extra_env={"LIFESPACE_PROBE": "1"})
+        # Werkstatt: Dateien ändern sich im Sekundentakt – eine .pyc mit gleicher Größe und Sekunde wäre veraltet
+        extra = {"LIFESPACE_PROBE": "1", **({"PYTHONDONTWRITEBYTECODE": "1"} if befehl is not None else {})}
+        cmd = self.build_command(name, mf, life_space=life_space, entry=entry, extra_env=extra, befehl=befehl)
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT, start_new_session=True)
-        self.probes[proc.pid] = f"{name}@probe"
+        self.probes[proc.pid] = kennung or f"{name}@probe"
         chunks: list[bytes] = []
         size = 0
 

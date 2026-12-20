@@ -161,6 +161,16 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Programmieren in Schritten (0.11.63):** Fähigkeiten und eigene Skripte schreibt der Geist nicht mehr blind in einer einzigen
+  Antwort. Er arbeitet in einer **Werkstatt** (`controller/werkstatt.py`): Datei schreiben, ausführen, Fehler lesen, berichtigen,
+  bis die Prüfung besteht. Die Werkstatt ist eine eigene Wegwerf-Sandbox, sieht kein anderes Skript, und alles, was nach außen
+  wirken würde (Ereignisse, Sprechen, Gedächtnis schreiben), ist dort nur Trockenlauf. „Fertig“ gilt erst, wenn der Prüfbefehl
+  außerhalb des Modells besteht; danach gelten unverändert die Prüfungen der Selbstoptimierung. Schritte, Zeit und Tokens je
+  Auftrag sind begrenzt. Der Ablauf (`sdk/lifespace/programmierer.py`) stammt von
+  [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent) (MIT, siehe `docs/lizenzen/`).
+- **Gespräch übersteht Verbindungsabrisse (0.11.62):** Reißt die Verbindung zum Browser kurz ab, läuft das Gespräch weiter: Der
+  Browser meldet sich wieder und liefert den Ton der Lücke nach, kein Satz wird doppelt gespielt. Das Dashboard misst das
+  Gespräch (Antwortzeit, passende Antworten, Abrisse, Stimmerkennung); gespeichert werden nur Zahlen, nie Ton oder Text.
 - **Jede Erinnerung nur einmal (0.11.61):** Legt ein Skript dieselbe Erinnerung noch einmal ab (gleicher Text, Typ und Quelle),
   ersetzt sie die ältere und zählt mit, wie oft und seit wann sie vorkommt. Schon vorhandene Wiederholungen legt der
   Controller beim Start zusammen; die älteren kommen ins Archiv, gelöscht wird nichts.

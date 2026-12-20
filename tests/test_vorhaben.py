@@ -272,6 +272,7 @@ def test_code_als_block_und_abgeschnitten_gemeldet(monkeypatch):
     kopf, code, grund = f.code_anfragen("p", True)
     assert code == "" and grund.startswith("Antwort abgeschnitten") and len(aufrufe) == 3     # keine Wiederholung
     # lernen meldet den Grund mit Auftrag zurück – und reicht nichts ein
+    monkeypatch.setattr(f, "programmieren", lambda *a, **k: None)           # keine Werkstatt: in einem Zug wie früher
     monkeypatch.setattr(f, "verzeichnis", lambda: [])
     monkeypatch.setattr(f, "einreichen", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("eingereicht")))
     antworten.append({"content": "", "stop_reason": "length"})

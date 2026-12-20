@@ -240,3 +240,22 @@ def test_web_geraet_ohne_hallo(web):
         with pytest.raises(Exception):
             ws.receive_json()
     assert web.hub.browser.verbindung is None
+
+
+@pytest.mark.parametrize("code, gewartet", ((1000, False), (1005, True), (1006, True)))
+def test_nur_ausgeschaltet_ist_absicht(tmp_path, code, gewartet):
+    """uvicorn meldet auch einen harten Abriss als 1005 – live galt das Mikrofon dann als ausgeschaltet."""
+    hub = hub_mit(tmp_path)
+    anm = Anmeldung(tmp_path)
+    anm.setze_passwort("geheim-123")
+    app = create_app(SimpleNamespace(hardware=hub, anmeldung=anm, cfg=SimpleNamespace(data_dir=tmp_path), admin_methods={}))
+    with TestClient(app, cookies={COOKIE: anm.neue_sitzung()}) as client:
+        with client.websocket_connect("/api/geraet") as ws:
+            ws.send_json({"typ": "hallo", "geraete": ["mikrofon"], "gespraech": False, "leitung": "x"})
+            assert ws.receive_json()["typ"] == "bereit"
+            ws.close(code)
+        for _ in range(100):
+            if hub.browser.verbindung is None:
+                break
+            __import__("time").sleep(0.02)
+        assert hub.browser.haelt is gewartet

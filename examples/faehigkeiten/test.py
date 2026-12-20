@@ -26,6 +26,34 @@ def aussagekraeftig(n: ast.AST) -> bool:
     return isinstance(n, ast.Assert) and not isinstance(n.test, ast.Constant)
 
 
+def woran(exc: BaseException, quelle: str, pfad: Path) -> str:
+    """Bei einem gescheiterten assert: Zeile, Vergleich und die tatsächlichen Werte – „AssertionError“ allein sagt niemandem,
+    was falsch war."""
+    text = f"{type(exc).__name__}: {exc}"
+    tb, rahmen = exc.__traceback__, None
+    while tb:
+        if Path(tb.tb_frame.f_code.co_filename).resolve() == pfad.resolve():
+            rahmen = (tb.tb_frame, tb.tb_lineno)
+        tb = tb.tb_next
+    if not rahmen:
+        return text
+    frame, zeile = rahmen
+    text += f" (Zeile {zeile})"
+    stelle = next((n for n in ast.walk(ast.parse(quelle)) if isinstance(n, ast.Assert) and n.lineno <= zeile <= n.end_lineno), None)
+    if isinstance(exc, AssertionError) and stelle is not None:
+        teile = [stelle.test.left, *stelle.test.comparators] if isinstance(stelle.test, ast.Compare) else [stelle.test]
+        for t in teile:
+            if isinstance(t, ast.Constant):
+                continue
+            try:
+                wert = eval(compile(ast.Expression(t), "<assert>", "eval"), frame.f_globals, frame.f_locals)  # noqa: S307 – eigener Testcode
+            except Exception:  # noqa: BLE001
+                continue
+            text += f"; {ast.unparse(t)[:120]} war {wert!r:.200}"
+        text += f"; verlangt: {ast.unparse(stelle.test)[:200]}"
+    return text
+
+
 def pruefe(pfad: Path) -> tuple[bool, str, int]:
     quelle = pfad.read_text()
     baum = ast.parse(quelle)
@@ -45,7 +73,7 @@ def pruefe(pfad: Path) -> tuple[bool, str, int]:
         modul.test()
         return True, "ok", asserts
     except Exception as exc:  # noqa: BLE001
-        return False, f"{type(exc).__name__}: {exc}"[:200], asserts
+        return False, woran(exc, quelle, pfad)[:900], asserts
     finally:
         signal.alarm(0)
 
