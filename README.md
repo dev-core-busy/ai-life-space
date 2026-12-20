@@ -161,6 +161,15 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Gespräch fast in Echtzeit (0.11.55):** Der Geist antwortet Menschen sofort, in einem einzigen laufenden LLM-Aufruf
+  ohne stilles Nachdenken; braucht eine Frage Gründlichkeit, denkt er gezielt nach (Werkzeug „nachdenken“). Der Text
+  erscheint im Dialog, während er entsteht, jeder fertige Satz wird gleich gesprochen. Gespräch und Ziele laufen
+  nebeneinander, Lernen und Merken folgen danach; Zeichnungen entstehen im Hintergrund. *Ins Wort fallen:* Redest du
+  dazwischen („Stopp“, das Weckwort oder ein paar Worte), verstummt er, hört auf zu formulieren und geht auf dich ein –
+  die eigene Stimme aus dem Lautsprecher zählt nicht (Konfiguration → Hardware → Mikrofon → „Ins Wort fallen“). Sprichst du
+  nach einer Denkpause weiter, bevor die Antwort zu hören ist, gehört beides zusammen. Die Spracherkennung beginnt schon
+  in der Pause am Satzende (entfernte Dienste). Das Abschalten des Nachdenkens nutzt bei OpenAI-kompatiblen Servern
+  `chat_template_kwargs.enable_thinking` (vLLM mit Qwen); kennt der Server das Feld nicht, geht es ohne weiter.
 - **Auge an jedem Kennwortfeld (0.11.53):** Es zeigt die Eingabe und – nur dem Admin, nach erneuter Eingabe seines
   Passworts (gilt fünf Minuten) – auch das gespeicherte Kennwort bzw. den Schlüssel. Jeder Abruf steht im Audit-Log.
 - **Verbund lesbar und ohne Nachhaken (0.11.53):** Übergibt ein Geist statt eines Satzes ein Objekt, geht es als Text hinaus.

@@ -26,7 +26,7 @@ def web(tmp_path, monkeypatch):
         return {"version": "x"}
 
     gesehen = []
-    ctrl = SimpleNamespace(anmeldung=Anmeldung(tmp_path), cfg=Config(data_dir=tmp_path), gesehen=gesehen,
+    ctrl = SimpleNamespace(live_wecker=set(), dialog_nr=0, anmeldung=Anmeldung(tmp_path), cfg=Config(data_dir=tmp_path), gesehen=gesehen,
                            audit=SimpleNamespace(ipc=lambda *a: gesehen.append(a)),
                            call_admin=call_admin, admin_methods={"controller.status": status})
     client = TestClient(create_app(ctrl), base_url="http://als.test")

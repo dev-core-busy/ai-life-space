@@ -614,8 +614,44 @@ def geist(monkeypatch):
     monkeypatch.setattr(g.lifespace.memory, "set", lambda k, v, geteilt=False: speicher.__setitem__(k, v))
     monkeypatch.setattr(g.lifespace.memory, "keys", lambda p="", geteilt=False: [k for k in speicher if k.startswith(p)])
     monkeypatch.setattr(g.lifespace.memory, "delete", lambda k, geteilt=False: speicher.pop(k, None) is not None)
+    monkeypatch.setattr(g, "zeige_teil", lambda *a: None)
+    monkeypatch.setattr(g, "gespraech_werkzeuge", lambda: [])
+    monkeypatch.setattr(g.lifespace.lautsprecher, "ausgesprochen", lambda s="", timeout=None: {"unterbrochen": False, "gehoert_s": 1})
     g._speicher = speicher
     return g
+
+
+def spricht(monkeypatch, g, *antworten):
+    """Das Modell: je Aufruf eine Antwort – Text (kommt in Stücken) oder {"name", "arguments"} (Werkzeugaufruf).
+    Liefert die Liste der Aufrufe (Nachrichten, Optionen)."""
+    aufrufe, folge = [], iter(antworten)
+
+    class Strom:
+        def __init__(self, msgs, **k):
+            aufrufe.append((msgs, k))
+            self.a, self.result, self.aus = next(folge), None, False
+
+        def abbrechen(self):
+            self.aus = True
+
+        def __iter__(self):
+            text = self.a if isinstance(self.a, str) else ""
+            for i in range(0, len(text), 5):
+                if self.aus:
+                    return
+                yield text[i:i + 5]
+            self.result = {"content": text, "stop_reason": "stop",
+                           "tool_calls": [] if isinstance(self.a, str) else [{"id": "c1", **self.a}]}
+    monkeypatch.setattr(g.lifespace.llm, "stream", Strom)
+    return aufrufe
+
+
+def ausgeredet(g):
+    """Warten, bis alle Sätze beim Lautsprecher sind (eigener Faden)."""
+    ende = time.time() + 5
+    while g.laufend and time.time() < ende:
+        time.sleep(0.005)
+    assert not g.laufend
 
 
 def test_gespraech_aktiv_bei_einer_person_oder_kuerzlich_gesprochen(geist):
@@ -735,10 +771,11 @@ def test_gesprochene_frage_wird_beantwortet_und_gesprochen_nur_einmal(geist, mon
     gesagt, gesendet = [], []
     monkeypatch.setattr(g.lifespace.lautsprecher, "sagen", lambda text, **k: gesagt.append(text) or {"gesprochen": True})
     monkeypatch.setattr(g, "antwort_senden", lambda d: gesendet.append(d))
-    monkeypatch.setattr(g, "handeln", lambda *a, **k: [])
     monkeypatch.setattr(g, "bilder_im_text", lambda t: "")
     monkeypatch.setattr(g.kg, "kontextblock", lambda *a: "")
-    monkeypatch.setattr(g.kg, "antwort", lambda msgs: "Es ist zehn Uhr.")
+    monkeypatch.setattr(g.lifespace.web, "search", lambda b, anzahl=5: [{"titel": "Wetter", "url": "u", "auszug": "20 Grad"}])
+    aufrufe = spricht(monkeypatch, g, "Es ist zehn Uhr.", {"name": "suchen", "arguments": {"begriff": "Wetter"}},
+                      "Es sind 20 Grad.", "Immer noch 20 Grad.")
     monkeypatch.setattr(g.kg, "anteil_geist", lambda *a: 0.2)
     monkeypatch.setattr(g.kg, "frage_json", lambda *a, **k: {"notiz": ""})
     monkeypatch.setattr(g.kg, "merke", lambda *a, **k: "")
@@ -749,19 +786,22 @@ def test_gesprochene_frage_wird_beantwortet_und_gesprochen_nur_einmal(geist, mon
          "topic": "mikrofon.weckwort"}
     g.dialog(k, {})
     g.dialog(dict(k, topic="mikrofon.transkript"), {})        # dieselbe Äußerung als Transkript
+    ausgeredet(g)
+    assert len(aufrufe) == 1 and aufrufe[0][1]["denken"] is False       # EIN Aufruf, ohne stilles Nachdenken
     assert gesagt == ["Es ist zehn Uhr."] and len(gesendet) == 1
     assert gesendet[0]["kanal"] == "sprache" and gesendet[0]["auf"] == "Wie spät ist es?"
     assert time.time() - g.stimme["zuletzt"] < 5
-    # Wird vor der Antwort gehandelt, zählt nur die danach formulierte – der Entwurf ohne Ergebnis entfällt
-    monkeypatch.setattr(g, "handeln", lambda *a, **k: ["suchen(Wetter) → 20 Grad"])
-    monkeypatch.setattr(g.kg, "antwort", lambda msgs: "Es sind 20 Grad." if "20 Grad" in msgs[0]["content"] else "Keine Ahnung.")
+    # Braucht die Antwort ein Werkzeug, sagt er es, statt zu schweigen; das Ergebnis geht in die Antwort ein
     g.dialog({"typ": "dialog", "inhalt": "Wie warm ist es?", "daten": {"kanal": "sprache"}, "topic": "mikrofon.transkript",
               "eingang": 123.0}, {})
-    assert gesagt[1:] == ["Es sind 20 Grad."] and gesendet[1]["auf_ts"] == 123.0
+    ausgeredet(g)
+    assert gesagt[1:] == ["Ich sehe kurz nach.", "Es sind 20 Grad."] and gesendet[1]["auf_ts"] == 123.0
+    assert gesendet[1]["text"] == "Es sind 20 Grad." and "20 Grad" in aufrufe[2][0][-1]["content"]
     # Dieselbe Frage später noch einmal gestellt: wieder eine Antwort
     g.dialog({"typ": "dialog", "inhalt": "Wie warm ist es?", "daten": {"kanal": "sprache"}, "topic": "mikrofon.transkript",
               "eingang": 130.0}, {})
-    assert len(gesagt) == 3
+    ausgeredet(g)
+    assert len(gesagt) == 4
 
 
 def test_werkzeug_sprechen_spricht_wirklich_oder_nennt_grund(geist, monkeypatch):
@@ -770,9 +810,9 @@ def test_werkzeug_sprechen_spricht_wirklich_oder_nennt_grund(geist, monkeypatch)
     monkeypatch.setattr(g.kg, "zaehle", lambda *a, **k: None)
     monkeypatch.setattr(g.lifespace.lautsprecher, "sagen",
                         lambda text, **k: gesagt.append(text) or {"gesprochen": True, "dauer_s": 1.2})
-    g.stimme["in_zug"] = False
+    g.im_zug.clear()
     erg = g.werkzeug("sprechen", "ich bin Kyma")
-    assert gesagt == ["ich bin Kyma"] and erg.startswith("Über den Lautsprecher gesprochen (1.2 s)") and g.stimme["in_zug"]
+    assert gesagt == ["ich bin Kyma"] and erg.startswith("Über den Lautsprecher gesprochen (1.2 s)") and g.im_zug["gesprochen"]
 
     def kaputt(text, **k):
         raise g.lifespace.LifespaceError(-32000, "Lautsprecher ist nicht aktiviert")
@@ -801,12 +841,10 @@ def test_chat_antwort_mit_erfundener_tonausgabe_wird_korrigiert(geist, monkeypat
     g = geist
     gesendet = []
     monkeypatch.setattr(g, "antwort_senden", lambda d: gesendet.append(d))
-    monkeypatch.setattr(g, "handeln", lambda *a, **k: [])
     monkeypatch.setattr(g, "bilder_im_text", lambda t: "")
     monkeypatch.setattr(g.kg, "kontextblock", lambda *a: "")
-    antworten = iter(["ich bin Kyma.\n(Audioausgabe über Lautsprecher aktiviert.)",
-                      "Ich habe es noch nicht laut gesagt – soll ich?"])
-    monkeypatch.setattr(g.kg, "antwort", lambda msgs: next(antworten))
+    spricht(monkeypatch, g, "ich bin Kyma.\n(Audioausgabe über Lautsprecher aktiviert.)")
+    monkeypatch.setattr(g.kg, "antwort", lambda msgs, **k: "Ich habe es noch nicht laut gesagt – soll ich?")
     for name, f in {"anteil_geist": lambda *a: 0.5, "frage_json": lambda *a, **k: {"notiz": ""},
                     "merke": lambda *a, **k: "", "zaehle": lambda *a, **k: None, "setze_selbst": lambda *a: None,
                     "selbst": lambda f, d=None: d}.items():
@@ -826,6 +864,7 @@ def test_personen_merken_unter_einem_namen_pruefstand_nie(geist, monkeypatch):
     monkeypatch.setattr(g, "bilder_im_text", lambda t: "")
     monkeypatch.setattr(g, "hinweis_aufnehmen", lambda *a: None)
     monkeypatch.setattr(g.kg, "kontextblock", lambda *a: "")
+    spricht(monkeypatch, g, "Gern.")
     monkeypatch.setattr(g.kg, "antwort", lambda msgs: "Gern.")
     monkeypatch.setattr(g.kg, "anteil_geist", lambda *a: 0.2)
     monkeypatch.setattr(g.kg, "frage_json", lambda *a, **k: lernen.append(a) or {"notiz": "spielt gern Go"})

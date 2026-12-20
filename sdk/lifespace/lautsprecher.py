@@ -23,10 +23,18 @@ def abspielen(audio: bytes, prioritaet: int = 5, lautstaerke: float = 1.0, warte
 
 
 def sagen(text: str, prioritaet: int = 3, warten: bool = True, timeout: float | None = None,
-          dialog: bool = True) -> dict:
+          dialog: bool = True, sitzung: str = "") -> dict:
     """Text sprechen (lokale Sprachausgabe des Controllers, Markdown und Links werden nicht vorgelesen).
     ``warten``: erst zurückkehren, wenn alles gesprochen ist. Während der Ausgabe hört das Mikrofon
-    nicht hin (keine Rückkopplung). Das Gesagte erscheint auch als Text im Dialog der Oberfläche; ``dialog=False``
+    nicht auf mich (keine Rückkopplung) – fällt mir aber jemand ins Wort, verstumme ich und im Ergebnis steht
+    ``unterbrochen``. ``sitzung``: Kennung einer Antwort, die Satz für Satz in mehreren Aufrufen kommt
+    (``warten=False``; danach ``ausgesprochen(sitzung)``). Das Gesagte erscheint auch als Text im Dialog der Oberfläche; ``dialog=False``
     nur, wenn das Skript denselben Text dort selbst zeigt (``dialog.antwort``)."""
     return default_client().call("lautsprecher.sagen", {"text": text, "prioritaet": prioritaet,
-                                                        "warten": warten, "dialog": dialog}, timeout)
+                                                        "warten": warten, "dialog": dialog,
+                                                        **({"sitzung": sitzung} if sitzung else {})}, timeout)
+
+
+def ausgesprochen(sitzung: str = "", timeout: float | None = None) -> dict:
+    """Wartet, bis alles gesprochen ist: ``{"unterbrochen": bool, "gehoert_s": Sekunden, die zu hören waren}``."""
+    return default_client().call("lautsprecher.ausgesprochen", {"sitzung": sitzung}, timeout)

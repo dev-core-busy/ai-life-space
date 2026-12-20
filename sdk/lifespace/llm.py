@@ -26,7 +26,7 @@ import queue
 import threading
 from typing import Iterator
 
-from .client import default_client
+from .client import LifespaceError, default_client
 
 _lokal = threading.local()
 
@@ -53,7 +53,7 @@ def mit_vorrang(f):
     return huelle
 
 
-def _params(messages, tools, max_tokens, stream):
+def _params(messages, tools, max_tokens, stream, denken=None):
     params: dict = {"messages": messages, "stream": stream}
     if getattr(_lokal, "an", False):
         params["vorrang"] = True
@@ -61,13 +61,18 @@ def _params(messages, tools, max_tokens, stream):
         params["tools"] = tools
     if max_tokens:
         params["max_tokens"] = max_tokens
+    if denken is not None:
+        params["denken"] = bool(denken)
     return params
 
 
 def chat(messages: list[dict], tools: list[dict] | None = None,
-         max_tokens: int | None = None, timeout: float | None = None) -> dict:
-    """Schickt eine Unterhaltung an das LLM und liefert die vollständige Antwort."""
-    return default_client().call("llm.chat", _params(messages, tools, max_tokens, False), timeout)
+         max_tokens: int | None = None, timeout: float | None = None, denken: bool | None = None) -> dict:
+    """Schickt eine Unterhaltung an das LLM und liefert die vollständige Antwort.
+
+    ``denken=False``: Das Modell antwortet sofort, ohne vorher still nachzudenken – viel schneller und sparsamer,
+    für schwierige Aufgaben aber schlechter. ``None`` = Einstellung des Controllers."""
+    return default_client().call("llm.chat", _params(messages, tools, max_tokens, False, denken), timeout)
 
 
 def ask(prompt: str, timeout: float | None = None) -> str:
@@ -75,14 +80,15 @@ def ask(prompt: str, timeout: float | None = None) -> str:
     return chat([{"role": "user", "content": prompt}], timeout=timeout)["content"]
 
 
-def see(bild: bytes, prompt: str, media_type: str = "image/jpeg", timeout: float | None = None) -> str:
+def see(bild: bytes, prompt: str, media_type: str = "image/jpeg", timeout: float | None = None,
+        denken: bool | None = None) -> str:
     """Schickt ein Bild (z. B. ``lifespace.kamera.foto()``) mit einer Frage an das LLM.
 
     Das konfigurierte LLM muss Bilder verstehen (multimodal)."""
     import base64
     content = [{"type": "text", "text": prompt},
                {"type": "image", "media_type": media_type, "data": base64.b64encode(bild).decode()}]
-    return chat([{"role": "user", "content": content}], timeout=timeout)["content"]
+    return chat([{"role": "user", "content": content}], timeout=timeout, denken=denken)["content"]
 
 
 def verbrauch() -> dict:
@@ -91,29 +97,43 @@ def verbrauch() -> dict:
 
 
 class Stream:
-    """Iteriert über Text-Stücke; danach steht die vollständige Antwort in ``result``."""
+    """Iteriert über Text-Stücke; danach steht die vollständige Antwort in ``result`` (None nach ``abbrechen``)."""
 
-    def __init__(self, messages, tools, max_tokens):
+    def __init__(self, messages, tools, max_tokens, denken=None):
+        self._abgebrochen = False
         self._queue: queue.Queue = queue.Queue()
         self._call = default_client().start(
-            "llm.chat", _params(messages, tools, max_tokens, True), on_notify=self._on_notify
+            "llm.chat", _params(messages, tools, max_tokens, True, denken), on_notify=self._on_notify
         )
         self._call.on_done = lambda: self._queue.put(None)
         if self._call.done:
             self._queue.put(None)
         self.result: dict | None = None
 
+    def abbrechen(self):
+        """Beendet die Antwort (auch aus einem anderen Thread): Der Controller stellt den LLM-Aufruf ein, das Iterieren
+        endet sofort. Verbraucht keine weiteren Tokens."""
+        if self._abgebrochen or self._call.done:
+            return
+        self._abgebrochen = True
+        self._queue.put(None)
+        try:
+            default_client().start("llm.abbrechen", {"anfrage": self._call.nr})
+        except LifespaceError:
+            pass                                 # Verbindung weg: dann läuft der Aufruf ohnehin ins Leere
+
     def _on_notify(self, note: dict):
         if note.get("method") == "llm.delta":
             self._queue.put(note.get("text", ""))
 
     def __iter__(self) -> Iterator[str]:
-        while (item := self._queue.get()) is not None:
+        while (item := self._queue.get()) is not None and not self._abgebrochen:
             yield item
-        self.result = self._call.wait()
+        if not self._abgebrochen:
+            self.result = self._call.wait()
 
 
 def stream(messages: list[dict], tools: list[dict] | None = None,
-           max_tokens: int | None = None) -> Stream:
-    """Streamt die Antwort: ``for text in llm.stream(msgs): ...``"""
-    return Stream(messages, tools, max_tokens)
+           max_tokens: int | None = None, denken: bool | None = None) -> Stream:
+    """Streamt die Antwort: ``for text in llm.stream(msgs): ...`` (``denken`` wie bei ``chat``)"""
+    return Stream(messages, tools, max_tokens, denken)

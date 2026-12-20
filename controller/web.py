@@ -2,7 +2,8 @@
 
 * ``GET /``            – die Oberfläche (controller/static/index.html)
 * ``POST /api/rpc``    – ``{"method": ..., "params": {...}}`` → dieselben Methoden wie der Admin-Socket
-* ``WS /api/live``     – schickt alle 2 s den Controller-Status (Live-Monitoring)
+* ``WS /api/live``     – schickt alle 2 s den Controller-Status (Live-Monitoring) und jede Änderung am Gespräch sofort
+  (``{"dialog": …}``: entstehende Antwort, denkt/gehört, neue Nachricht)
 * ``WS /api/geraet``   – dieser Browser als Kamera, Mikrofon, Lautsprecher (``hardware.BrowserGeraete``)
 * ``GET /api/leinwand/<id>`` – vom Geist gezeichnete Leinwand, isoliert (``controller/leinwand.py``)
 * ``POST /api/verbund`` – andere Installationen (Partner); ohne Sitzung, aber jede Anfrage signiert
@@ -306,13 +307,29 @@ def create_app(controller) -> FastAPI:
             return
         await ws.accept()
         gast = rolle(ws) == GAST
+        wecker, uhr = asyncio.Event(), asyncio.get_running_loop().time
+        controller.live_wecker.add(wecker)
+        naechster, gesendet = 0.0, controller.dialog_nr
+
+        async def senden(daten: dict):
+            await ws.send_json(fuer_gast(daten) if gast else daten)
         try:
             while True:
-                status = await controller.admin_methods["controller.status"](None, {})
-                await ws.send_json(fuer_gast(status) if gast else status)
-                await asyncio.sleep(LIVE_INTERVAL)
+                if controller.dialog_nr != gesendet:
+                    gesendet = controller.dialog_nr
+                    await senden({"dialog": controller.live_dialog()})
+                if uhr() >= naechster:
+                    await senden(await controller.admin_methods["controller.status"](None, {}))
+                    naechster = uhr() + LIVE_INTERVAL
+                try:
+                    await asyncio.wait_for(wecker.wait(), max(0.0, naechster - uhr()))
+                except asyncio.TimeoutError:
+                    pass
+                wecker.clear()
         except (WebSocketDisconnect, RuntimeError):
             pass
+        finally:
+            controller.live_wecker.discard(wecker)
 
     @app.websocket("/api/geraet")
     async def geraet(ws: WebSocket):

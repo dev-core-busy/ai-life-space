@@ -12,6 +12,9 @@
   abgeschlossenes Vorhaben wird dem Menschen gemeldet. Ist das LLM nicht erreichbar (Token-Limit), kostet eine Runde nichts.
 * Lebenszyklus (0.11.36): Der Controller legt eigene Skripte vor, die kaputt, unruhig oder wirkungslos sind
   (``skript.pruefung``); der Geist entscheidet mit Quelltext, Log und Befund: verbessern oder archivieren.
+* Gespräch (0.11.55): Spricht oder schreibt ein Mensch, antwortet ein eigener Faden sofort – ohne Sammelfenster, ohne
+  stilles Nachdenken, Satz für Satz (``Vortrag``); Ziele laufen daneben weiter, Lernen und Merken danach. Auch dieser
+  Inhalt wird global verbreitet (``verbreiten``). Unterricht und Prüfstand (``kg.INTERNE_PARTNER``) bleiben im Zyklus.
 * Verbund: Gespräch und Wissensaustausch mit anderen Geistern (``verbund.nachricht``, Werkzeuge ``geist_fragen``,
   ``geist_wissen``, ``wissen_uebernehmen``) – Grenzen für Runden und Nachrichten setzt der Controller.
 """
@@ -20,9 +23,10 @@ import hashlib
 import json
 import queue
 import re
+import threading
 import time
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import MutableMapping, MutableSequence
 from pathlib import Path
 
 import lifespace
@@ -41,7 +45,55 @@ BEDARF = {"pruefung": "wachstum", "verbund": "kontakt", "dialog": "kontakt", "sp
           "lernen": "kompetenz", "gedanke": "neugier", "frage": "neugier", "metakognition": "gewissheit",
           "vorhersage": "gewissheit", "erinnerung": "neugier"}
 
+
+class _Eigene:
+    """Arbeitszustand, den jeder Faden für sich hat: Gespräch und Ziele laufen gleichzeitig und dürfen sich ihre Bilder,
+    Zeichnungen und Aufträge nicht gegenseitig leeren oder unterschieben."""
+
+    def __init__(self, vorgabe):
+        self._vorgabe, self._lokal = vorgabe, threading.local()
+
+    @property
+    def _d(self):
+        if not hasattr(self._lokal, "d"):
+            self._lokal.d = self._vorgabe.copy()
+        return self._lokal.d
+
+    def __getitem__(self, i):
+        return self._d[i]
+
+    def __setitem__(self, i, wert):
+        self._d[i] = wert
+
+    def __delitem__(self, i):
+        del self._d[i]
+
+    def __len__(self):
+        return len(self._d)
+
+    def __eq__(self, anderes):
+        return self._d == (anderes._d if isinstance(anderes, _Eigene) else anderes)
+
+    def __repr__(self):
+        return repr(self._d)
+
+
+class EigeneListe(_Eigene, MutableSequence):
+    __hash__ = None
+
+    def insert(self, i, wert):
+        self._d.insert(i, wert)
+
+
+class EigenesDict(_Eigene, MutableMapping):
+    __hash__ = None
+
+    def __iter__(self):
+        return iter(list(self._d))
+
+
 eingang: queue.Queue = queue.Queue()
+gespraech: queue.Queue | None = None      # was Menschen mir sagen – eigener Faden (main); None: alles über den Zyklus
 steuerung: dict = {"gewichte": {}}
 ueberraschung: dict = {}
 arbeitsbereich: deque = deque(maxlen=PLAETZE)
@@ -111,6 +163,7 @@ ANWESENHEIT_FRISCH_S = 30
 BEGRUESSUNG_PAUSE_S = 4 * 3600
 NAMENSFRAGE_PAUSE_S = 600
 stimme: dict = {"zuletzt": 0.0, "beantwortet": {}}
+im_zug = EigenesDict({})     # was in diesem Zug geschah: „gesprochen“ (Werkzeug sprechen), „zeichnet“ (läuft nebenher)
 
 
 def anwesenheit() -> dict:
@@ -133,7 +186,24 @@ def einlassen(ev: dict):
         return                                   # nur, was der Controller wirklich empfangen bzw. gemessen hat
     if ev.get("topic") == "skript.pruefung" and d.get("entwickler") != ICH:
         return                                   # über fremde Skripte entscheidet ihr Entwickler
+    if d.get("nur_stopp") is True and ev.get("von") == "controller":
+        return                                   # „Stopp!“: verstummt bin ich schon, darauf ist nichts zu sagen
+    if gespraech is not None and an_mich_gesagt(ev):
+        gespraech.put({"_k": {**kandidat(ev), "typ": "dialog", "basis": 1.0}})
+        return
     eingang.put(ev)
+
+
+def an_mich_gesagt(ev: dict) -> bool:
+    """Wartet ein Mensch auf eine Antwort? (Prüfstand und Unterricht sind keine Menschen, „ja“ zu einer Freigabe erledigt
+    der Controller.)"""
+    d = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+    if d.get("freigabe_antwort"):
+        return False
+    if ev.get("topic") == "dialog.eingabe":
+        return d.get("von") not in kg.INTERNE_PARTNER
+    return ev.get("topic") == "mikrofon.weckwort" or folgefrage(ev) \
+        or (ev.get("topic") == "mikrofon.transkript" and gespraech_aktiv())
 
 
 def folgefrage(ev: dict) -> bool:
@@ -246,7 +316,7 @@ def laut_sagen(text: str) -> str:
     if not r.get("gesprochen"):
         return "NICHT gesprochen – nach dem Entfernen von Formatierung blieb kein Text übrig"
     stimme["zuletzt"] = time.time()
-    stimme["in_zug"] = True
+    im_zug["gesprochen"] = True
     kg.zaehle("dialog", "gesprochen")
     return f"Über den Lautsprecher gesprochen ({zahl(r.get('dauer_s'), 0):.1f} s): „{text[:300]}“"
 
@@ -293,7 +363,7 @@ def person_wahrgenommen(k: dict):
             text = kg.antwort([{"role": "system", "content": systemprompt(strategie())},
                                {"role": "user", "content": f"{name} ist gerade gekommen (Kamera). Was du über {name} "
                                 f"weißt: {'; '.join(map(str, notizen[-5:])) or 'wenig'}. Begrüße {name} mit EINEM kurzen, "
-                                "natürlichen gesprochenen Satz – ohne Markdown, ohne Emojis."}])
+                                "natürlichen gesprochenen Satz – ohne Markdown, ohne Emojis."}], denken=False)
         except lifespace.LifespaceError:
             text = f"Hallo {name}, schön, dass du da bist."
     else:
@@ -336,27 +406,16 @@ def handeln_sicher(text: str, person: str, verlauf: list, vor_kamera: str, schri
         im_auftrag["person"] = None
 
 
-def formulieren(text: str, person: str, getan: list[str], kontext: str, st: dict, bild: dict, verlauf: list,
-                gesprochen: bool) -> tuple[str, list, str]:
-    """Antwort formulieren; liefert Antwort, Nachrichten und den vollständigen Kontext."""
+def formulieren(text: str, person: str, getan: list[str], kontext: str, st: dict, bild: dict,
+                verlauf: list) -> tuple[str, list, str]:
+    """Unterricht und Prüfstand: nach dem Handeln antworten, mit Nachdenken. Liefert Antwort, Nachrichten und den
+    vollständigen Kontext. (Gespräch mit Menschen: ``gespraech_antworten``.)"""
     if getan:
         kontext += ("\n\nIN DIESEM ZUG WIRKLICH AUSGEFÜHRT (nur darauf stützen):\n" + "\n".join(getan))
     kontext += ("\n\nWICHTIG: Behaupte keine Handlung, die oben nicht steht, und beschreibe kein Bild, das du "
-                "nicht wirklich angesehen hast. Schreibe keine Werkzeugaufrufe oder JSON-Nachrichten in die Antwort "
-                "(etwa leinwand_senden(…)) – ausgeführt ist nur, was oben steht. Behaupte auch nicht, eine Anweisung "
-                "sei jetzt dauerhaft gespeichert oder verankert – das meldet das System selbst, wenn es geschehen ist. "
-                + ("Die geladenen Bilder erscheinen im Chat automatisch unter deiner Antwort – du zeigst sie also."
-                   if gesehen else "In diesem Zug hast du kein Bild geladen.")
-                + (" Deine gezeichneten Leinwände (" + ", ".join(f"„{g['titel']}“" for g in gezeichnet) + ") erscheinen "
-                   "im Chat unter deiner Antwort; erkläre kurz, wie man sie bedient." if gezeichnet else
-                   " In diesem Zug hast du nichts gezeichnet – kündige keine Zeichnung an.")
-                + ("" if gesprochen or stimme.get("in_zug") else " Deine Antwort erscheint nur als Text im Chat – über "
-                   "den Lautsprecher klingt nur, was du mit dem Werkzeug „sprechen“ wirklich gesagt hast."))
+                "nicht wirklich angesehen hast. Schreibe keine Werkzeugaufrufe oder JSON-Nachrichten in die Antwort – "
+                "ausgeführt ist nur, was oben steht.")
     system = systemprompt(st) + "\n\n" + kontext
-    if gesprochen:
-        system += ("\n\nDas Gespräch läuft gesprochen (Mikrofon und Lautsprecher): antworte kurz, natürlich und "
-                   "gut vorlesbar – höchstens drei kurze Sätze, außer es wird ausdrücklich mehr verlangt. Keine Listen, "
-                   "kein Markdown, keine Links, keine Emojis.")
     if bild.get("notizen"):
         system += f"\n\nWas du über {person} weißt: " + "; ".join(bild["notizen"][-8:])
     msgs = [{"role": "system", "content": system}] + verlauf + [{"role": "user", "content": text}]
@@ -364,6 +423,390 @@ def formulieren(text: str, person: str, getan: list[str], kontext: str, st: dict
         return kg.antwort(msgs), msgs, kontext
     except lifespace.LifespaceError as exc:
         return f"(Ich kann gerade nicht denken: {exc.message})", msgs, kontext
+
+
+# --------------------------------------------------------------------------- Schnelles Gespräch (0.11.55)
+# Gemessen: Mit stillem Nachdenken war der erste Satz nach 4,4 s fertig, ohne nach 0,2 s. Deshalb antwortet der Geist im
+# Gespräch sofort, in EINEM laufenden Aufruf mit Werkzeugen; gründlich denkt er, wenn die Frage es braucht (Werkzeug
+# „nachdenken“). Der Text erscheint, während er entsteht; jeder fertige Satz wird gleich gesprochen.
+GESPRAECH_SCHRITTE = 3               # so oft darf er vor der Antwort Werkzeuge benutzen
+AUFRUFE_JE_SCHRITT = 3
+TEIL_ABSTAND_S = 0.1                 # so oft höchstens geht der Zwischenstand an die Oberfläche
+WARTEN_GESPRAECH_S = 5               # so lange wartet im Gespräch die Frage an einen anderen Geist – Rest als Nachtrag
+SATZENDE = re.compile(r"[.!?…:][\"“”»)\]*]*(?=\s)|\n")
+KEIN_SATZENDE = re.compile(r"(?:\d|\b(?:[A-Za-zÄÖÜ]|bzw|ca|Dr|etc|evtl|ggf|inkl|max|min|Mio|Mrd|Nr|Prof|sog|St|usw|vgl))\.$")
+WERKZEUGSYNTAX = re.compile(r"```|\b(?:leinwand_senden|zeichnen)\s*\(|<tool_call>|\"nachricht\"\s*:")
+# Werkzeuge, die spürbar dauern: was die Oberfläche zeigt und was er sagt, statt zu schweigen
+TAETIGKEIT = {"suchen": ("sucht im Internet", "Ich sehe kurz nach."), "lesen": ("liest eine Webseite", "Ich lese das kurz nach."),
+              "bild_suchen": ("sucht ein Bild", "Ich suche ein Bild."), "bild_ansehen": ("sieht sich ein Bild an", ""),
+              "kamera_foto": ("sieht durch die Kamera", "Ich sehe mal hin."), "erinnern": ("erinnert sich", ""),
+              "nachdenken": ("denkt gründlich nach", "Lass mich kurz nachdenken."),
+              "geist_fragen": ("fragt einen anderen Geist", "Ich frage nach."), "sprechen": ("spricht", "")}
+
+
+def satz_ende(text: str, ab: int) -> int:
+    """Ende des nächsten fertigen Satzes ab ``ab`` (0 = noch keiner). „z. B.“, „3. Mai“ und „Dr.“ beenden keinen Satz."""
+    for m in SATZENDE.finditer(text, ab):
+        if text[ab:m.end()].strip() and not (m.group(0).startswith(".") and KEIN_SATZENDE.search(text[ab:m.start() + 1])):
+            return m.end()
+    return 0
+
+
+class Vortrag:
+    """Eine Antwort, während sie entsteht: Text laufend in den Chat, jeden fertigen Satz sofort sprechen. Sätze, die eine
+    Behauptung enthalten könnten, die erst am Ende geprüft wird, hält er zurück (``verdacht``) – Gesprochenes lässt sich
+    nicht zurücknehmen. Fällt jemand ins Wort, endet auch das Formulieren (``abbrechen``)."""
+
+    def __init__(self, gesprochen: bool, frage: str = ""):
+        self.id, self.frage = kg.neue_id(), frage
+        self.gesprochen = gesprochen
+        self.text = ""                       # Text des laufenden Schritts
+        self.verdacht = self.unterbrochen = self.ueberholt = False
+        self.strom = None
+        self.saetze: list[tuple[str, float]] = []      # gesprochen bzw. eingereiht: (Satz, Dauer in s)
+        self._bis, self._gezeigt = 0, 0.0
+        self._etwas_zu_hoeren = False
+        self._erster = threading.Event()     # der erste Satz ist zu hören – oder es wird nichts zu hören sein
+        self._schlange: queue.Queue = queue.Queue()
+        self._nach_ende = None
+        self._faden = threading.Thread(target=self._vorlesen, daemon=True) if gesprochen else None
+        if self._faden:
+            self._faden.start()
+
+    # -- Text
+    def stueck(self, t: str):
+        self.text += t
+        if not self.verdacht:
+            self._fertige_saetze()
+        self.zeigen()
+
+    def _fertige_saetze(self):
+        while (ende := satz_ende(self.text, self._bis)):
+            satz = self.text[self._bis:ende]
+            if verdaechtig(satz, self.gesprochen, self.frage):
+                self.verdacht = True
+                return
+            self._bis = ende
+            self.sagen(satz)
+
+    def zeigen(self, taetigkeit: str = ""):
+        jetzt = time.monotonic()
+        if self.verdacht and not taetigkeit or (not taetigkeit and jetzt - self._gezeigt < TEIL_ABSTAND_S):
+            return
+        self._gezeigt = jetzt
+        zeige_teil(self.text, taetigkeit)
+
+    def werkzeug_folgt(self, taetigkeit: str, ansage: str):
+        """Was vor einem Werkzeugaufruf steht („Ich sehe nach.“), stimmt – er handelt ja: aussprechen. Schweigt er, überbrückt
+        ``ansage`` die Wartezeit."""
+        rest = self.text[self._bis:].strip()
+        if rest and not WERKZEUGSYNTAX.search(rest):
+            self.sagen(rest)
+        elif ansage and not self._etwas_zu_hoeren:
+            self.sagen(ansage)
+        self.zeigen(taetigkeit)
+        self.text, self._bis, self.verdacht = "", 0, False
+
+    def abschluss(self, antwort: str):
+        """Die geprüfte Antwort steht fest: den Rest sprechen – bzw. alles, wenn sie anders lautet als das Entstandene."""
+        if not self.unterbrochen:
+            schon = self.text[:self._bis]
+            self.sagen(antwort[len(schon):] if antwort.startswith(schon) else antwort)
+
+    # -- Stimme
+    def sagen(self, satz: str):
+        if self.gesprochen and satz.strip() and not self.unterbrochen:
+            self._etwas_zu_hoeren = True
+            self._schlange.put(satz.strip())
+
+    def abbrechen(self):
+        self.unterbrochen = True
+        if self.strom:
+            self.strom.abbrechen()
+
+    def _vorlesen(self):
+        while (satz := self._schlange.get()) is not None:
+            if self.unterbrochen:
+                continue
+            try:                             # steht schon im Dialog; warten=False: der nächste Satz entsteht währenddessen
+                r = lifespace.lautsprecher.sagen(satz, prioritaet=2, warten=False, timeout=300, dialog=False, sitzung=self.id)
+            except lifespace.LifespaceError as exc:
+                print(f"Sprechen nicht möglich: {exc.message}", flush=True)
+                self._erster.set()
+                continue
+            if r.get("unterbrochen"):
+                self.ueberholt = bool(r.get("ueberholt")) and not self.saetze
+                self.abbrechen()
+            elif r.get("gesprochen"):
+                self.saetze.append((satz, zahl(r.get("dauer_s"), 0)))
+                stimme["zuletzt"] = time.time()
+            self._erster.set()
+        self._erster.set()
+        if self.saetze:
+            kg.zaehle("dialog", "gesprochen")
+            try:
+                r = lifespace.lautsprecher.ausgesprochen(self.id, timeout=300)
+                stimme["zuletzt"] = time.time()
+                if r.get("unterbrochen") and self._nach_ende:
+                    self._nach_ende(self.gehoert(zahl(r.get("gehoert_s"), 0)))
+            except (lifespace.LifespaceError, OSError) as exc:
+                print(f"Ende der Ansage unbekannt: {exc}", flush=True)
+        laufend.discard(self)
+
+    def gehoert(self, sekunden: float) -> str:
+        """Der Teil der Antwort, der zu hören war – nur den kennt der Mensch, wenn er mir ins Wort gefallen ist."""
+        teile = []
+        for satz, dauer in self.saetze:
+            if sekunden < dauer / 2:
+                break
+            teile.append(satz)
+            sekunden -= dauer
+        return " ".join(teile)
+
+    def erster_satz(self):
+        """Warten, bis feststeht, dass die Antwort gilt: Spricht der Mensch weiter, bevor etwas zu hören ist, ist sie
+        überholt."""
+        if self._faden and self._etwas_zu_hoeren:
+            self._erster.wait(120)
+
+    def schluss(self, unterbrochen=None):
+        """Nichts kommt mehr. ``unterbrochen(gehörter Text)`` läuft, falls jemand ins Wort fällt – auch noch später."""
+        self._nach_ende = unterbrochen
+        if self._faden:
+            self._schlange.put(None)
+        else:
+            laufend.discard(self)
+
+
+laufend: set[Vortrag] = set()            # Antworten, die gerade entstehen oder gesprochen werden
+
+
+def ins_wort_gefallen(ev: dict):
+    """Der Controller ist verstummt, weil jemand dazwischenredet: auch das Formulieren sofort beenden."""
+    d = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+    sitzungen = d.get("sitzungen") if isinstance(d.get("sitzungen"), list) else []
+    for v in list(laufend):
+        if ev.get("von") == "controller" and v.id in sitzungen:
+            v.abbrechen()
+
+
+def zeige_teil(text: str = "", taetigkeit: str = ""):
+    try:
+        lifespace.dialog.teil(text, taetigkeit)
+    except (lifespace.LifespaceError, OSError):
+        pass                                 # nur die Anzeige – die fertige Antwort kommt ohnehin
+
+
+# Ohne Nachdenken rutscht Qwen in langen Antworten gelegentlich ein chinesisches Wort in den deutschen Satz (gemessen: 3 von
+# 72, unabhängig von der Zufallsstreuung). Geht es um eine Sprache, ist fremde Schrift gewollt.
+FREMDE_SCHRIFT = re.compile(r"[\u0400-\u04ff\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+")
+SPRACHFRAGE = re.compile(r"chines|japan|korea|russ|ukrain|bulgar|serb|kyrill|schriftzeichen|kanji|übersetz|sprache|heißt", re.IGNORECASE)
+
+
+def verrutscht(satz: str, frage: str) -> bool:
+    return bool(FREMDE_SCHRIFT.search(satz)) and not FREMDE_SCHRIFT.search(frage) and not SPRACHFRAGE.search(frage)
+
+
+def fremdschrift_ersetzen(antwort: str, frage: str) -> str:
+    """Nur die betroffenen Sätze neu schreiben lassen; gelingt das nicht, die fremden Zeichen weglassen."""
+    if not verrutscht(antwort, frage):
+        return antwort
+    teile, ab = [], 0
+    while (ende := satz_ende(antwort, ab)):
+        teile.append(antwort[ab:ende])
+        ab = ende
+    for i, satz in enumerate(teile := [*teile, antwort[ab:]]):
+        if not FREMDE_SCHRIFT.search(satz):
+            continue
+        try:
+            neu = kg.antwort([{"role": "user", "content": "In diesen Satz sind Wörter in fremder Schrift gerutscht. Schreibe ihn "
+                               f"vollständig auf Deutsch, sonst unverändert. Antworte nur mit dem Satz.\n\n{satz.strip()}"}], denken=False)
+        except lifespace.LifespaceError:
+            neu = ""
+        brauchbar = neu and not FREMDE_SCHRIFT.search(neu) and len(neu) < 2 * len(satz) + 40
+        rand = re.match(r"\s*", satz).group(0), re.search(r"\s*$", satz).group(0)
+        teile[i] = rand[0] + neu.strip() + rand[1] if brauchbar else re.sub(r" {2,}", " ", FREMDE_SCHRIFT.sub("", satz))
+    kg.zaehle("dialog", "fremdschrift_ersetzt")
+    return "".join(teile)
+
+
+def verdaechtig(satz: str, gesprochen: bool, frage: str) -> bool:
+    """Könnte die Prüfung der ganzen Antwort diesen Satz noch verwerfen?"""
+    return bool(verrutscht(satz, frage) or WERKZEUGSYNTAX.search(satz) or VERSPRECHEN.search(satz) or kg.behauptete_grenze(satz)
+                or (not gesprochen and TON_BEHAUPTUNG.search(satz)))
+
+
+def gespraech_system(person: str, kontext: str, st: dict, bild: dict, gesprochen: bool) -> str:
+    system = (systemprompt(st) + "\n\n" + kontext
+              + "\n\nSO SPRICHST DU: Du bist mitten im Gespräch. Antworte direkt und natürlich – erst das Wichtigste, ohne "
+                "Einleitung, ohne die Frage zu wiederholen. Handeln kannst du NUR über deine Werkzeuge: Braucht die Bitte "
+                "etwas Aktuelles, ein Bild, ein Kamerafoto, eine Zeichnung, lautes Sprechen oder Nachschlagen im Gedächtnis, "
+                "rufe das Werkzeug wirklich auf, statt es nur anzukündigen. Fragt der Mensch nach etwas Gemeinsamem oder "
+                "Früherem, das nicht oben steht, schlage mit „erinnern“ nach, bevor du „weiß ich nicht“ sagst. Rechnen, "
+                "Logik, Planung und schwierige Fragen: erst „nachdenken“ aufrufen, dann antworten. Behaupte keine Handlung, "
+                "die du nicht ausgeführt hast, und beschreibe kein Bild, das du nicht angesehen hast. Schreibe keine "
+                "Werkzeugaufrufe oder JSON in die Antwort. Behaupte nicht, eine Anweisung sei jetzt dauerhaft gespeichert – "
+                "das meldet das System selbst. Geladene Bilder und Zeichnungen erscheinen von selbst im Chat.")
+    if gesprochen:
+        system += ("\n\nDas Gespräch läuft gesprochen (Mikrofon und Lautsprecher): antworte kurz, natürlich und "
+                   "gut vorlesbar – höchstens drei kurze Sätze, außer es wird ausdrücklich mehr verlangt. Keine Listen, "
+                   "kein Markdown, keine Links, keine Emojis. Das Gehörte kann Hörfehler enthalten; verstehe es dem Sinn nach.")
+    else:
+        system += ("\n\nDeine Antwort erscheint nur als Text im Chat – über den Lautsprecher klingt nur, was du mit dem "
+                   "Werkzeug „sprechen“ sagst.")
+    if bild.get("notizen"):
+        system += f"\n\nWas du über {person} weißt: " + "; ".join(map(str, bild["notizen"][-8:]))
+    return system
+
+
+def gespraech_werkzeug(name: str, argumente: dict, frage: str, kontext: str, schon: set) -> tuple[str, object]:
+    """Ein Werkzeug im Gespräch ausführen: (Ergebnis, Eingabe). Langes läuft nebenher weiter."""
+    eingabe = eingabe_aus(name, argumente)
+    if name in EINMAL_JE_ANTWORT and name in schon:
+        return "Schon in dieser Antwort geschehen – nicht noch einmal.", eingabe
+    if name == "nachdenken":
+        return nachdenken(str(eingabe or "") or frage, kontext), eingabe
+    if name == "zeichnen":
+        return zeichnen_nebenher(eingabe), eingabe
+    return werkzeug(name, eingabe), eingabe
+
+
+def nachdenken(frage: str, kontext: str) -> str:
+    """Gründlich, mit stillem Nachdenken des Modells – dauert Sekunden bis eine halbe Minute."""
+    try:
+        return kg.antwort([{"role": "system", "content": kontext[-6000:]},
+                           {"role": "user", "content": f"{frage}\n\nDenke gründlich nach. Antworte knapp mit dem Ergebnis "
+                                                       "und dem entscheidenden Weg dorthin."}])[:4000] or "ohne Ergebnis"
+    except lifespace.LifespaceError as exc:
+        return f"Nachdenken nicht möglich: {exc.message}"
+
+
+_zeichnet = threading.Lock()
+
+
+def zeichnen_nebenher(eingabe) -> str:
+    """Eine Leinwand entsteht in ein bis drei Minuten – das Gespräch geht währenddessen weiter, sie erscheint danach im Chat."""
+    if not _zeichnet.acquire(blocking=False):
+        return "Es entsteht schon eine Zeichnung – sie erscheint gleich im Chat. Keine zweite anfangen."
+    wer, vorher = im_auftrag.get("person") or "mensch", dict(leinwand_jetzt)
+
+    def arbeit():
+        try:
+            gesehen.clear()
+            gezeichnet.clear()
+            leinwand_jetzt.clear()
+            leinwand_jetzt.update(vorher)
+            erg = werkzeug("zeichnen", eingabe)
+            fertig = bool(gezeichnet)
+            antwort_senden({"text": f"Fertig: „{gezeichnet[0]['titel']}“." if fertig else
+                            f"Das Zeichnen hat nicht geklappt: {erg[:400]}", "an": wer, "auf": "", "anteil_geist": None,
+                            "rueckmeldung": True})
+            if fertig:
+                verlauf_merken([{"role": "assistant", "content": f"[Leinwand „{gezeichnet[0]['titel']}“ gezeichnet, "
+                                                                 f"id {gezeichnet[0]['id']}]"}])
+        except Exception as exc:  # noqa: BLE001 – eigener Faden: Fehler dürfen nicht verschwinden
+            print(f"Zeichnen: {type(exc).__name__}: {exc}", flush=True)
+        finally:
+            _zeichnet.release()
+    threading.Thread(target=lifespace.llm.mit_vorrang(arbeit), daemon=True).start()
+    im_zug["zeichnet"] = True
+    return ("Die Zeichnung entsteht jetzt und erscheint in ein bis drei Minuten von selbst im Chat. Sag das kurz; "
+            "beschreibe sie nicht, als wäre sie schon da.")
+
+
+def gespraech_antworten(text: str, wer: str, kontext: str, system: str, verlauf: list,
+                        vortrag: Vortrag) -> tuple[str, list, list[str]]:
+    """Antworten, während das Modell schreibt; bei Bedarf vorher Werkzeuge. Liefert den Text des letzten Schritts, die
+    Nachrichten und das Protokoll des wirklich Ausgeführten."""
+    msgs = [{"role": "system", "content": system}] + verlauf + [{"role": "user", "content": text}]
+    werkzeuge, getan, schon = gespraech_werkzeuge(), [], set()
+
+    def ohne_werkzeuge() -> list:            # dieselben Nachrichten ohne Werkzeugformat, für eine neue Formulierung
+        return [{"role": "system", "content": system + ("\n\nIN DIESEM ZUG WIRKLICH AUSGEFÜHRT (nur darauf stützen):\n"
+                                                        + "\n".join(getan) if getan else "")}, *verlauf, {"role": "user", "content": text}]
+    im_auftrag["person"] = wer
+    try:
+        for schritt in range(GESPRAECH_SCHRITTE + 1):
+            strom = vortrag.strom = lifespace.llm.stream(
+                msgs, tools=werkzeuge, max_tokens=kg.TOKENS, denken=False)
+            if vortrag.unterbrochen:                  # genau dazwischen ins Wort gefallen
+                strom.abbrechen()
+            for stueck in strom:
+                vortrag.stueck(stueck)
+            r = strom.result
+            if vortrag.unterbrochen or not isinstance(r, dict):
+                break
+            if not vortrag.text and r.get("content"):
+                vortrag.stueck(str(r["content"]))
+            aufrufe = [a for a in r.get("tool_calls") or [] if isinstance(a, dict) and a.get("name")][:AUFRUFE_JE_SCHRITT]
+            if not aufrufe or schritt == GESPRAECH_SCHRITTE:
+                break
+            msgs.append({"role": "assistant", "content": str(r.get("content") or ""), "tool_calls": aufrufe})
+            for a in aufrufe:
+                name = str(a["name"])
+                vortrag.werkzeug_folgt(*TAETIGKEIT.get(name, (f"benutzt {name}", "")))
+                argumente = a.get("arguments") if isinstance(a.get("arguments"), dict) else {}
+                erg, eingabe = gespraech_werkzeug(name, argumente, text, kontext, schon)
+                schon.add(name)
+                getan.append(f"{name}({str(eingabe)[:150]}) → {erg[:1500]}")
+                msgs.append({"role": "tool", "tool_call_id": a.get("id") or "", "content": erg[:4000]})
+            if schritt == GESPRAECH_SCHRITTE - 1:
+                msgs[-1]["content"] += "\n\n(Genug nachgesehen – antworte jetzt, ohne weiteres Werkzeug.)"
+    except lifespace.LifespaceError as exc:
+        if not vortrag.text.strip():
+            return f"(Ich kann gerade nicht denken: {exc.message})", ohne_werkzeuge(), getan
+        vortrag.stueck(f" … (abgebrochen: {exc.message})")
+    finally:
+        im_auftrag["person"] = None
+    if not vortrag.text.strip() and not vortrag.unterbrochen:
+        # Modell ohne verwertbare Antwort (z. B. Server kennt das Abschalten nicht und das Budget ging fürs Denken drauf)
+        try:
+            return kg.antwort(ohne_werkzeuge()), ohne_werkzeuge(), getan
+        except lifespace.LifespaceError as exc:
+            return f"(Ich kann gerade nicht denken: {exc.message})", ohne_werkzeuge(), getan
+    return vortrag.text.strip(), ohne_werkzeuge(), getan
+
+
+_verlauf_sperre = threading.Lock()
+
+
+def verlauf_merken(neu: list[dict]):
+    """Gesprächsverlauf fortschreiben (Gespräch, Unterricht und Nachträge laufen in verschiedenen Fäden)."""
+    with _verlauf_sperre:
+        alt = [m for m in (kg.selbst("dialogverlauf", []) or []) if isinstance(m, dict)]
+        kg.setze_selbst("dialogverlauf", (alt + neu)[-12:])
+
+
+def verlauf_kuerzen(antwort: str, gehoert: str):
+    """Ins Wort gefallen: Im Verlauf steht nur, was zu hören war – auf den Rest kann sich der Mensch nicht beziehen."""
+    with _verlauf_sperre:
+        verlauf = [m for m in (kg.selbst("dialogverlauf", []) or []) if isinstance(m, dict)]
+        for m in reversed(verlauf):
+            if m.get("role") == "assistant" and str(m.get("content") or "").startswith(antwort):
+                m["content"] = (gehoert + " … " if gehoert else "") + "(Hier bin ich unterbrochen worden.)"
+                kg.setze_selbst("dialogverlauf", verlauf)
+                return
+
+
+nachher: queue.Queue | None = None       # Arbeit nach der Antwort (Lernen, Merken); None: gleich erledigen
+
+
+def danach(arbeit, *args):
+    """Nach der Antwort Nötiges nebenher erledigen – sonst wartet die nächste Frage, bis das Lernen fertig ist."""
+    if nachher is None:
+        arbeit(*args)
+    else:
+        nachher.put((arbeit, args))
+
+
+def nachher_schleife():
+    while True:
+        arbeit, args = nachher.get()
+        try:
+            with lifespace.llm.vorrang():
+                arbeit(*args)
+        except Exception as exc:  # noqa: BLE001 – Nebensache: darf das Gespräch nicht beenden
+            print(f"Nach dem Gespräch ({arbeit.__name__}): {type(exc).__name__}: {exc}", flush=True)
 
 
 def dialog(k: dict, st: dict):
@@ -389,17 +832,19 @@ def _dialog(k: dict, st: dict):
     # wer: Absender, an den die Antwort geht; person: unter welchem Namen ich mir etwas über ihn merke
     # (Sammelnamen wie „mensch“/„stimme“ → die bekannte Person; Prüfstand ist keine Person → None)
     wer = str(k["daten"].get("von") or (wer_spricht() if gesprochen else "mensch"))
+    intern = wer in kg.INTERNE_PARTNER                    # Prüfstand, Unterricht: Gründlichkeit zählt, nicht Tempo
     denken_melden(text, wer, gesprochen)
     pkey = f"person:{schluessel}" if (schluessel := kg.person_schluessel(wer)) else None
     person = schluessel or wer
     bild = (lifespace.memory.get(pkey, {}, geteilt=True) or {}) if pkey else {}
     bild = bild if isinstance(bild, dict) else {}
     # Frühere Antworten mit (falschen) Selbstbeschränkungen nicht weiter als Vorbild mitgeben
-    verlauf = [m for m in (kg.selbst("dialogverlauf", []) or [])[-8:]
-               if isinstance(m, dict) and not (m.get("role") == "assistant" and kg.behauptete_grenze(str(m.get("content"))))]
+    verlauf = [{"role": m["role"], "content": str(m.get("content") or "")} for m in (kg.selbst("dialogverlauf", []) or [])[-8:]
+               if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+               and not (m["role"] == "assistant" and kg.behauptete_grenze(str(m.get("content"))))]
     gesehen.clear()
     gezeichnet.clear()
-    stimme["in_zug"] = False
+    im_zug.clear()
     kontext = kg.kontextblock(text, int(st.get("gedaechtnis_k", 5)))
     if (lw_kontext := leinwand_kontext(k["daten"])):
         kontext += "\n\n" + lw_kontext
@@ -407,69 +852,100 @@ def _dialog(k: dict, st: dict):
         kontext += "\n\nVon dir gerade angesehen (du hast das Bild wirklich geladen und gesehen):\n" + bilder
     if (vor_kamera := kamera_kontext()):
         kontext += "\n\n" + vor_kamera
-    if gesprochen:
-        # Im Gespräch zählt jede Sekunde: Antwort schon formulieren, während geprüft wird, ob vorher etwas zu tun
-        # ist. Meist ist nichts zu tun – dann steht sie sofort; sonst wird sie verworfen und neu geschrieben.
-        with ThreadPoolExecutor(1) as nebenher:
-            entwurf = nebenher.submit(lifespace.llm.mit_vorrang(formulieren), text, person, [], kontext, st, bild,
-                                      verlauf, True)
-            getan = handeln_sicher(text, person, verlauf, "\n".join(filter(None, [vor_kamera, lw_kontext])), 2)
-            antwort, msgs, kontext_fertig = entwurf.result()
-        if getan:
-            antwort, msgs, kontext_fertig = formulieren(text, person, getan, kontext, st, bild, verlauf, True)
-    else:
+    vortrag = None
+    if intern:
         wz, akt = lern_werkzeuge(wer, k["daten"])
         getan = handeln_sicher(text, person, verlauf, "\n".join(filter(None, [vor_kamera, lw_kontext])), 3, wz, akt)
-        antwort, msgs, kontext_fertig = formulieren(text, person, getan, kontext, st, bild, verlauf, False)
+        antwort, msgs, kontext_fertig = formulieren(text, person, getan, kontext, st, bild, verlauf)
+    else:
+        vortrag = Vortrag(gesprochen, text)
+        laufend.add(vortrag)
+        try:
+            antwort, msgs, getan = gespraech_antworten(
+                text, wer, kontext, gespraech_system(person, kontext, st, bild, gesprochen), verlauf, vortrag)
+        except BaseException:
+            vortrag.schluss()
+            zeige_teil()
+            raise
+        kontext_fertig = kontext + "\n" + "\n".join(getan)
     # Das Eigene des Geistes (ohne die festen Werte): Grundlage der Anteilsschätzung
     # (Vorgaben des Menschen sind so wenig Eigenes wie die festen Werte)
     eigenes = "\n".join([kontext_fertig.replace(kg.KERN, "").replace(kg.vorgaben_block() or "\0", "")
                          .replace(kg.identitaet_block() or "\0", ""),
-                         "; ".join(bild.get("notizen") or [])]
+                         "; ".join(map(str, bild.get("notizen") or []))]
                          + [str(m.get("content") or "") for m in verlauf if isinstance(m, dict)])
     antwort = werkzeugtext_entfernen(antwort)
-    if not gesehen and not gezeichnet and VERSPRECHEN.search(antwort):
-        antwort = ehrlich_neu(msgs, antwort, getan)
-    if not gesprochen and not stimme.get("in_zug") and TON_BEHAUPTUNG.search(antwort):
-        antwort = ehrlich_neu(msgs, antwort, getan, "ton")
-    if kg.behauptete_grenze(antwort):
-        # Keine vermeintlichen Grenzen hinnehmen: daraus wird ein Ziel, eine Lösung zu entwickeln
-        key = kg.ziel_anlegen(f"Lösung entwickeln für die Bitte von {person}: {text}", "faehigkeit",
-                              quelle="mensch" if pkey else "geist")
-        if key:
-            z = lifespace.memory.get(key, {}, geteilt=True) or {}
-            z.update({"fuer": wer, "anfrage": text[:500], "kontext": gespraechskontext(verlauf, person)})
-            lifespace.memory.set(key, z, geteilt=True)
-            eingang.put({"topic": "ziel.neu", "data": {"key": key, "text": z.get("text", "")}})
-            antwort = ("Das kann ich noch nicht direkt – ich entwickle gerade eine Lösung (zum Beispiel eine "
-                       "neue Fähigkeit oder ein eigenes Skript) und melde mich mit dem Ergebnis. Komme ich "
-                       "allein nicht weiter, bitte ich dich um Hilfe.")
-            kg.zaehle("dialog", "grenze_umgewandelt")
+    if not (vortrag and vortrag.unterbrochen):
+        antwort = fremdschrift_ersetzen(pruefen(antwort, msgs, getan, gesprochen), text)
+        if kg.behauptete_grenze(antwort):
+            antwort = grenze_umwandeln(antwort, text, wer, person, bool(pkey), verlauf)
+    if vortrag:
+        vortrag.abschluss(antwort)
+        vortrag.erster_satz()
+        if vortrag.ueberholt:                             # er sprach weiter: mit dem Nachsatz zusammen neu beantworten
+            vortrag.schluss()
+            stimme["beantwortet"].pop(text, None)
+            zeige_teil()
+            return k
+        if vortrag.unterbrochen:
+            antwort = (antwort + " …").strip()
     anteil = kg.anteil_geist(antwort, eigenes, text)
     antwort_senden({"text": antwort, "an": wer, "auf": text, "anteil_geist": anteil, "auf_ts": k.get("eingang"),
                     **({"kanal": "sprache"} if gesprochen else {}),
+                    **({"unterbrochen": True} if vortrag and vortrag.unterbrochen else {}),
                     **({"stoerung": True} if antwort.startswith("(Ich kann gerade nicht denken") else {})})
-    if gesprochen:
-        sprechen(antwort)
     gemalt = "".join(f"\n[Leinwand „{g['titel']}“ gezeichnet, id {g['id']}]" for g in gezeichnet)
-    verlauf += [{"role": "user", "content": text}, {"role": "assistant", "content": antwort + gemalt}]
-    kg.setze_selbst("dialogverlauf", verlauf[-12:])
+    verlauf_merken([{"role": "user", "content": text}, {"role": "assistant", "content": antwort + gemalt}])
+    if vortrag:
+        vortrag.schluss(lambda gehoert: verlauf_kuerzen(antwort, gehoert))
+    danach(nachbereiten, wer, person, pkey, text, antwort, bool(k["daten"].get("leinwand")))
+    return None
+
+
+def pruefen(antwort: str, msgs: list, getan: list[str], gesprochen: bool) -> str:
+    """Nur Wahres: angekündigte Bilder und behauptete Tonausgaben, die es nicht gab, ehrlich neu formulieren."""
+    if not gesehen and not gezeichnet and not im_zug.get("zeichnet") and VERSPRECHEN.search(antwort):
+        antwort = ehrlich_neu(msgs, antwort, getan)
+    if not gesprochen and not im_zug.get("gesprochen") and TON_BEHAUPTUNG.search(antwort):
+        antwort = ehrlich_neu(msgs, antwort, getan, "ton")
+    return antwort
+
+
+def grenze_umwandeln(antwort: str, text: str, wer: str, person: str, mensch: bool, verlauf: list) -> str:
+    """Keine vermeintlichen Grenzen hinnehmen: Daraus wird ein Ziel, eine Lösung zu entwickeln."""
+    key = kg.ziel_anlegen(f"Lösung entwickeln für die Bitte von {person}: {text}", "faehigkeit",
+                          quelle="mensch" if mensch else "geist")
+    if not key:
+        return antwort
+    z = lifespace.memory.get(key, {}, geteilt=True) or {}
+    z.update({"fuer": wer, "anfrage": text[:500], "kontext": gespraechskontext(verlauf, person)})
+    lifespace.memory.set(key, z, geteilt=True)
+    eingang.put({"topic": "ziel.neu", "data": {"key": key, "text": z.get("text", "")}})
+    kg.zaehle("dialog", "grenze_umgewandelt")
+    return ("Das kann ich noch nicht direkt – ich entwickle gerade eine Lösung (zum Beispiel eine "
+            "neue Fähigkeit oder ein eigenes Skript) und melde mich mit dem Ergebnis. Komme ich "
+            "allein nicht weiter, bitte ich dich um Hilfe.")
+
+
+def nachbereiten(wer: str, person: str, pkey: str | None, text: str, antwort: str, aus_leinwand: bool):
+    """Nach der Antwort: erinnern, Hinweise auf offene Ziele, Dauerhaftes über den Menschen und seine Vorgaben."""
     kg.merke(f"{person}: {text}\nIch: {antwort}", typ="dialog", quelle=wer)
     try:
         hinweis_aufnehmen(wer, text)
     except Exception as exc:  # noqa: BLE001 – Nebensache: darf das Gespräch nicht stören
         print(f"Hinweis-Prüfung: {type(exc).__name__}: {exc}", flush=True)
+    kg.zaehle("dialog", "anzahl")
     if not pkey:                                    # Prüfstand: nichts über ihn lernen, keine Vorgaben
-        kg.zaehle("dialog", "anzahl")
         return
-    bild.update({"name": person, "letzte_interaktion": kg.jetzt()})
     lerne = kg.frage_json(lern_prompt(person, text, antwort), {"notiz": ""})
+    bild = lifespace.memory.get(pkey, {}, geteilt=True)      # jetzt erst lesen: das Lernen dauert, anderes ging weiter
+    bild = bild if isinstance(bild, dict) else {}
+    bild.update({"name": person, "letzte_interaktion": kg.jetzt()})
     if isinstance(lerne, dict) and lerne.get("notiz"):
         bild["notizen"] = ([x for x in bild.get("notizen") or [] if isinstance(x, str)] + [str(lerne["notiz"])[:300]])[-30:]
     lifespace.memory.set(pkey, bild, geteilt=True)
-    if isinstance(lerne, dict) and not k["daten"].get("leinwand"):
+    if isinstance(lerne, dict) and not aus_leinwand:
         vorgabe_uebernehmen(lerne, person, text)
-    kg.zaehle("dialog", "anzahl")
 
 
 def lern_prompt(person: str, text: str, antwort: str) -> str:
@@ -485,6 +961,19 @@ def lern_prompt(person: str, text: str, antwort: str) -> str:
             '{"notiz": "…" oder "", "vorgabe": "…" oder "", "ersetzt": "id" oder ""}')
 
 
+VERNEINUNG = {"nicht", "nie", "niemals", "kein", "keine", "keinen", "keiner", "ohne"}
+
+
+def schon_vorgabe(text: str) -> bool:
+    """Sagt eine festgehaltene Vorgabe schon dasselbe? Das Modell „erkennt“ eine Vorgabe gern beim nächsten Satz noch
+    einmal, leicht anders formuliert. „Mit“ und „ohne Emojis“ sind verschieden."""
+    def kern(t: str) -> tuple[set, bool]:
+        worte = set(re.findall(r"\w+", t.lower()))
+        return {w for w in worte if len(w) > 3} - VERNEINUNG, bool(worte & VERNEINUNG)
+    neu, verneint = kern(text)
+    return bool(neu) and any(neu <= alt and verneint == nein for alt, nein in (kern(v["text"]) for v in kg.vorgaben()))
+
+
 def vorgabe_uebernehmen(lerne: dict, person: str, text: str):
     """Erkannte Vorgabe dem Controller melden (er prüft, dass sie vom Menschen stammt) und dem Menschen
     ehrlich sagen, dass sie jetzt wirklich festgehalten ist."""
@@ -492,6 +981,8 @@ def vorgabe_uebernehmen(lerne: dict, person: str, text: str):
     if not isinstance(vorgabe, str) or len(vorgabe.strip()) < 4:
         return
     ersetzt = lerne.get("ersetzt") if isinstance(lerne.get("ersetzt"), str) else ""
+    if not ersetzt.strip() and schon_vorgabe(vorgabe):
+        return
     erg = kg.vorgabe_melden(vorgabe.strip(), text, ersetzt.strip())
     if isinstance(erg, dict) and erg.get("neu"):
         antwort_senden({"text": f"📌 Als feste Vorgabe gespeichert: „{erg.get('text', vorgabe)}“"
@@ -511,11 +1002,24 @@ VERBUND_AKTIONEN = {"geist_fragen", "geist_wissen", "wissen_uebernehmen"}
 # und keine Rückfrage per geist_fragen (der andere wartet womöglich gerade selbst auf mich)
 VERBUND_GESPRAECH_AKTIONEN = {"suchen", "lesen", "erinnern", "geist_wissen", "wissen_uebernehmen"}
 VERBUND_NACHSCHLAGEN = 2               # höchstens so oft nachschlagen, bevor geantwortet wird
-abgeholt: deque = deque(maxlen=200)  # Antworten, die geist_fragen schon bekommen hat – nicht noch einmal beantworten
+abgeholt: deque = deque(maxlen=200)  # Nachrichten, um die sich schon jemand kümmert – nicht noch einmal beantworten
+erwartet: set[str] = set()           # meine Fragen, auf deren Antwort geist_fragen gerade wartet
+_abholen = threading.Lock()
+
+
+def abholen(nid: str) -> bool:
+    """Diese Nachricht übernehmen – genau einer der Fäden (Zyklus bzw. wartendes ``geist_fragen``) bekommt sie."""
+    with _abholen:
+        if nid in abgeholt:
+            return False
+        abgeholt.append(nid)
+        return True
+
+
 OFFEN_MAX = 50
 offen: dict = {}                   # id → Frage im Auftrag eines Menschen, deren Antwort nicht in der Wartezeit kam
-im_auftrag: dict = {"person": None}  # wer im Gespräch gerade etwas von mir will (für späte Antworten)
-im_faden: dict = {"id": None}        # Gespräch mit einem anderen Geist, in dem ich gerade nachschlage (für den Verlauf)
+im_auftrag = EigenesDict({"person": None})  # wer im Gespräch gerade etwas von mir will (für späte Antworten)
+im_faden = EigenesDict({"id": None})        # Gespräch mit einem anderen Geist, in dem ich gerade nachschlage (für den Verlauf)
 RUECKFRAGEN_MAX = 10
 RUECKFRAGE_S = 24 * 3600            # so lange wartet die Frage eines anderen Geistes auf die Antwort meines Menschen
 
@@ -632,6 +1136,7 @@ def geist_fragen(e: dict) -> str:
                 f"nicht beantwortet („{str(wartet.get('text'))[:150]}“). Seine Antwort kommt als Nachricht und steht dann in deinem "
                 "Gedächtnis – mach inzwischen etwas anderes, frag nicht noch einmal.")
     eingetroffen: queue.Queue = queue.Queue()
+    gesendet: dict = {}
 
     def merken(ev):
         if ev.get("von") == "controller" and isinstance(ev.get("data"), dict):
@@ -639,8 +1144,10 @@ def geist_fragen(e: dict) -> str:
     lifespace.events.subscribe("verbund.nachricht", merken)
     try:
         gesendet = lifespace.verbund.senden(an, text)
+        erwartet.add(str(gesendet["id"]))
         faden_merken(gesendet["faden"], "ich", text, gesendet["an"])
-        ende = time.time() + VERBUND_WARTEN_S
+        warten_s = WARTEN_GESPRAECH_S if im_auftrag.get("person") else VERBUND_WARTEN_S     # ein Mensch wartet nicht 3 min
+        ende = time.time() + warten_s
         while True:
             rest = ende - time.time()
             try:                                 # nach Ablauf nur noch schon Eingetroffenes
@@ -651,12 +1158,11 @@ def geist_fragen(e: dict) -> str:
             if d.get("antwort_auf") != gesendet["id"]:
                 # Ein anderer Geist schreibt mir, während ich warte: gleich beantworten. Fragen sich zwei Geister
                 # gleichzeitig, warteten sonst beide bis zum Ende vergeblich auf den anderen.
-                if d.get("id") and d.get("id") not in abgeholt:
+                if not im_auftrag.get("person"):         # (im Gespräch mit einem Menschen übernimmt das der Zyklus)
                     try:
                         verbund_gespraech(kandidat(ev), strategie())
                     except lifespace.LifespaceError as exc:
                         print(f"Nachricht von {d.get('von')} nicht beantwortet: {exc.message}", flush=True)
-                    abgeholt.append(d.get("id"))
                 continue
             if d.get("antwort_auf") == gesendet["id"]:
                 abgeholt.append(d.get("id"))
@@ -665,14 +1171,17 @@ def geist_fragen(e: dict) -> str:
                          typ="verbund", quelle=gesendet["an"], wichtigkeit=5)
                 kg.zaehle("verbund", "fragen_beantwortet")
                 return f"{gesendet['an']} antwortet: {str(d.get('text'))[:2500]}"
+        if im_auftrag.get("person"):             # die späte Antwort bekommt der Mensch als Nachtrag
+            offen[gesendet["id"]] = {"partner": gesendet["an"], "frage": text[:300], "fuer": im_auftrag["person"]}
+            while len(offen) > OFFEN_MAX:
+                offen.pop(next(iter(offen)))
     finally:
         lifespace.events.remove_handler(merken)
-    if im_auftrag.get("person"):                 # die späte Antwort bekommt der Mensch als Nachtrag
-        offen[gesendet["id"]] = {"partner": gesendet["an"], "frage": text[:300], "fuer": im_auftrag["person"]}
-        while len(offen) > OFFEN_MAX:
-            offen.pop(next(iter(offen)))
+        if gesendet:
+            erwartet.discard(str(gesendet["id"]))
     kg.zaehle("verbund", "fragen_offen")
-    return f"An {gesendet['an']} gesendet; keine Antwort innerhalb von 3 min – sie kommt später als Nachricht."
+    return (f"An {gesendet['an']} gesendet; noch keine Antwort – sie kommt später als Nachricht"
+            + (" und geht dann als Nachtrag an deinen Menschen." if im_auftrag.get("person") else "."))
 
 
 def geist_wissen(e: dict) -> str:
@@ -728,8 +1237,8 @@ def verbund_gespraech(k: dict, st: dict):
     partner, text, nid = str(d.get("von") or ""), k["inhalt"].strip(), str(d.get("id") or "")
     if not partner or not text or not nid:
         return
-    if nid in abgeholt:                          # geist_fragen hat die Antwort schon bekommen und verarbeitet
-        return
+    if str(d.get("antwort_auf") or "") in erwartet or not abholen(nid):
+        return                                   # die Antwort verarbeitet geist_fragen bzw. sie ist schon verarbeitet
     vorher = faden(d.get("faden"))
     faden_merken(d.get("faden"), partner, text)
     kg.zaehle("verbund", "empfangen")
@@ -959,7 +1468,7 @@ def faehigkeit_lernen(eingabe) -> str:
     return f"Lernauftrag {auftrag} läuft noch – das Ergebnis erscheint in der nächsten Runde"
 
 
-offene_lernauftraege: list[str] = []      # Lernaufträge des laufenden Ziels ohne Ergebnis
+offene_lernauftraege = EigeneListe([])      # Lernaufträge des laufenden Ziels ohne Ergebnis
 
 
 SKRIPT_VORLAGE = """Ein Skript läuft isoliert und erreicht alles nur über das SDK `lifespace`:
@@ -981,7 +1490,7 @@ def auslöser_erlaubt(a: str) -> bool:
 
 
 SKRIPTE_PRO_TAG = 3
-aktuelles_ziel: dict = {}                # das Ziel, an dem gerade gearbeitet wird (für skript_anlegen)
+aktuelles_ziel = EigenesDict({})           # das Ziel, an dem gerade gearbeitet wird (für skript_anlegen)
 
 
 def skript_anlegen(e: dict) -> str:
@@ -1028,9 +1537,14 @@ def skript_anlegen(e: dict) -> str:
     return f"Skript {name} angelegt und gestartet ({'läuft' if erg.get('gestartet') else 'wartet'})"
 
 
-gesehen: list[dict] = []                 # Bilder der laufenden Antwort bzw. des laufenden Ziels (für den Chat)
+gesehen = EigeneListe([])                # Bilder der laufenden Antwort bzw. des laufenden Ziels (für den Chat)
 BILD_MAX_BYTES = 170_000                 # Ereignisse sind auf 256 KiB begrenzt (Base64 +33 %)
 URL = re.compile(r"https?://[^\s<>\"')]+")
+
+
+def sofort() -> bool | None:
+    """``denken`` für LLM-Aufrufe in Werkzeugen: Im Gespräch wartet ein Mensch – ohne Nachdenken."""
+    return False if im_auftrag.get("person") else None
 
 
 def bild_ansehen(url: str, frage: str, info: dict | None = None) -> str:
@@ -1051,7 +1565,7 @@ def bild_ansehen(url: str, frage: str, info: dict | None = None) -> str:
     gesehen.append({"quelle": url, "typ": typ, **meta,
                     **({"base64": b64} if len(daten) <= BILD_MAX_BYTES and belegt + len(b64) < 230_000 else {})})
     try:
-        return lifespace.llm.see(daten, frage, media_type=typ)[:3000]
+        return lifespace.llm.see(daten, frage, media_type=typ, denken=sofort())[:3000]
     except lifespace.LifespaceError as exc:
         return f"Bild geladen und im Chat gezeigt, aber Ansehen fehlgeschlagen: {exc.message}"
 
@@ -1071,7 +1585,7 @@ def kamera_foto(frage: str = "") -> str:
                     **({"base64": b64} if len(daten) <= BILD_MAX_BYTES and belegt + len(b64) < 230_000 else {})})
     try:
         befund = lifespace.llm.see(daten, frage.strip() or "Beschreibe genau, was auf diesem Kamerabild zu sehen ist.",
-                                   media_type="image/jpeg")[:3000]
+                                   media_type="image/jpeg", denken=sofort())[:3000]
     except lifespace.LifespaceError as exc:
         return f"Kamerafoto aufgenommen und im Chat gezeigt, aber Ansehen fehlgeschlagen: {exc.message}"
     return f"Kamerafoto aufgenommen, angesehen und im Chat gezeigt: {befund}"
@@ -1176,8 +1690,8 @@ def bild_suchen(begriff: str, frage: str = "") -> str:
 
 
 # --------------------------------------------------------------------------- Leinwände (zeichnen)
-gezeichnet: list[dict] = []              # Leinwände der laufenden Antwort (für den Chat)
-leinwand_jetzt: dict = {}                # Leinwand, aus der die aktuelle Eingabe kommt bzw. zuletzt gezeichnet
+gezeichnet = EigeneListe([])             # Leinwände der laufenden Antwort (für den Chat)
+leinwand_jetzt = EigenesDict({})         # Leinwand, aus der die aktuelle Eingabe kommt bzw. zuletzt gezeichnet
 LEINWAND_ID = re.compile(r"^[0-9a-f]{16}$")
 LEINWAND_TOKENS = 16000                  # ein ganzes HTML-Dokument plus Denken (bei leerem Längenabbruch doppelt)
 
@@ -1336,36 +1850,84 @@ def leinwand_kontext(daten: dict) -> str:
         if isinstance(b, dict) and isinstance(b.get("base64"), str) and str(b.get("typ") or "").startswith("image/"):
             try:
                 befund = lifespace.llm.see(base64.b64decode(b["base64"]), "Beschreibe genau, was auf diesem Bild "
-                                           "(aus einer Leinwand im Chat) zu sehen ist.", media_type=str(b["typ"]))[:2000]
+                                           "(aus einer Leinwand im Chat) zu sehen ist.", media_type=str(b["typ"]), denken=False)[:2000]
                 teile.append(f"Mitgeschicktes Bild (von dir angesehen): {befund}")
             except (lifespace.LifespaceError, ValueError) as exc:
                 teile.append(f"Mitgeschicktes Bild nicht ansehbar: {exc}")
     return "\n".join(teile)
 
 
-DIALOG_WERKZEUGE = """- bild_suchen: passendes freies Bild im Internet finden, laden, selbst ansehen und im Chat zeigen,
-  eingabe = Suchbegriff (am besten englisch)
-- bild_ansehen: Bild unter einer bekannten URL laden, ansehen und im Chat zeigen, eingabe = {"url": …, "frage": …}
-- kamera_foto: Foto (Snapshot) der angeschlossenen Kamera aufnehmen, ansehen und im Chat zeigen –
-  direkt nutzbar, keine Freigabe nötig; eingabe = Frage an das Bild (oder leer)
-- suchen: Websuche, eingabe = Suchbegriff
-- lesen: Webseite lesen, eingabe = URL
-- erinnern: im eigenen Gedächtnis suchen, eingabe = Stichworte
-- sprechen: Text laut über den Lautsprecher sagen (wenn der Mensch dich bittet, etwas zu sagen, vorzulesen
-  oder auszusprechen), eingabe = genau der zu sprechende Text
-- person_benennen: Namen für ein Gesicht vor der Kamera speichern, wenn sich jemand vorstellt („Ich bin Maria“),
-  eingabe = {"name": …} (bei mehreren Unbekannten zusätzlich "id")
-- zeichnen: selbst etwas Sichtbares oder Interaktives im Chat erzeugen – Zeichnung, Skizze, Diagramm, Grafik, Karte,
-  Spielbrett zum gemeinsamen Spielen (Go, Schach …), 3D-Ansicht, Animation, Simulation, Rechner, Quiz, Lernhilfe …;
-  eingabe = {"titel": …, "auftrag": "genau, was zu sehen ist und wie man damit umgeht", "basis": id (zum Ändern,
-  Reparieren oder Neustarten einer bestehenden Leinwand – die neue Fassung ersetzt sie)}.
-  Nur wenn der Mensch etwas Neues sehen will oder eine Leinwand kaputt ist – nie eine zweite für dasselbe (z. B. ein
-  weiteres Brett für ein laufendes Spiel); höchstens eine je Antwort
-- leinwand_senden: einer Leinwand im Chat antworten (z. B. deinen Spielzug machen) gemäß ihrer Schnittstelle,
-  eingabe = {"id": …, "nachricht": {…}}; höchstens einmal je Antwort (ein Zug)
-- antworten: nichts (mehr) zu tun – jetzt antworten"""
-DIALOG_AKTIONEN = {"bild_suchen", "bild_ansehen", "kamera_foto", "suchen", "lesen", "erinnern", "person_benennen",
-                   "sprechen", "zeichnen", "leinwand_senden"}
+# Werkzeuge im Gespräch: Name → (Beschreibung, {Angabe: Erklärung}). Daraus entstehen die Werkzeugliste des Modells
+# (``gespraech_werkzeuge``) und die Textfassung für den Unterricht (``DIALOG_WERKZEUGE``).
+GESPRAECH_WERKZEUGE = {
+    "bild_suchen": ("Passendes freies Bild im Internet finden, laden, selbst ansehen und im Chat zeigen",
+                    {"begriff": "Suchbegriff (am besten englisch)"}),
+    "bild_ansehen": ("Bild unter einer bekannten URL laden, ansehen und im Chat zeigen",
+                     {"url": "Adresse des Bildes", "frage": "was du darauf erkennen willst"}),
+    "kamera_foto": ("Foto (Snapshot) der angeschlossenen Kamera aufnehmen, ansehen und im Chat zeigen – direkt nutzbar, "
+                    "keine Freigabe nötig", {"frage": "Frage an das Bild (oder leer)"}),
+    "suchen": ("Websuche, auch für alles Aktuelle (Nachrichten, Wetter, Preise …)", {"begriff": "Suchbegriff"}),
+    "lesen": ("Webseite lesen", {"url": "Adresse der Seite"}),
+    "erinnern": ("Im eigenen Gedächtnis suchen: frühere Gespräche, Erlebnisse, Gelerntes", {"stichworte": "Stichworte"}),
+    "sprechen": ("Text laut über den Lautsprecher sagen (wenn der Mensch dich bittet, etwas zu sagen, vorzulesen oder "
+                 "auszusprechen)", {"text": "genau der zu sprechende Text"}),
+    "person_benennen": ("Namen für ein Gesicht vor der Kamera speichern, wenn sich jemand vorstellt („Ich bin Maria“)",
+                        {"name": "Name der Person", "id": "Kennung, nur bei mehreren Unbekannten"}),
+    "zeichnen": ("Selbst etwas Sichtbares oder Interaktives im Chat erzeugen – Zeichnung, Skizze, Diagramm, Grafik, Karte, "
+                 "Spielbrett zum gemeinsamen Spielen (Go, Schach …), 3D-Ansicht, Animation, Simulation, Rechner, Quiz, "
+                 "Lernhilfe. Nur wenn der Mensch etwas Neues sehen will oder eine Leinwand kaputt ist – nie eine zweite für "
+                 "dasselbe (z. B. ein weiteres Brett für ein laufendes Spiel); höchstens eine je Antwort",
+                 {"titel": "kurzer Titel", "auftrag": "genau, was zu sehen ist und wie man damit umgeht",
+                  "basis": "id einer bestehenden Leinwand, die geändert, repariert oder neu gestartet werden soll (die neue "
+                           "Fassung ersetzt sie), sonst leer"}),
+    "leinwand_senden": ("Einer Leinwand im Chat antworten (z. B. deinen Spielzug machen) gemäß ihrer Schnittstelle; "
+                        "höchstens einmal je Antwort (ein Zug)",
+                        {"id": "id der Leinwand", "nachricht": "JSON-Objekt gemäß Schnittstelle"}),
+}
+NACHDENKEN = ("Gründlich und in Ruhe über eine schwierige Frage nachdenken (Rechnen, Logik, Planung, Abwägen, Fehlersuche), "
+              "dauert einige Sekunden", {"frage": "die vollständige Frage mit allen nötigen Angaben"})
+WEITERE_ANGABEN = {"geist_fragen": ("an", "text"), "geist_wissen": ("von", "art", "suche"),
+                   "wissen_uebernehmen": ("von", "einsicht", "faehigkeit"), "verbund_antworten": ("nr", "text")}
+FREIWILLIG = {"frage", "id", "basis", "suche", "einsicht", "faehigkeit", "nr"}
+
+
+def werkzeug_zeile(name: str, beschreibung: str, angaben: dict) -> str:
+    eingabe = next(iter(angaben.values())) if len(angaben) == 1 else \
+        "{" + ", ".join(f'"{n}": {erklaerung}' for n, erklaerung in angaben.items()) + "}"
+    return f"- {name}: {beschreibung}, eingabe = {eingabe}"
+
+
+DIALOG_WERKZEUGE = "\n".join(werkzeug_zeile(n, *w) for n, w in GESPRAECH_WERKZEUGE.items()) \
+    + "\n- antworten: nichts (mehr) zu tun – jetzt antworten"
+DIALOG_AKTIONEN = set(GESPRAECH_WERKZEUGE)
+
+
+def werkzeug_schema(name: str, beschreibung: str, angaben: dict) -> dict:
+    return {"name": name, "description": beschreibung, "parameters": {
+        "type": "object",
+        "properties": {n: {"type": "object" if n == "nachricht" else "string", **({"description": erklaerung} if erklaerung else {})}
+                       for n, erklaerung in angaben.items()},
+        "required": [n for n in angaben if n not in FREIWILLIG or (name, n) == ("nachdenken", "frage")]}}
+
+
+def gespraech_werkzeuge() -> list[dict]:
+    """Werkzeugliste für das Modell – mit Verbund nur, wenn er eingeschaltet ist."""
+    liste = [werkzeug_schema(n, *w) for n, w in GESPRAECH_WERKZEUGE.items()] + [werkzeug_schema("nachdenken", *NACHDENKEN)]
+    if (vw := verbund_werkzeuge()):
+        for zeile in re.split(r"\n(?=- )", vw) + [z for z in [rueckfragen_werkzeug()] if z]:
+            name, _, beschreibung = zeile.removeprefix("- ").partition(": ")
+            liste.append(werkzeug_schema(name, beschreibung, dict.fromkeys(WEITERE_ANGABEN.get(name, ()), "")))
+    return liste
+
+
+def eingabe_aus(name: str, argumente: dict):
+    """Angaben des Modells → Eingabe für ``werkzeug``: bei einer einzigen Angabe deren Wert, sonst alle."""
+    angaben = NACHDENKEN[1] if name == "nachdenken" else GESPRAECH_WERKZEUGE.get(name, ("", {}))[1]
+    if len(angaben) == 1:
+        return argumente.get(next(iter(angaben)), next(iter(argumente.values()), ""))
+    return {k: v for k, v in argumente.items() if v not in ("", None)}
+
+
 EINMAL_JE_ANTWORT = {"zeichnen", "leinwand_senden"}   # sonst: drei Bretter bzw. drei Steine auf einmal
 
 
@@ -1439,7 +2001,7 @@ def ehrlich_neu(msgs: list, antwort: str, getan: list[str], art: str = "bild") -
                + (" (Protokoll: " + " | ".join(g[:300] for g in getan) + ")" if getan else " (nichts)")
                + ", nenne bei einem Fehlschlag den Grund und kündige nichts an, was du nicht jetzt tust.")
     try:
-        neu = kg.antwort(msgs + [{"role": "assistant", "content": antwort}, {"role": "user", "content": hinweis}])
+        neu = kg.antwort(msgs + [{"role": "assistant", "content": antwort}, {"role": "user", "content": hinweis}], denken=False)
     except lifespace.LifespaceError:
         neu = ""
     kg.zaehle("dialog", "versprechen_korrigiert")
@@ -1962,6 +2524,54 @@ def verfallen(k: dict) -> bool:
     return time.time() - k.get("eingang", time.time()) > VERFALL_S.get(k["topic"], VERFALL_WAHRNEHMUNG_S)
 
 
+_verbreiten = threading.Lock()
+
+
+def verbreiten(sieger: dict, sal: float, konkurrenten: int):
+    """Der gewählte Inhalt kommt in den Arbeitsbereich und wird allen Modulen mitgeteilt."""
+    with _verbreiten:
+        arbeitsbereich.append({"typ": sieger["typ"], "quelle": sieger["quelle"], "inhalt": sieger["inhalt"][:400],
+                               "salienz": round(sal, 3), "zeit": time.time()})
+        stand = list(arbeitsbereich)
+        kg.setze_selbst("arbeitsbereich", stand)
+    lifespace.events.publish("ws.broadcast", {"typ": sieger["typ"], "quelle": sieger["quelle"],
+                                              "inhalt": sieger["inhalt"][:1500], "salienz": round(sal, 3),
+                                              "konkurrenten": konkurrenten, "arbeitsbereich": stand})
+    kg.zaehle("workspace", "broadcasts")
+
+
+def gespraech_schritt(warten_s: float = 30):
+    """Ein Beitrag des Gesprächs: sofort, der Reihe nach; inzwischen zusammen Gesagtes wird zusammen beantwortet."""
+    try:
+        wartend = [nimm(gespraech.get(timeout=warten_s))]
+    except queue.Empty:
+        return
+    while True:
+        try:
+            wartend.append(nimm(gespraech.get_nowait()))
+        except queue.Empty:
+            break
+    wartend = sorted((k for k in sprache_buendeln(wartend) if k["inhalt"].strip()), key=lambda k: k.get("eingang", 0))
+    for k in wartend[1:]:
+        gespraech.put({"_k": k})
+    if not wartend:
+        return
+    k = wartend[0]
+    danach(verbreiten, k, salienz(k, {}), len(wartend) - 1)
+    if dialog(k, strategie()) is not None:       # überholt: Der Mensch sprach weiter – mit dem Nachsatz zusammen
+        gespraech.put({"_k": k})
+        time.sleep(0.2)
+
+
+def gespraech_schleife():
+    while True:
+        try:
+            gespraech_schritt()
+        except Exception as exc:  # noqa: BLE001 – ein kaputter Beitrag darf das Gespräch nicht beenden
+            print(f"Gespräch ({type(exc).__name__}): {exc}", flush=True)
+            time.sleep(1)
+
+
 def zyklus():
     try:
         kandidaten = [nimm(eingang.get(timeout=30))]
@@ -1998,14 +2608,7 @@ def zyklus():
     sal, sieger = bewertet[0]
     for _, r in bewertet[1:]:                # Verlierer bleiben im Wettbewerb, bis sie verfallen
         eingang.put({"_k": r})
-    arbeitsbereich.append({"typ": sieger["typ"], "quelle": sieger["quelle"], "inhalt": sieger["inhalt"][:400],
-                           "salienz": round(sal, 3), "zeit": time.time()})
-    kg.setze_selbst("arbeitsbereich", list(arbeitsbereich))
-    lifespace.events.publish("ws.broadcast", {"typ": sieger["typ"], "quelle": sieger["quelle"],
-                                              "inhalt": sieger["inhalt"][:1500], "salienz": round(sal, 3),
-                                              "konkurrenten": len(bewertet) - 1,
-                                              "arbeitsbereich": list(arbeitsbereich)})
-    kg.zaehle("workspace", "broadcasts")
+    verbreiten(sieger, sal, len(bewertet) - 1)
     st = strategie()
     if sieger["typ"] == "dialog":             # Weckwort oder Eingabe – direkt angesprochen
         dialog(sieger, st)
@@ -2092,6 +2695,11 @@ def neuversuche():
 
 
 def main():
+    global gespraech, nachher
+    gespraech, nachher = queue.Queue(), queue.Queue()
+    lifespace.events.subscribe("gespraech.unterbrochen", ins_wort_gefallen)
+    for schleife in (gespraech_schleife, nachher_schleife):
+        threading.Thread(target=schleife, name=schleife.__name__, daemon=True).start()
     for muster in list(WAHRNEHMUNG) + ["ws.kandidat"]:
         lifespace.events.subscribe(muster, einlassen)
     for muster in ("faehigkeit.gelernt", "faehigkeit.abgelehnt"):

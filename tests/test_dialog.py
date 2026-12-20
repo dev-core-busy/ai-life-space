@@ -164,7 +164,7 @@ def test_dialog_handelt_wirklich_und_zeigt_bild(monkeypatch):
             return {"text": _json.dumps(commons)}
         return {"content_type": "image/png", "data_base64": png}
     monkeypatch.setattr(g.lifespace.web, "fetch", fetch)
-    monkeypatch.setattr(g.lifespace.llm, "see", lambda daten, frage, media_type="": "Eine Haufenwolke vor blauem Himmel.")
+    monkeypatch.setattr(g.lifespace.llm, "see", lambda daten, frage, media_type="", **k: "Eine Haufenwolke vor blauem Himmel.")
     plaene = iter([{"aktion": "bild_suchen", "eingabe": "Wolken"}, {"aktion": "antworten"}])
     monkeypatch.setattr(g.kg, "frage_json", lambda *a, **k: next(plaene, {"aktion": "antworten"}))
     g.gesehen.clear()
@@ -230,7 +230,7 @@ def test_dialog_nimmt_kamerafoto_auf_und_zeigt_es(monkeypatch):
     monkeypatch.setattr(g.lifespace.kamera, "foto", lambda *a, **k: jpg)
     fragen = []
     monkeypatch.setattr(g.lifespace.llm, "see",
-                        lambda daten, frage, media_type="": fragen.append((daten, media_type)) or "Ein Schreibtisch.")
+                        lambda daten, frage, media_type="", **k: fragen.append((daten, media_type)) or "Ein Schreibtisch.")
     plaene = iter([{"aktion": "kamera_foto", "eingabe": "Was liegt auf dem Tisch?"}, {"aktion": "antworten"}])
     monkeypatch.setattr(g.kg, "frage_json", lambda *a, **k: next(plaene, {"aktion": "antworten"}))
     g.gesehen.clear()

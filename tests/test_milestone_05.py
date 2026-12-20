@@ -230,6 +230,7 @@ def test_folgefrage_ohne_weckwort_nur_kurz_nach_gesprochener_antwort(tmp_path):
             text["t"] = t
             if vor_s is not None:
                 hub.lautsprecher.sprache_ende = time.monotonic() - vor_s - 0.5   # Äußerung dauert 0,5 s
+            hub._satzende = 0.0                                     # kein Nachsatz zur vorigen Äußerung
             gesendet.clear()
             await hub._utterance(tone(0.5))
             return next(d for top, d in gesendet if top == "mikrofon.transkript"), [top for top, _ in gesendet]

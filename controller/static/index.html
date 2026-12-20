@@ -922,6 +922,10 @@
               title="So lange nach einer gesprochenen Antwort des Geists geht es ohne Weckwort weiter"><b id="nl-wert" style="min-width:64px;text-align:right">10 s</b></div>
             <div class="muted">So lange nach jeder gesprochenen Antwort darfst du ohne Weckwort weitersprechen. Läuft im
               Hintergrund Radio, kann es in dieser Zeit als Folgefrage durchrutschen – dann kürzer stellen.</div></div>
+          <label>Ins Wort fallen</label>
+          <div><input name="unterbrechen" type="checkbox">
+            <div class="muted">Redest du dazwischen, während der Geist spricht, verstummt er sofort und hört dir zu. „Stopp“ genügt,
+              ein Weckwort brauchst du dafür nicht.</div></div>
         </form>
         <div class="row" style="margin-top:12px"><button class="btn primary" data-save="mikrofon">Speichern</button></div>
       </div>
@@ -1223,7 +1227,11 @@ function connectLive() {
     if (ev.code === 4401) { location.reload(); return; }   // Sitzung abgelaufen oder abgemeldet
     setTimeout(connectLive, 2000);
   };
-  ws.onmessage = ev => { state = JSON.parse(ev.data); renderStatus(); };
+  ws.onmessage = ev => {
+    const d = JSON.parse(ev.data);
+    if (d.dialog) { dialogLive(d.dialog); return; }        // Änderung am Gespräch: kommt sofort, nicht erst mit dem Status
+    state = d; renderStatus();
+  };
 }
 // Schalter in der Kopfzeile für Dienste des ganzen Systems (nicht nur dieses Browsers)
 const DIENSTE = {
@@ -2078,7 +2086,8 @@ const HINWEISE = {
     geraet: "Name des Aufnahmegeräts für ALSA bzw. PulseAudio, z. B. default oder hw:0. „default“ nimmt das Standardgerät des Systems.",
     zuhoeren: "Hört dauerhaft zu, erkennt Sprache, schreibt sie mit und reagiert auf das Weckwort. Aus = das Mikrofon läuft nur, wenn ein Skript ausdrücklich aufnimmt.",
     sprach_schwelle: "Lautstärke (RMS-Pegel), ab der Ton als Sprache gilt. Höher = Geräusche lösen seltener aus, leise Sprache geht eher verloren.",
-    stille_ms: "So lange Stille beendet eine Äußerung, die dann erkannt wird. Kürzer = schnellere Antwort, aber Denkpausen zerschneiden den Satz.",
+    stille_ms: "So lange Stille beendet eine Äußerung, die dann erkannt wird. Kürzer = schnellere Antwort; sprichst du nach einer Denkpause weiter, bevor die Antwort zu hören ist, gehört beides zusammen.",
+    unterbrechen: "Während der Geist spricht, hört das Mikrofon mit. Erkennt die Spracherkennung „Stopp“, das Weckwort oder mehrere Wörter, die er nicht selbst gesagt hat, verstummt er und geht auf dich ein. Seine eigene Stimme aus dem Lautsprecher zählt nicht; ohne eingerichtete Spracherkennung wirkt der Schalter nicht.",
     min_sprache_ms: "Kürzere Geräusche werden verworfen, bevor die Spracherkennung läuft. Länger = Klopfen und Husten werden ignoriert, kurze Antworten wie „ja“ aber eher auch.",
     max_aeusserung_s: "Danach wird eine Äußerung auch ohne Pause beendet und erkannt. Das schützt vor Dauergeräuschen wie Radio oder Lüfter, die nie als Stille gelten.",
     weckwort_aehnlichkeit: "Wie ähnlich ein gehörtes Wort dem Weckwort klingen muss, damit es zählt. Niedriger = das Weckwort wird auch undeutlich erkannt, aber ähnlich klingende Wörter lösen eher aus.",
@@ -2118,7 +2127,7 @@ const HINWEISE = {
     api_url: "Basisadresse der API; leer = Standard des Anbieters. Für eigene Server z. B. https://rechner:8000/v1.",
     api_key: "Zugangsschlüssel des Anbieters; er wird getrennt in config/secrets.toml gespeichert. Leer lassen = unverändert.",
     system_prompt: "Text, der jeder Anfrage als Systemanweisung vorangestellt wird. Meist leer lassen – die Skripte bringen ihre eigenen Anweisungen mit.",
-    reasoning_effort: "Wie gründlich ein denkfähiges Modell vor der Antwort nachdenkt. Mehr Denktiefe = bessere Antworten bei schwierigen Aufgaben, aber mehr Tokens und längere Wartezeit.",
+    reasoning_effort: "Wie gründlich ein denkfähiges Modell vor der Antwort nachdenkt. Mehr Denktiefe = bessere Antworten bei schwierigen Aufgaben, aber mehr Tokens und längere Wartezeit. Im Gespräch antwortet der Geist unabhängig davon sofort und denkt nur bei schwierigen Fragen gründlich nach.",
     temperature: "Zufälligkeit der Antworten: 0 = möglichst gleichbleibend, höher = abwechslungsreicher. „auto“ überlässt die Wahl dem Anbieter bzw. Modell.",
     prompt_tool_calling: "Beschreibt Werkzeuge im Prompt statt über die Tool-Schnittstelle des Anbieters. Nur einschalten, wenn das Modell oder der Server keine Tools unterstützt.",
     max_tokens: "Obergrenze der Antwortlänge in Tokens, wenn ein Skript keine eigene angibt. Denkende Modelle brauchen viel Platz (oft 2000–3000 Tokens nur zum Nachdenken) – nicht zu knapp wählen.",
@@ -2652,13 +2661,32 @@ function md(text) {
   };
   return zurueck(zurueck(bloecke(s.split("\n"))));
 }
+// Die Antwort erscheint, während der Geist sie formuliert; die fertige aus dem Verlauf ersetzt sie
+let chatTeil = null, chatLiveStand = 0;
+function dialogLive(d) {
+  if (state) state.gespraech = d.gespraech;
+  chatTeil = d.teil;
+  if (d.stand !== chatLiveStand) { chatLiveStand = d.stand; if (dialogOffen()) loadChat().then(teilZeigen); }
+  else teilZeigen();
+  gespraechZeigen();
+}
+function teilZeigen() {
+  const box = $("#chat"), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 40;
+  let n = $("#chat-teil");
+  if (!chatTeil) { n?.remove(); return; }
+  if (!n) { n = document.createElement("div"); n.id = "chat-teil"; n.className = "chat-eintrag"; }
+  n.innerHTML = `<div class="chat-blase" style="align-self:flex-start;max-width:75%;padding:8px 12px;border-radius:10px;background:var(--bg);color:var(--text);border:1px solid var(--line)">
+    ${chatTeil.text ? `<div class="md">${md(chatTeil.text)}</div>` : ""}${chatTeil.taetigkeit ? `<div class="muted" style="font-style:italic">Der Geist ${esc(chatTeil.taetigkeit)} …</div>` : ""}</div>`;
+  if (box.lastElementChild !== n) box.appendChild(n);
+  if (atEnd) box.scrollTop = box.scrollHeight;
+}
 // Unter dem Verlauf: Was passiert gerade mit dem, was ich gesagt habe?
 function gespraechZeigen() {
   const g = state?.gespraech, kurz = t => t.length > 80 ? t.slice(0, 80) + "…" : t;
   const spricht = document.body.classList.contains("spricht") && GESICHT.bis === Infinity;
   const ww = (state?.hardware?.mikrofon?.weckwort || "").split(",")[0].trim();
   const ohneAnrede = g && g.stand === "gehoert" && Date.now() / 1000 - g.seit > 5;     // sonst dächte der Geist längst nach
-  $("#chat-stand").textContent = spricht ? "Der Geist spricht – antworte, sobald er fertig ist."
+  $("#chat-stand").textContent = spricht ? (state?.hardware?.mikrofon?.unterbrechen ? "Der Geist spricht – du kannst ihm ins Wort fallen." : "Der Geist spricht – antworte, sobald er fertig ist.")
     : !g ? "" : g.stand === "denkt" ? `Der Geist denkt nach über: „${kurz(g.text)}“` : `Gehört: „${kurz(g.text)}“` + (ohneAnrede ? ` – nicht auf mich bezogen${ww ? `. Sprich mich mit „${ww}“ an.` : "."}` : "");
 }
 function chatX(id, nurFrage) {           // Eintrag löschen; bei Gesprochenem nur die Frage über der Antwort
@@ -2692,7 +2720,7 @@ async function loadChat() {
       <button type="button" class="chat-ikon" data-aktion="editieren" title="Editieren" aria-label="Editieren">${IKON_EDITIEREN}</button></div>` : "";
     const html = `${gesprochen}${knoepfe}<div class="chat-blase" style="align-self:${mine ? "flex-end" : "flex-start"};max-width:75%;${lwListe ? "width:min(100%,760px);" : ""}padding:8px 12px;border-radius:10px;${knoepfe ? "margin-top:-6px;" : ""}
       background:${mine ? "var(--accent)" : "var(--bg)"};color:${mine ? "#fff" : "var(--text)"};border:1px solid var(--line);${mine ? "white-space:pre-wrap" : ""}">${chatX(e.id, false)}${lw}${mine ? esc(d.text || "") : `<div class="md">${md(d.text || "")}</div>`}${bilderHtml(d.bilder)}${lwListe}
-      <div style="font-size:11px;opacity:.7;margin-top:2px;display:flex;align-items:center">${fmtTime(e.ts)}${d.kanal === "sprache" ? `<span style="margin-left:6px" title="auch gesprochen">${IKON_LAUTSPRECHER}</span>` : ""}${balken}</div></div>`;
+      <div style="font-size:11px;opacity:.7;margin-top:2px;display:flex;align-items:center">${fmtTime(e.ts)}${d.kanal === "sprache" ? `<span style="margin-left:6px" title="auch gesprochen">${IKON_LAUTSPRECHER}</span>` : ""}${d.unterbrochen ? `<span style="margin-left:6px" title="Du bist dem Geist ins Wort gefallen – er hat hier aufgehört">unterbrochen</span>` : ""}${balken}</div></div>`;
     return {key, html, text: String(d.text || "")};
   });
   chatTexte = new Map(eintraege.map(x => [x.key, x.text]));
@@ -2711,6 +2739,7 @@ async function loadChat() {
     if (box.children[pos] !== n) box.insertBefore(n, box.children[pos] || null);
   });
   if (!eintraege.length) box.innerHTML = '<div class="muted">Noch kein Gespräch</div>';
+  teilZeigen();
   if (atEnd || !box.dataset.geladen) box.scrollTop = box.scrollHeight;
   box.dataset.geladen = "1";
 }
@@ -3561,6 +3590,7 @@ async function gerAbspielen(kopf, daten) {
     const ctx = GER.ctx;
     if (ctx.state !== "running") await Promise.race([ctx.resume(), new Promise(r => setTimeout(r, 300))]);
     if (ctx.state !== "running") return fertig("Wiedergabe blockiert – einmal in die Seite klicken");
+    if (GER.gestoppt === kopf.id) return fertig();          // gestoppt, bevor der Ton begann
     const pcm = new Int16Array(daten), buf = ctx.createBuffer(1, Math.max(1, pcm.length), kopf.rate || 16000), f = buf.getChannelData(0);
     for (let i = 0; i < pcm.length; i++) f[i] = pcm[i] / 32768;
     const src = ctx.createBufferSource(), gain = ctx.createGain();
@@ -3739,8 +3769,8 @@ async function gerVerbinden() {
     if (m.typ === "bereit") { GER.bedarf = {...m.bedarf}; GER.kamera = m.kamera || GER.kamera; gerKamera(); }
     else if (m.typ === "bedarf") { Object.assign(GER.bedarf, m); delete GER.bedarf.typ; gerKamera(); }
     else if (m.typ === "konfig") { GER.kamera = m.kamera || GER.kamera; gerKamera(); }
-    else if (m.typ === "wiedergabe") GER.kopf = m;
-    else if (m.typ === "stopp" && GER.quelle) { try { GER.quelle.stop(); } catch (_) {} }
+    else if (m.typ === "wiedergabe") { GER.kopf = m; GER.nr = m.id; }
+    else if (m.typ === "stopp") { GER.gestoppt = GER.nr; if (GER.quelle) { try { GER.quelle.stop(); } catch (_) {} } }
     gerStatus();
   };
   ws.onclose = e => {

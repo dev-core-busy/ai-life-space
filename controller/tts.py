@@ -195,6 +195,17 @@ class TTS:
             if proc is self._proc and time.monotonic() - self._zuletzt > LEERLAUF_S and not self._lock.locked():
                 await self.stop()
 
+    async def vorwaermen(self):
+        """Stimme laden, bevor sie gebraucht wird – der erste Satz wartet sonst auf den Start."""
+        if not self.cfg.aktiv or self._lock.locked():
+            return
+        async with self._lock:
+            try:
+                await self._sicherstellen()
+                self._zuletzt = time.monotonic()
+            except TTSFehler as exc:
+                log.warning("Sprachausgabe vorbereiten: %s", exc)
+
     async def saetze_erzeugen(self, text: str):
         """Async-Generator: je Satz eine WAV (bytes)."""
         text = sprechtext(text)

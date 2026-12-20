@@ -63,6 +63,12 @@ class Controller:
         self.cfg = cfg
         self._stopping = False
         self._ereignisstarts: dict[str, deque] = {}
+        self._llm_laufend: dict[tuple, asyncio.Future] = {}   # (Verbindung, Anfrage) → laufender LLM-Aufruf eines Skripts
+        self._llm_abgebrochen: set[tuple] = set()
+        self.live_wecker: set[asyncio.Event] = set()          # offene Oberflächen (web.py, /api/live)
+        self.dialog_nr = 0                       # zählt jede Änderung am Gespräch
+        self._dialog_stand = 0.0                 # Zeit der letzten gespeicherten Nachricht
+        self._teil: dict | None = None           # Antwort, die gerade entsteht
         self._gespraech: dict | None = None      # Anzeige: gehört bzw. der Geist denkt gerade darüber nach
         self.audit = Audit(cfg.db_path)
         self.llm = LLMService(cfg.llm, cfg.llm_fallback)
@@ -245,6 +251,9 @@ class Controller:
         await self.events.publish("skript.gestartet", {"name": name}, von="controller")
 
     async def _on_script_exit(self, name: str, returncode: int, manuell: bool):
+        if name == "geist" and self._teil:           # mitten in einer Antwort: sie kommt nicht mehr
+            self._teil = None
+            self._live_melden()
         await self.optimizer.on_exit(name, returncode, manuell)
         if returncode != 0 and not manuell:
             self.lebenszyklus.absturz(name)
@@ -265,6 +274,11 @@ class Controller:
             self._gespraech = {"stand": "denkt", "text": text, "seit": event["ts"]}
         elif event["topic"] == "dialog.antwort" and d.get("an") not in kognition.INTERNE_PARTNER and not d.get("ansage"):
             self._gespraech = None               # (eine Ansage zwischendurch ist noch nicht die Antwort)
+            if not d.get("rueckmeldung"):
+                self._teil = None
+        else:
+            return
+        self._live_melden()
 
     def _gespraechsstand(self) -> dict | None:
         g = self._gespraech
@@ -286,6 +300,8 @@ class Controller:
         if event["topic"] in ("dialog.eingabe", "dialog.antwort") and not intern:
             try:
                 self.store.dialog_add(event, self.cfg.data_dir / "dialog-bilder")
+                self._dialog_stand = event["ts"]
+                self._live_melden()
             except Exception:  # noqa: BLE001 – der Verlauf darf die Zustellung nie stören
                 log.exception("Gesprächsverlauf speichern")
         if event["topic"] in ("dialog.antwort", "dialog.denkt"):     # denkt: der Geist hat angefangen
@@ -547,6 +563,7 @@ class Controller:
             "ping": self._ping,
             "whoami": self._whoami,
             "llm.chat": self._llm_chat,
+            "llm.abbrechen": self._llm_abbrechen,
             "llm.verbrauch": self._llm_usage,
             "packages.install": self._packages_install,
             "packages.list": self._packages_list,
@@ -578,6 +595,8 @@ class Controller:
             "stt.transkribieren": self._hw_stt,
             "lautsprecher.abspielen": self._hw_play,
             "lautsprecher.sagen": self._hw_sagen,
+            "lautsprecher.ausgesprochen": self._hw_ausgesprochen,
+            "dialog.teil": self._dialog_teil,
             "vision.analysieren": self._hw_vision,
             "leinwand.erstellen": self._lw_erstellen,
             "leinwand.senden": self._lw_senden,
@@ -699,9 +718,30 @@ class Controller:
         try:
             return await self.hardware.sagen(text[:20000], ctx.script or "web", int(params.get("prioritaet", 3)),
                                              bool(params.get("warten", True)),
-                                             beginn=zeigen if params.get("dialog", True) else None)
+                                             beginn=zeigen if params.get("dialog", True) else None,
+                                             sitzung=str(params.get("sitzung") or "")[:64])
         except HardwareError as exc:
             raise self._hw(exc) from exc
+
+    async def _hw_ausgesprochen(self, ctx, params):
+        return await self.hardware.ausgesprochen(str(params.get("sitzung") or "")[:64])
+
+    async def _dialog_teil(self, ctx, params):
+        """Antwort, die gerade entsteht: geht sofort an offene Oberflächen, wird nicht gespeichert und läuft nicht über
+        den Ereignisbus (viele Male je Sekunde). ``dialog.antwort`` ersetzt sie durch die fertige."""
+        text, taetigkeit = str(params.get("text") or "")[:20000], str(params.get("taetigkeit") or "")[:200]
+        self._teil = {"text": text, "taetigkeit": taetigkeit} if text or taetigkeit else None
+        self._live_melden()
+        return {}
+
+    def _live_melden(self):
+        self.dialog_nr += 1
+        for wecker in self.live_wecker:
+            wecker.set()
+
+    def live_dialog(self) -> dict:
+        """Was die Oberfläche vom Gespräch sofort wissen soll (``WS /api/live``, Nachricht „dialog“)."""
+        return {"teil": self._teil, "gespraech": self._gespraechsstand(), "stand": self._dialog_stand}
 
     async def _hw_vision(self, ctx, params):
         """Personen und Gesichter im übergebenen Bild bzw. im aktuellen Kamerabild."""
@@ -1028,19 +1068,40 @@ class Controller:
         # Vorrang (Reserve der Limits) nur, solange ein Mensch in Reichweite ist – sonst könnte jedes Skript ihn
         # beanspruchen und die Reserve wäre wieder vom Hintergrund aufgebraucht.
         vorrang = bool(params.get("vorrang")) and self.approvals.anwesend()
+        denken = params.get("denken") if isinstance(params.get("denken"), bool) else None
+        kennung = (ctx.conn, ctx.request_id)
+        lauf = asyncio.ensure_future(self.llm.chat(
+            params.get("messages"), params.get("tools"), params.get("max_tokens"), on_delta if stream else None,
+            vorrang=vorrang, wer=ctx.script, denken=denken))
+        self._llm_laufend[kennung] = lauf
         try:
-            result = await self.llm.chat(params.get("messages"), params.get("tools"),
-                                         params.get("max_tokens"), on_delta if stream else None, vorrang=vorrang,
-                                         wer=ctx.script)
+            result = await lauf
+        except asyncio.CancelledError:
+            if kennung in self._llm_abgebrochen:     # nur dieser Aufruf – nicht der Controller wird beendet
+                raise RpcError(protocol.CONTROLLER_ERROR, "LLM-Aufruf abgebrochen") from None
+            raise
         except ValueError as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
         except RateLimitExceeded as exc:
             raise _err(exc, protocol.RATE_LIMITED) from exc
         except LLMError as exc:
             raise _err(exc, protocol.UPSTREAM_ERROR) from exc
+        finally:
+            self._llm_laufend.pop(kennung, None)
+            self._llm_abgebrochen.discard(kennung)
         u = result["usage"]
         self.audit.llm_usage(ctx.script, u["input_tokens"], u["output_tokens"])
         return result
+
+    async def _llm_abbrechen(self, ctx: CallContext, params):
+        """Einen eigenen laufenden LLM-Aufruf (dieselbe Verbindung) einstellen."""
+        kennung = (ctx.conn, params.get("anfrage"))
+        lauf = self._llm_laufend.get(kennung)
+        if lauf is None or lauf.done():
+            return {"abgebrochen": False}
+        self._llm_abgebrochen.add(kennung)
+        lauf.cancel()
+        return {"abgebrochen": True}
 
     async def _a_packages_install(self, ctx: CallContext, params):
         return await self._packages_install(ctx, params, von_hand=True)
@@ -1275,7 +1336,8 @@ class Controller:
             raise self._hw(exc) from exc
 
     async def _a_speaker_stop(self, ctx, params):
-        return {"gestoppt": await self.hardware.lautsprecher.stop_current()}
+        redete = await self.hardware.unterbrechen()              # auch eingereihte und gerade entstehende Sätze
+        return {"gestoppt": await self.hardware.lautsprecher.stop_current() or redete}
 
     async def _a_modelle_laden(self, ctx, params):
         """Modell im Hintergrund laden (Fortschritt über hardware.status → modelle)."""

@@ -242,3 +242,51 @@ def test_models_listing():
     assert r["modelle"] == ["eins"] and r["verwendet"] == "eins"
     with pytest.raises(LLMError):
         run(svc.models("fallback"))
+
+
+# --------------------------------------------------------------------------- Denken je Aufruf (0.11.55)
+def test_denken_aus_schaltet_ueber_die_chatvorlage_ab():
+    """vLLM mit Qwen-Vorlage übergeht reasoning_effort – nur enable_thinking wirkt. Ohne Angabe bleibt alles wie eingestellt."""
+    server = FakeServer((200, sse(text_chunk("a", "stop"))), (200, sse(text_chunk("b", "stop"))))
+    svc = service(server)
+
+    async def go():
+        await svc.chat([{"role": "user", "content": "x"}], denken=False)
+        await svc.chat([{"role": "user", "content": "x"}])
+    asyncio.run(go())
+    assert server.requests[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "chat_template_kwargs" not in server.requests[1] and "reasoning_effort" not in server.requests[1]
+
+
+def test_server_ohne_chatvorlage_wird_nur_einmal_gefragt():
+    ab = (400, '{"error": {"message": "Unrecognized request argument supplied: chat_template_kwargs"}}')
+    ok = (200, sse(text_chunk("a", "stop")))
+    server = FakeServer(ab, ok, ok)
+    svc = service(server)
+
+    async def go():
+        for _ in range(2):
+            assert (await svc.chat([{"role": "user", "content": "x"}], denken=False))["content"] == "a"
+    asyncio.run(go())
+    assert ["chat_template_kwargs" in r for r in server.requests] == [True, False, False]
+    assert server.requests[1]["reasoning_effort"] == "minimal"          # die Denktiefe selbst bleibt erhalten
+
+
+def test_abgebrochener_aufruf_zaehlt_auf_das_limit():
+    svc = service(FakeServer())
+
+    async def langsam(messages, tools, max_tokens, on_delta, state, denken=None):
+        await on_delta("y" * 400)
+        await asyncio.sleep(30)
+    svc.default.chat = langsam
+
+    async def go():
+        async def on_delta(_t):
+            pass
+        t = asyncio.create_task(svc.chat([{"role": "user", "content": "x" * 800}], on_delta=on_delta))
+        await asyncio.sleep(0.05)
+        t.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t
+    asyncio.run(go())
+    assert svc.limiter._events[-1][1] == 300

@@ -514,6 +514,7 @@ def test_gleichzeitige_fragen_blockieren_nicht(monkeypatch):
 def test_spaete_antwort_geht_an_den_menschen(monkeypatch):
     mod, _ = _geist(monkeypatch)
     monkeypatch.setattr(mod, "VERBUND_WARTEN_S", 0.05)
+    monkeypatch.setattr(mod, "WARTEN_GESPRAECH_S", 0.05)
     monkeypatch.setattr(mod.lifespace.events, "subscribe", lambda muster, h: None)
     monkeypatch.setattr(mod.lifespace.events, "remove_handler", lambda h: None)
     monkeypatch.setattr(mod.lifespace.verbund, "senden", lambda an, text, antwort_auf=None, ende=False:
@@ -522,8 +523,8 @@ def test_spaete_antwort_geht_an_den_menschen(monkeypatch):
     monkeypatch.setattr(mod.lifespace.events, "publish", lambda t, d=None: veroeffentlicht.append((t, d)) or 1)
     monkeypatch.setattr(mod, "handeln", lambda *a, **k: (
         [mod.geist_fragen({"an": "ARIS", "text": "Wie geht es dir?"})]))
-    assert "keine Antwort innerhalb von 3 min" in mod.handeln_sicher("Frag ARIS", "mensch", [], "", 1)[0]
-    assert mod.im_auftrag["person"] is None and list(mod.offen) == ["e" * 16]
+    assert "noch keine Antwort" in mod.handeln_sicher("Frag ARIS", "mensch", [], "", 1)[0]
+    assert not mod.erwartet and mod.im_auftrag["person"] is None and list(mod.offen) == ["e" * 16]
     monkeypatch.setattr(mod.kg, "frage_json", lambda *a, **k: {"antwort": "", "beenden": True})
     mod.verbund_gespraech(mod.kandidat(_verbund_ev(id="k" * 16, text="Gut, danke.", antwort_auf="e" * 16,
                                                    faden="f" * 16, runde=2)), {})

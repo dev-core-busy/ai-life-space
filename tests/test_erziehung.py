@@ -94,11 +94,12 @@ def test_grenzen(tmp_path):
     assert "Kontingent" in e.grund_gegen_sitzung(mittag, von_hand=True)  # Kontingent gilt auch von Hand
 
 
-def test_sitzung_ablauf_und_verlauf(tmp_path):
+def test_sitzung_ablauf_und_verlauf(tmp_path, monkeypatch):
     llm = FakeLLM([json.dumps({"nachricht": "Worum geht es dir, wenn ich sage: mach es schöner?"}),
                    json.dumps({"nachricht": "Gut nachgefragt. Noch eine Übung?", "ende": False}),
                    json.dumps({"nachricht": "Heute gelungen: Nachfragen.", "ende": True}),
                    json.dumps({"zusammenfassung": "Nachfragen geübt", "naechstes_mal": "Anliegen erraten"})])
+    monkeypatch.setattr(ez, "STUNDEN", range(24))                       # unabhängig davon, wann die Tests laufen
     e, store, gesendet = erzieher(tmp_path, llm)
     eintrag = asyncio.run(e.sitzung(warten_s=2))
     assert eintrag["stufe"] == "bezug" and eintrag["wechsel"] == 3 and "abbruch" not in eintrag
@@ -121,7 +122,8 @@ def test_sitzung_ablauf_und_verlauf(tmp_path):
     assert 1700000000.0 in e.geuebt()                                    # später nicht mehr geprüft
 
 
-def test_sitzung_bricht_ab(tmp_path):
+def test_sitzung_bricht_ab(tmp_path, monkeypatch):
+    monkeypatch.setattr(ez, "STUNDEN", range(24))
     e, _, _ = erzieher(tmp_path, FakeLLM([json.dumps({"nachricht": "Hallo?"})]), geist_antwortet=False)
     eintrag = asyncio.run(e.sitzung(warten_s=0.2))
     assert eintrag["abbruch"] == "Geist hat nicht geantwortet" and eintrag["wechsel"] == 1

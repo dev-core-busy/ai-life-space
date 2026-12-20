@@ -35,6 +35,7 @@ class LifespaceTimeout(LifespaceError, TimeoutError):
 class PendingCall:
     def __init__(self, on_notify: Callable[[dict], None] | None, abbrechen: Callable[[], None] | None = None):
         self.on_notify = on_notify
+        self.nr: int | None = None           # Kennung der Anfrage (zum Abbrechen im Controller)
         self._abbrechen = abbrechen
         self.on_done: Callable[[], None] | None = None
         self._event = threading.Event()
@@ -173,6 +174,7 @@ class Client:
             with self._lock:
                 self._pending.pop(rid, None)
         call = PendingCall(on_notify, abbrechen)
+        call.nr = rid
         with self._lock:
             self._pending[rid] = call
         try:

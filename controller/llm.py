@@ -42,7 +42,7 @@ _UNSUPPORTED_PARAM_MARKERS = (
     "thinking", "reasoning", "output_config", "effort", "budget_tokens",
     "temperature", "top_p", "unexpected keyword", "unknown field",
     "unrecognized", "not supported", "unsupported parameter",
-    "extra inputs are not permitted", "additional properties",
+    "extra inputs are not permitted", "additional properties", "chat_template", "unknown parameter",
 )
 _RETRY_STATUS = (429, 502, 503)
 MAX_RETRIES = 3
@@ -383,6 +383,7 @@ class LLMBackend:
         self._models_at = 0.0
         self.models_error = ""
         self.last_error = ""
+        self._ohne_vorlage = False            # Server kennt chat_template_kwargs nicht (einmal abgelehnt)
 
     def status(self) -> dict:
         c = self.cfg
@@ -480,7 +481,8 @@ class LLMBackend:
             return tls_context(self.cfg.cert_file, self.cfg.cert_check_hostname)
         return True
 
-    async def chat(self, messages, tools, max_tokens, on_delta: OnDelta, state: dict) -> dict:
+    async def chat(self, messages, tools, max_tokens, on_delta: OnDelta, state: dict,
+                   denken: bool | None = None) -> dict:
         max_tokens = int(max_tokens or self.cfg.max_tokens)
         provider = self.cfg.provider
         try:
@@ -490,7 +492,7 @@ class LLMBackend:
             else:
                 await self.resolve_model()
                 call = self._chat_anthropic if provider == "anthropic" else self._chat_openai
-                result = await self._with_retry(lambda st: call(messages, tools, max_tokens, on_delta, st), state)
+                result = await self._with_retry(lambda st: call(messages, tools, max_tokens, on_delta, st, denken), state)
         except LLMError as exc:
             self.last_error = str(exc)[:300]
             raise
@@ -519,7 +521,7 @@ class LLMBackend:
             await self._anthropic.close()
 
     # -- Anthropic ----------------------------------------------------------
-    async def _chat_anthropic(self, messages, tools, max_tokens, on_delta, state):
+    async def _chat_anthropic(self, messages, tools, max_tokens, on_delta, state, denken=None):
         import anthropic
 
         self._anthropic_client()
@@ -530,8 +532,8 @@ class LLMBackend:
         if atools:
             req["tools"] = atools
         extras = {}
-        if self.cfg.reasoning_effort:
-            extras["output_config"] = {"effort": _ANTHROPIC_EFFORT[self.cfg.reasoning_effort]}
+        if (effort := "off" if denken is False else self.cfg.reasoning_effort):
+            extras["output_config"] = {"effort": _ANTHROPIC_EFFORT[effort]}
         if self.cfg.temperature != TEMPERATURE_AUTO:
             extras["temperature"] = self.cfg.temperature
 
@@ -568,16 +570,23 @@ class LLMBackend:
         return from_anthropic(final)
 
     # -- OpenAI-kompatibel (auch OpenRouter, Gemini) ------------------------
-    def _apply_reasoning(self, body: dict):
-        effort = self.cfg.reasoning_effort
+    def _apply_reasoning(self, body: dict, denken: bool | None = None):
+        """Denktiefe der Konfiguration; ``denken=False`` schaltet das Denken für diesen Aufruf ab.
+
+        Server mit Qwen-Vorlage (vLLM) übergehen ``reasoning_effort`` (gemessen: „minimal“ dachte so lange wie ohne
+        Angabe, 1100 statt 50 Tokens) – dort wirkt nur ``enable_thinking`` der Chat-Vorlage. Andere Server lehnen das
+        Feld ab; dann geht es ohne weiter, und der Server wird nicht noch einmal damit gefragt."""
+        effort = "off" if denken is False else self.cfg.reasoning_effort
         if not effort:
             return
+        if effort == "off" and self.cfg.provider == "openai_compatible" and not self._ohne_vorlage:
+            body["chat_template_kwargs"] = {"enable_thinking": False}
         if self.cfg.provider == "openrouter":
             body["reasoning"] = {"enabled": False} if effort == "off" else {"effort": _OPENAI_EFFORT[effort]}
         else:
             body["reasoning_effort"] = _OPENAI_EFFORT[effort]
 
-    async def _chat_openai(self, messages, tools, max_tokens, on_delta, state):
+    async def _chat_openai(self, messages, tools, max_tokens, on_delta, state, denken=None):
         self._client()
         prompt_mode = self.cfg.prompt_tool_calling
         if prompt_mode:
@@ -588,7 +597,7 @@ class LLMBackend:
                 "stream": True, "stream_options": {"include_usage": True}}
         if self.cfg.temperature != TEMPERATURE_AUTO:
             body["temperature"] = self.cfg.temperature
-        self._apply_reasoning(body)
+        self._apply_reasoning(body, denken)
         if otools:
             body["tools"] = otools
         headers = self._headers()
@@ -596,11 +605,22 @@ class LLMBackend:
         # Im Prompt-Modus erst am Ende ausliefern: der Rohtext enthält ggf. Tool-Markup.
         forward = None if prompt_mode else on_delta
 
+        def abgelehnt(exc: LLMError) -> bool:
+            return exc.status in (400, 422) and not state["streamed"] and is_unsupported_param_error(str(exc))
+
         try:
-            result = await self._openai_stream(url, headers, body, forward, state)
+            try:
+                result = await self._openai_stream(url, headers, body, forward, state)
+            except LLMError as exc:
+                if "chat_template_kwargs" not in body or not abgelehnt(exc):
+                    raise
+                log.info("LLM: chat_template_kwargs abgelehnt, Wiederholung ohne")
+                body.pop("chat_template_kwargs")
+                result = await self._openai_stream(url, headers, body, forward, state)
+                self._ohne_vorlage = True          # erst jetzt steht fest, dass es an diesem Feld lag
         except LLMError as exc:
             optional = [k for k in ("reasoning_effort", "reasoning", "temperature") if k in body]
-            if exc.status == 400 and optional and not state["streamed"] and is_unsupported_param_error(str(exc)):
+            if optional and abgelehnt(exc):
                 log.info("LLM: Zusatzparameter %s abgelehnt, Wiederholung ohne", optional)
                 for k in optional:
                     body.pop(k)
@@ -725,24 +745,35 @@ class LLMService:
         return [self.default, self.fallback]
 
     async def chat(self, messages, tools=None, max_tokens=None, on_delta: OnDelta = None, *,
-                   vorrang: bool = False, wer: str | None = None) -> dict:
+                   vorrang: bool = False, wer: str | None = None, denken: bool | None = None) -> dict:
         """``vorrang``: ein Mensch wartet auf das Ergebnis – darf die für Gespräche reservierten Limits nutzen.
-        ``wer``: Aufrufer für die Anzeige in der Kopfzeile."""
+        ``wer``: Aufrufer für die Anzeige in der Kopfzeile. ``denken=False``: ohne stilles Nachdenken antworten
+        (Gespräch: erster Satz nach 0,2 statt 4 s)."""
         if not self.cfg.aktiv:
             raise LLMError("Das LLM ist abgeschaltet (Schalter in der Kopfzeile der Oberfläche)")
         messages = validate_messages(messages)
         tools = validate_tools(tools)
         with self.nutzung.lauf(wer, "im Gespräch" if vorrang else ""):
-            return await self._chat(messages, tools, max_tokens, on_delta, vorrang)
+            return await self._chat(messages, tools, max_tokens, on_delta, vorrang, denken)
 
-    async def _chat(self, messages, tools, max_tokens, on_delta, vorrang: bool = False) -> dict:
+    async def _chat(self, messages, tools, max_tokens, on_delta, vorrang: bool = False, denken=None) -> dict:
         reservierung = self.limiter.reservieren(vorrang)
         state = {"streamed": False}
+        gestreamt = [0]
+
+        async def mitzaehlen(text: str):
+            gestreamt[0] += len(text)
+            await on_delta(text)
+        zaehlen = mitzaehlen if on_delta else None
         order = self._order()
         last_exc: LLMError | None = None
         for i, backend in enumerate(order):
             try:
-                result = await backend.chat(messages, tools, max_tokens, on_delta, state)
+                result = await backend.chat(messages, tools, max_tokens, zaehlen, state, denken)
+            except asyncio.CancelledError:
+                # Abgebrochen (Mensch fällt ins Wort): verbraucht ist es trotzdem – geschätzt, der Server meldet nichts mehr
+                reservierung[1] = (sum(len(parts_to_text(m.get("content"))) for m in messages) + gestreamt[0]) // 4
+                raise
             except LLMError as exc:
                 last_exc = exc
                 if backend is self.default and exc.unreachable:

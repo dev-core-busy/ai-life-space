@@ -24,7 +24,10 @@ from __future__ import annotations
 import json
 import math
 import re
+import sys
+import threading
 import time
+import types
 import uuid
 
 from . import llm, memory
@@ -135,31 +138,47 @@ def _nur_text(wert) -> bool:
 TOKENS = 8000          # denkende Modelle verbrauchen vor der Antwort oft 2000–3000 Tokens
 
 
-def antwort(msgs: list[dict], max_tokens: int = TOKENS) -> str:
-    """LLM-Antwort als Text. Bricht sie wegen Länge leer ab (Denkbudget erschöpft), einmal mit
+def antwort(msgs: list[dict], max_tokens: int = TOKENS, denken: bool | None = None) -> str:
+    """LLM-Antwort als Text (``denken=False``: sofort, ohne stilles Nachdenken – im Gespräch). Bricht sie wegen Länge leer ab (Denkbudget erschöpft), einmal mit
     doppeltem Budget wiederholen."""
-    r = llm.chat(msgs, max_tokens=max_tokens)
+    wie = {} if denken is None else {"denken": denken}
+    r = llm.chat(msgs, max_tokens=max_tokens, **wie)
     if r.get("stop_reason") in ("length", "max_tokens") and not str(r.get("content") or "").strip():
-        r = llm.chat(msgs, max_tokens=max_tokens * 2)
+        r = llm.chat(msgs, max_tokens=max_tokens * 2, **wie)
     return str(r.get("content") or "").strip()
 
 
-llm_fehler = ""         # Fehler des letzten frage_json-Aufrufs („“ = das LLM hat geantwortet)
+_faden = threading.local()
+
+
+class _Modul(types.ModuleType):
+    """``kognition.llm_fehler``: Fehler des letzten ``frage_json``-Aufrufs DIESES Threads („“ = das LLM hat geantwortet) –
+    im Geist laufen Gespräch und Ziele gleichzeitig."""
+
+    @property
+    def llm_fehler(self) -> str:
+        return getattr(_faden, "llm_fehler", "")
+
+    @llm_fehler.setter
+    def llm_fehler(self, text: str):
+        _faden.llm_fehler = text
+
+
+sys.modules[__name__].__class__ = _Modul
 
 
 def frage_json(prompt: str, standard=None, system: str | None = None, max_tokens: int = TOKENS):
     """LLM fragen und eine JSON-Antwort erwarten; bei Fehlern ``standard``. Ob das LLM gar nicht erreichbar
     war (z. B. Token-Limit), steht danach in ``llm_fehler`` – das ist kein schlechter Plan, sondern Warten."""
-    global llm_fehler
     msgs = [{"role": "system", "content": system}] if system else []
     msgs.append({"role": "user", "content": prompt + "\n\nAntworte ausschließlich mit JSON."})
     try:
         text = antwort(msgs, max_tokens)
     except Exception as exc:  # noqa: BLE001 – ein Denkfehler darf kein Skript beenden
         print(f"[kognition] LLM-Fehler: {exc}", flush=True)
-        llm_fehler = str(exc)[:300] or type(exc).__name__
+        _faden.llm_fehler = str(exc)[:300] or type(exc).__name__
         return standard
-    llm_fehler = ""
+    _faden.llm_fehler = ""
     ergebnis = json_aus(text, None)
     if ergebnis is None:
         print(f"[kognition] keine JSON-Antwort: {text[:200]!r}", flush=True)

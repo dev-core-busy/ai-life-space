@@ -13,6 +13,7 @@ Auslöser (Ereignisse über den Bus):
   mikrofon.sprache      Äußerung erkannt (Sprachaktivität)        {dauer_ms}
   mikrofon.transkript   Text der Äußerung (über das STT)          {text}
   mikrofon.weckwort     Weckwort im Transkript                    {text, weckwort}
+  gespraech.unterbrochen  Ein Mensch redet dazwischen, die Sprachausgabe ist verstummt  {sitzungen}
   kamera.bewegung       Bewegung vor der Kamera                   {staerke}
 """
 
@@ -33,12 +34,13 @@ import time
 import unicodedata
 import uuid
 import wave
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
 
-from . import netz
+from . import einwurf as einwuerfe, netz
 from .modelle import WHISPER, Modelle
 from .stimme import nur_stimme
 from .tts import TTS, TTSConfig, TTSFehler
@@ -58,6 +60,9 @@ BROWSER_TIMEOUT_S = 5.0            # so lange ohne Daten vom Browser → Gerät 
 B_TON, B_JPEG, B_GRAU = 1, 2, 3    # Binärrahmen vom Browser: 1 Byte Art + Nutzdaten
 STT_PROVIDERS = ("", "fern", "openai", "lokal", "fake")
 NACHLAUF_S = 0.8                   # so lange nach einer Wiedergabe hört das Mikrofon nicht hin (Echo)
+VORAB_MS = 300                     # so lange Stille: schon einmal erkennen, während das Satzende noch abgewartet wird
+VORAB_ANBIETER = ("fern", "openai")  # der lokale Dienst rechnet auf der CPU und lässt sich nicht abbrechen
+FORTSETZUNG_S = 1.5                # wer nach einer kurzen Pause weiterspricht, braucht kein neues Weckwort
 ECHO_BROWSER_S = 0.3               # Browser unterdrücken ihr Echo selbst: nur diesen Teil des Nachlaufs verwerfen
 
 
@@ -79,6 +84,7 @@ class MikrofonConfig:
     weckwort: str = ""
     weckwort_aehnlichkeit: float = 1.0   # 1.0 = nur gleich klingend; niedriger = großzügiger, mehr Fehlalarme
     gespraech_nachlauf_s: int = 10       # so lange nach einer gesprochenen Antwort geht es ohne Weckwort weiter
+    unterbrechen: bool = True      # ins Wort fallen: beim Sprechen mithören und verstummen, wenn jemand dazwischenredet
     browser_vorrang: bool = False  # verbundener Browser ersetzt die Quelle, solange er verbunden ist
 
     def __post_init__(self):
@@ -485,6 +491,10 @@ class Mikrofon:
         self.im_satz = False                   # gerade wird gesprochen, die Äußerung ist noch nicht zu Ende
         self.stumm = lambda: False             # Lautsprecher spricht gerade → nicht hinhören (Echo)
         self.nachhall = lambda: False          # … davon nur der Nachlauf nach dem letzten Ton
+        self.einwurf_moeglich = lambda: False  # das System spricht und darf unterbrochen werden
+        self.mithoeren = einwuerfe.Mithoeren()
+        self.on_einwurf = None                 # async () – ein Mensch redet dazwischen
+        self.on_vorab = None                   # (pcm | None) – vorab erkennen bzw. verwerfen (es wird weitergesprochen)
         self.test_lauscher = 0                 # Weckwort-Test aus der Oberfläche: hört zu, auch ohne „zuhoeren“
         self.browser: BrowserGeraete | None = None
         self.quelle_laufend: str | None = None
@@ -507,7 +517,8 @@ class Mikrofon:
     def status(self) -> dict:
         return {"aktiv": self.cfg.aktiv, "quelle": self.cfg.quelle, "offen": self.running,
                 "quelle_aktiv": self.quelle_laufend if self.running else _aktive_quelle(self.cfg, "mikrofon", self.browser),
-                "browser_vorrang": self.cfg.browser_vorrang, "zuhoeren": self.cfg.zuhoeren, "weckwort": self.cfg.weckwort, "pegel": round(self.pegel), "fehler": self.fehler}
+                "browser_vorrang": self.cfg.browser_vorrang, "zuhoeren": self.cfg.zuhoeren, "weckwort": self.cfg.weckwort,
+                "unterbrechen": self.cfg.unterbrechen, "pegel": round(self.pegel), "fehler": self.fehler}
 
     def ensure(self):
         if not self.cfg.aktiv:
@@ -582,6 +593,8 @@ class Mikrofon:
         self.fehler = ""
         speech, silence_ms, speech_ms = bytearray(), 0, 0
         nachlauf: list[bytes] = []
+        einwurf = vorab = False
+        self.mithoeren.leeren()
         self.quelle_laufend = None
         try:
             self.quelle_laufend = effektive_quelle(self.cfg, "mikrofon", self.browser)
@@ -590,26 +603,48 @@ class Mikrofon:
             async for chunk in self._chunks(self.quelle_laufend):
                 self.pegel = rms(chunk)
                 self.fan.push(chunk)
-                if self.hoert_zu and self.stumm():
-                    speech, silence_ms, speech_ms = bytearray(), 0, 0
-                    if self.nachhall():
-                        nachlauf.append(chunk)
+                if self.hoert_zu:
+                    loud, mit = self.pegel >= self.cfg.sprach_schwelle, self.mithoeren
+                    if not einwurf and (self.einwurf_moeglich() or mit.wartet or mit.angenommen):
+                        mit.stueck(chunk, loud)
+                    elif mit.laut_ms or mit.echos:
+                        mit.leeren()
+                        mit.echos = 0
+                    if mit.angenommen:             # der Anfang seiner Äußerung ist schon gesammelt
+                        speech, silence_ms, speech_ms = mit.abholen()
+                        einwurf, vorab = True, False
+                        nachlauf.clear()
+                        if self.on_einwurf:
+                            _im_hintergrund(self.on_einwurf())
+                    elif self.stumm() and not einwurf:
+                        speech, silence_ms, speech_ms, vorab = bytearray(), 0, 0, False
+                        if self.nachhall():
+                            nachlauf.append(chunk)
+                        else:
+                            nachlauf.clear()
                     else:
-                        nachlauf.clear()
-                elif self.hoert_zu:
-                    if nachlauf:
-                        speech, silence_ms, speech_ms = self._aus_nachlauf(nachlauf)
-                        nachlauf.clear()
-                    loud = self.pegel >= self.cfg.sprach_schwelle
-                    if loud or speech:
-                        speech += chunk
-                        speech_ms += CHUNK_MS if loud else 0
-                        silence_ms = 0 if loud else silence_ms + CHUNK_MS
-                        too_long = len(speech) >= self.cfg.max_aeusserung_s * RATE * 2
-                        if silence_ms >= self.cfg.stille_ms or too_long:
-                            if speech_ms >= self.cfg.min_sprache_ms:
-                                _im_hintergrund(self.on_utterance(bytes(speech)))
-                            speech, silence_ms, speech_ms = bytearray(), 0, 0
+                        if nachlauf:
+                            speech, silence_ms, speech_ms = self._aus_nachlauf(nachlauf)
+                            nachlauf.clear()
+                        if loud or speech:
+                            speech += chunk
+                            speech_ms += CHUNK_MS if loud else 0
+                            silence_ms = 0 if loud else silence_ms + CHUNK_MS
+                        if vorab and loud:         # doch noch nicht fertig gesprochen
+                            vorab = False
+                            self.on_vorab(None)
+                    genug = speech_ms >= self.cfg.min_sprache_ms
+                    if speech and (silence_ms >= self.cfg.stille_ms
+                                   or len(speech) >= self.cfg.max_aeusserung_s * RATE * 2):
+                        if einwurf or genug:
+                            _im_hintergrund(self.on_utterance(bytes(speech), *((True,) if einwurf else ())))
+                        speech, silence_ms, speech_ms = bytearray(), 0, 0
+                        einwurf = vorab = False
+                        mit.leeren()
+                    elif self.on_vorab and not vorab and genug and silence_ms >= VORAB_MS \
+                            and self.cfg.stille_ms > VORAB_MS:
+                        vorab = True
+                        self.on_vorab(bytes(speech))
                 self.im_satz = bool(speech) and speech_ms >= self.cfg.min_sprache_ms
                 idle = time.monotonic() - self._last_use > IDLE_STOP_S
                 if not self.fan.subs and not self.hoert_zu and idle:
@@ -873,6 +908,7 @@ class _Playback:
     script: str = field(compare=False)
     done: asyncio.Future = field(compare=False)
     sprache: bool = field(default=False, compare=False)   # gesprochener Text (nicht Testton, Musik …)
+    sitzung: str = field(default="", compare=False)       # Antwort, zu der dieser Satz gehört
 
 
 class Lautsprecher:
@@ -886,6 +922,7 @@ class Lautsprecher:
         self._proc: asyncio.subprocess.Process | None = None
         self.current: dict | None = None
         self.played: list[dict] = []           # Protokoll der letzten Wiedergaben
+        self.gehoert: dict[str, float] = {}    # Antwort (Sitzung) → so viele Sekunden davon waren zu hören
         self.ende = 0.0                        # monotonic: Ende der letzten Wiedergabe
         self.sprache_ende = 0.0                # … der letzten gesprochenen (Gespräch läuft danach ohne Weckwort weiter)
 
@@ -895,6 +932,10 @@ class Lautsprecher:
 
     def spielt(self) -> bool:
         return bool(self.current) or not self.queue.empty()
+
+    def redet(self) -> bool:
+        """Es ist gesprochener Text zu hören (oder eben noch)."""
+        return bool(self.current and self.current.get("sprache")) or time.monotonic() - self.sprache_ende < NACHLAUF_S
 
     def nachhall(self) -> bool:
         """Alles gespielt, aber noch in der Echo-Frist danach."""
@@ -907,7 +948,7 @@ class Lautsprecher:
                 "spielt": self.current, "warteschlange": self.queue.qsize()}
 
     async def play(self, audio: bytes, script: str, prioritaet: int = 5, lautstaerke: float = 1.0,
-                   warten: bool = True, sprache: bool = False) -> dict:
+                   warten: bool = True, sprache: bool = False, sitzung: str = "") -> dict:
         if not self.cfg.aktiv:
             raise HardwareError("Lautsprecher ist nicht aktiviert")
         pcm = await to_pcm(audio)
@@ -916,7 +957,7 @@ class Lautsprecher:
         vol = max(0.0, min(self.cfg.lautstaerke * float(lautstaerke), self.cfg.max_lautstaerke))
         self._seq += 1
         item = _Playback(int(prioritaet), self._seq, pcm, vol, script, asyncio.get_running_loop().create_future(),
-                         sprache)
+                         sprache, sitzung)
         await self.queue.put(item)
         if not self._worker or self._worker.done():
             self._worker = asyncio.create_task(self._work())
@@ -931,7 +972,8 @@ class Lautsprecher:
         while not self.queue.empty():
             item = await self.queue.get()
             self.current = {"skript": item.script, "prioritaet": item.prio,
-                            "dauer_s": round(len(item.pcm) / (RATE * 2), 2), "seit": time.time()}
+                            "dauer_s": round(len(item.pcm) / (RATE * 2), 2), "seit": time.time(),
+                            "sprache": item.sprache, "sitzung": item.sitzung}
             try:
                 await self._output(item.pcm, item.volume, item.sprache)
                 self.played.append({"skript": item.script, "prioritaet": item.prio, "ts": time.time(),
@@ -944,6 +986,13 @@ class Lautsprecher:
                 if not item.done.done():
                     item.done.set_exception(HardwareError(f"Wiedergabe fehlgeschlagen: {exc}"))
             finally:
+                if item.sitzung:
+                    s = self.current["dauer_s"]
+                    if self.current.get("abgebrochen"):
+                        s = min(s, time.time() - self.current["seit"])
+                    self.gehoert[item.sitzung] = self.gehoert.pop(item.sitzung, 0.0) + s
+                    for alt in list(self.gehoert)[:-50]:
+                        del self.gehoert[alt]
                 self.current = None
                 self.ende = time.monotonic()
                 if item.sprache:
@@ -980,6 +1029,26 @@ class Lautsprecher:
         if self.browser and self.current:
             return await self.browser.stoppen()
         return False
+
+    async def verstummen(self, sitzung: str | None = None) -> set[str]:
+        """Gesprochenes sofort beenden – alles oder nur die Sätze einer Antwort. Musik und Töne laufen weiter.
+        Liefert die betroffenen Antworten."""
+        betroffen, bleibt = set(), []
+        while not self.queue.empty():
+            item = self.queue.get_nowait()
+            if item.sprache and sitzung in (None, item.sitzung):
+                betroffen.add(item.sitzung)
+                if not item.done.done():
+                    item.done.set_result(False)
+            else:
+                bleibt.append(item)
+        for item in bleibt:
+            self.queue.put_nowait(item)
+        if self.current and self.current.get("sprache") and sitzung in (None, self.current.get("sitzung")):
+            betroffen.add(self.current["sitzung"])
+            self.current["abgebrochen"] = True
+            await self.stop_current()
+        return betroffen
 
     async def stop(self):
         await self.stop_current()
@@ -1178,6 +1247,18 @@ class HardwareHub:
             geraet.browser = self.browser
         self.mikrofon.stumm = self.lautsprecher.spricht
         self.mikrofon.nachhall = self.lautsprecher.nachhall
+        self.mikrofon.einwurf_moeglich = self._einwurf_moeglich
+        self.mikrofon.mithoeren.pruefen = self._einwurf_pruefen
+        self.mikrofon.on_einwurf = self.unterbrechen
+        self.mikrofon.on_vorab = self._vorab_erkennen
+        self._vorab: asyncio.Task | None = None        # Erkennung, die schon vor dem sicheren Satzende läuft
+        self._erkennt = 0                              # Äußerungen, deren Text noch fehlt
+        self._angesprochen = 0.0                       # monotonic: zuletzt an das System Gerichtetes verstanden
+        self._satzende = 0.0                           # … Ende der Aufnahme, die es enthielt
+        self._gesagt: deque[tuple[float, str]] = deque(maxlen=20)   # was das System selbst sprach (Echo erkennen)
+        self._unterbrechungen = 0
+        self._beendet: deque[str] = deque(maxlen=100)  # Antworten, die nicht weitergesprochen werden
+        self._sitzung = ""                             # Antwort, die zuletzt zu hören war
         self._test_hoerer: list[asyncio.Queue] = []   # Weckwort-Test: Gehörtes geht NUR dorthin, nicht an Skripte
 
     async def reconfigure(self, cfg: HardwareConfig):
@@ -1227,23 +1308,102 @@ class HardwareHub:
         while self.mikrofon.im_satz and not self.lautsprecher.spielt() and time.monotonic() < ende:
             await asyncio.sleep(0.05)
 
-    async def sagen(self, text: str, script: str, prioritaet: int = 3, warten: bool = True, beginn=None) -> dict:
+    async def _nachtrag(self) -> bool:
+        """Spricht der Mensch weiter, bevor die Antwort zu hören ist? Dann ausreden lassen und verstehen – war es an das
+        System gerichtet, ist die Antwort überholt: Sie kennt nur die halbe Frage."""
+        seit = time.monotonic()
+        await self._ausreden_lassen()
+        ende = time.monotonic() + self.AUSREDEN_S
+        while self._erkennt and not self.lautsprecher.spielt() and time.monotonic() < ende:
+            await asyncio.sleep(0.05)
+        return self._angesprochen > seit
+
+    GESAGT_S = 60.0                   # so lange kann Gesprochenes noch als Echo auftauchen
+
+    def _einwurf_moeglich(self) -> bool:
+        return bool(self.cfg.mikrofon.unterbrechen and self.cfg.stt.anbieter and self.lautsprecher.redet())
+
+    async def _einwurf_pruefen(self, pcm: bytes) -> str:
+        try:
+            text = await self.stt.transcribe(pcm_to_wav(pcm))
+        except HardwareError as exc:
+            log.warning("Einwurf nicht erkannt: %s", exc)
+            return "nein"
+        mic = self.cfg.mikrofon
+        return einwuerfe.bewerten(text, self._eigenes(),
+                                  lambda t: weckwort_gefunden(t, mic.weckwort, mic.weckwort_aehnlichkeit))
+
+    def _eigenes(self) -> list[str]:
+        return [t for ts, t in self._gesagt if time.monotonic() - ts < self.GESAGT_S or self.lautsprecher.redet()]
+
+    async def unterbrechen(self) -> bool:
+        """Sprachausgabe sofort beenden (jemand redet dazwischen oder drückt „stoppen“); auch schon eingereihte und
+        gerade entstehende Sätze sind hinfällig."""
+        redete = self.lautsprecher.spielt() or self._sagen_lock.locked()
+        self._unterbrechungen += 1
+        betroffen = await self.lautsprecher.verstummen() | {self._sitzung}
+        sitzungen = [s for s in betroffen if s and s not in self._beendet]
+        self._beendet.extend(sitzungen)
+        await self._emit("gespraech.unterbrochen", {"sitzungen": sitzungen})
+        return redete
+
+    async def beenden(self, sitzung: str):
+        """Eine Antwort nicht weitersprechen (z. B. weil sie überholt ist)."""
+        if sitzung and sitzung not in self._beendet:
+            self._beendet.append(sitzung)
+            await self.lautsprecher.verstummen(sitzung)
+
+    async def ausgesprochen(self, sitzung: str = "") -> dict:
+        """Wartet, bis alles gesprochen ist. ``unterbrochen``: die Antwort wurde nicht zu Ende gesprochen;
+        ``gehoert_s``: so viel davon war zu hören."""
+        sprecher = self.lautsprecher
+        while (sprecher.spielt() or self._sagen_lock.locked()) and (
+                sitzung not in self._beendet or (sprecher.current or {}).get("sitzung") == sitzung):
+            await asyncio.sleep(0.05)
+        return {"unterbrochen": bool(sitzung) and sitzung in self._beendet,
+                "gehoert_s": round(sprecher.gehoert.get(sitzung, 0.0), 2)}
+
+    async def sagen(self, text: str, script: str, prioritaet: int = 3, warten: bool = True, beginn=None,
+                    sitzung: str = "") -> dict:
         """Text sprechen: satzweise erzeugen und in die Warteschlange des Lautsprechers stellen.
         Gleichzeitige Ansagen werden nacheinander gesprochen, nie verschränkt. ``beginn`` (async) wird einmal
-        aufgerufen, sobald der erste Satz eingereiht ist – bei einem Fehler davor also nie."""
+        aufgerufen, sobald der erste Satz eingereiht ist – bei einem Fehler davor also nie. ``sitzung``: Kennung einer
+        Antwort, die in mehreren Aufrufen Satz für Satz kommt. Fällt jemand ins Wort, steht ``unterbrochen`` im
+        Ergebnis (auch bei allen weiteren Sätzen dieser Antwort); ``ueberholt``: Der Mensch sprach weiter, bevor
+        davon etwas zu hören war – die Antwort kennt nur die halbe Frage."""
         if not self.cfg.lautsprecher.aktiv:
             raise HardwareError("Lautsprecher ist nicht aktiviert")
         start, dauer, letzte = time.monotonic(), 0.0, None
+        unterbrechungen, ueberholt = self._unterbrechungen, False
+
+        def vorbei() -> bool:
+            return unterbrechungen != self._unterbrechungen or bool(sitzung and sitzung in self._beendet)
+
+        def abgebrochen() -> dict:
+            return {"gesprochen": letzte is not None, "unterbrochen": True, "ueberholt": ueberholt, "dauer_s": round(dauer, 2)}
         async with self._sagen_lock:
+            if vorbei():
+                return abgebrochen()
             try:
-                async for wav in self.tts.saetze_erzeugen(text):
-                    if letzte is None:
-                        await self._ausreden_lassen()
-                    info = await self.lautsprecher.play(wav, script, prioritaet, 1.0, False, sprache=True)
-                    dauer += info["dauer_s"]
-                    if letzte is None and beginn:
-                        await beginn()
-                    letzte = self.lautsprecher.queue.qsize()
+                # aclosing: bei einem Abbruch die Spracherzeugung sofort freigeben, nicht erst beim Aufräumen
+                async with contextlib.aclosing(self.tts.saetze_erzeugen(text)) as saetze:
+                    async for wav in saetze:
+                        if letzte is None and sitzung and sitzung != self._sitzung:
+                            if (ueberholt := await self._nachtrag()):
+                                await self.beenden(sitzung)
+                        elif letzte is None:
+                            await self._ausreden_lassen()
+                        if vorbei():
+                            return abgebrochen()
+                        if letzte is None:
+                            self._gesagt.append((time.monotonic(), text))
+                            self._sitzung = sitzung
+                        info = await self.lautsprecher.play(wav, script, prioritaet, 1.0, False, sprache=True,
+                                                            sitzung=sitzung)
+                        dauer += info["dauer_s"]
+                        if letzte is None and beginn:
+                            await beginn()
+                        letzte = self.lautsprecher.queue.qsize()
             except TTSFehler as exc:
                 raise HardwareError(str(exc)) from exc
             if letzte is None:
@@ -1251,6 +1411,8 @@ class HardwareHub:
             if warten:                 # bis die Warteschlange leer und die letzte Wiedergabe beendet ist
                 while self.lautsprecher.current or not self.lautsprecher.queue.empty():
                     await asyncio.sleep(0.05)
+                if vorbei():
+                    return abgebrochen()
         return {"gesprochen": True, "dauer_s": round(dauer, 2), "erzeugt_s": round(time.monotonic() - start, 2)}
 
     async def _browser_wechsel(self):
@@ -1304,17 +1466,44 @@ class HardwareHub:
             self.mikrofon.test_lauscher -= 1
             self._test_hoerer.remove(q)
 
-    async def _utterance(self, pcm: bytes):
-        beginn = time.monotonic() - len(pcm) / (RATE * 2)
+    def _vorab_erkennen(self, pcm: bytes | None):
+        """In der Pause am (vermutlichen) Satzende schon erkennen: Bleibt es still, liegt der Text sofort vor. Spricht der
+        Mensch weiter (``None``), war es umsonst."""
+        if self._vorab:
+            self._vorab.cancel()
+            self._vorab = None
+        if pcm is not None and self.cfg.stt.anbieter in VORAB_ANBIETER:
+            self._vorab = _im_hintergrund(self._text(pcm))
+
+    async def _text(self, pcm: bytes) -> str | None:
+        try:
+            return await self.stt.transcribe(pcm_to_wav(pcm))
+        except HardwareError as exc:
+            log.warning("Transkript: %s", exc)
+            return None
+
+    async def _utterance(self, pcm: bytes, einwurf: bool = False):
+        vorab, self._vorab = self._vorab, None
+        self._erkennt += 1
+        try:
+            await self._verstehen(pcm, einwurf, vorab)
+        finally:
+            self._erkennt -= 1
+
+    async def _verstehen(self, pcm: bytes, einwurf: bool, vorab: asyncio.Task | None):
+        ende = time.monotonic()
+        beginn = ende - len(pcm) / (RATE * 2)
         test = list(self._test_hoerer)
         if not test:
             await self._emit("mikrofon.sprache", {"dauer_ms": len(pcm) * 1000 // (RATE * 2)})
         if not self.cfg.stt.anbieter:
             return
-        try:
-            text = await self.stt.transcribe(pcm_to_wav(pcm))
-        except HardwareError as exc:
-            log.warning("Transkript: %s", exc)
+        if self.cfg.lautsprecher.aktiv:
+            _im_hintergrund(self.tts.vorwaermen())       # gleich wird vermutlich geantwortet
+        text = await vorab if vorab else None
+        if text is None:                                 # keine Vorab-Erkennung oder sie schlug fehl
+            text = await self._text(pcm)
+        if text is None:
             return
         if test:
             for q in test:
@@ -1324,11 +1513,20 @@ class HardwareHub:
             return
         mic = self.cfg.mikrofon
         mit_weckwort = weckwort_gefunden(text, mic.weckwort, mic.weckwort_aehnlichkeit)
-        folgefrage = not mit_weckwort and weckwort_noetig(mic.weckwort) and self.im_gespraech(beginn)
+        noetig = weckwort_noetig(mic.weckwort)
+        fortsetzung = self._satzende > 0 and -0.5 <= beginn - self._satzende <= FORTSETZUNG_S
+        folgefrage = not mit_weckwort and noetig and (einwurf or fortsetzung or self.im_gespraech(beginn))
+        if mit_weckwort or not noetig or (folgefrage and not fortsetzung):
+            self._satzende = ende                        # (eine Fortsetzung verlängert sich nicht endlos selbst)
+        if mit_weckwort or folgefrage or not noetig:
+            self._angesprochen = time.monotonic()
+        zusatz = {"einwurf": True} if einwurf else {}
+        if einwurf and einwuerfe.nur_stopp(ohne_weckwort(text, mic.weckwort, mic.weckwort_aehnlichkeit)):
+            zusatz["nur_stopp"] = True                   # verstummt ist es schon – darauf ist nichts zu sagen
         await self._emit("mikrofon.transkript", {"text": text, "angesprochen": mit_weckwort or folgefrage,
-                                                 "folgefrage": folgefrage, "weckwort_noetig": weckwort_noetig(mic.weckwort)})
+                                                 "folgefrage": folgefrage, "weckwort_noetig": noetig, **zusatz})
         if mit_weckwort:
-            await self._emit("mikrofon.weckwort", {"text": text, "weckwort": self.cfg.mikrofon.weckwort})
+            await self._emit("mikrofon.weckwort", {"text": text, "weckwort": self.cfg.mikrofon.weckwort, **zusatz})
 
     async def _motion(self, staerke: float):
         await self._emit("kamera.bewegung", {"staerke": staerke})

@@ -89,6 +89,7 @@ zuhoeren = false          # dauerhaft lauschen → Ereignisse mikrofon.sprache/.
 sprach_schwelle = 500
 stille_ms = 800
 weckwort = ""
+unterbrechen = true       # ins Wort fallen: redet jemand dazwischen, verstummt die Sprachausgabe (braucht [stt])
 
 [kamera]
 aktiv = false

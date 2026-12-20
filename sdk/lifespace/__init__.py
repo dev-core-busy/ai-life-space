@@ -15,11 +15,11 @@ Alle Zugriffe nach außen laufen über den Controller::
     lifespace.verbund.senden("ARIS", "Hallo!")     # anderer Geist (verbundene Installation)
 """
 
-from . import events, kamera, lautsprecher, leinwand, llm, memory, mikrofon, packages, process, stt, verbund, vision, web
+from . import dialog, events, kamera, lautsprecher, leinwand, llm, memory, mikrofon, packages, process, stt, verbund, vision, web
 from . import self as self  # noqa: PLW0127 – Modul heißt bewusst "self" (lifespace.self.propose_change)
 from .client import Client, LifespaceError, default_client
 
-__all__ = ["Client", "LifespaceError", "default_client", "events", "llm", "memory", "packages",
+__all__ = ["Client", "LifespaceError", "default_client", "dialog", "events", "llm", "memory", "packages",
            "process", "self", "web", "leinwand", "verbund", "kamera", "mikrofon", "lautsprecher", "stt", "vision", "ping", "whoami"]
 
 
