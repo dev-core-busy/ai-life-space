@@ -333,8 +333,8 @@ def create_app(controller) -> FastAPI:
 
     @app.websocket("/api/geraet")
     async def geraet(ws: WebSocket):
-        """Erste Nachricht ``{"typ": "hallo", "geraete": [...], "name": ...}``, danach Binärrahmen (Ton,
-        Bilder) und ``{"typ": "fertig", "id": n}`` nach einer Wiedergabe."""
+        """Erste Nachricht ``{"typ": "hallo", "geraete": [...], "name": ..., "gespraech": bool}``, danach Binärrahmen
+        (Ton, Bilder), ``{"typ": "fertig", "id": n}`` nach einer Wiedergabe und ``{"typ": "gespraech", "an": bool}``."""
         if not angemeldet(ws) or not _gleicher_ursprung(ws.headers):
             await ws.close(code=4401)
             return
@@ -349,7 +349,8 @@ def create_app(controller) -> FastAPI:
             if not isinstance(hallo, dict) or hallo.get("typ") != "hallo" or not isinstance(hallo.get("geraete"), list):
                 await ws.close(code=4400)
                 return
-            await browser.verbinden(verbindung, [str(g) for g in hallo["geraete"]], str(hallo.get("name") or ""))
+            await browser.verbinden(verbindung, [str(g) for g in hallo["geraete"]], str(hallo.get("name") or ""),
+                                    hallo.get("gespraech") is True)
             while True:
                 m = await ws.receive()
                 if m["type"] == "websocket.disconnect":
@@ -361,7 +362,9 @@ def create_app(controller) -> FastAPI:
                         daten = json.loads(m["text"])
                     except ValueError:
                         continue
-                    if isinstance(daten, dict):
+                    if isinstance(daten, dict) and daten.get("typ") == "gespraech":
+                        await browser.gespraech_setzen(verbindung, daten.get("an") is True)
+                    elif isinstance(daten, dict):
                         browser.nachricht(verbindung, daten)
         except (WebSocketDisconnect, RuntimeError, asyncio.TimeoutError, ValueError, HardwareError):
             pass

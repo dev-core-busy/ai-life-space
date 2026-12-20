@@ -511,6 +511,14 @@ def eingeschaltet(dienst: str) -> bool:
         return True
 
 
+def lautsprecher_an() -> bool:
+    """Ist der Lautsprecher eingeschaltet und gibt es eine Stimme? Dann will der Mensch Antworten hören."""
+    try:
+        return default_client().call("geist.grenzen").get("lautsprecher_an") is True
+    except Exception:  # noqa: BLE001 – älterer Controller oder keine Verbindung
+        return False
+
+
 def identitaet() -> dict:
     """Name dieser Installation und erlaubte Partner im Verbund (vom Controller, ``geist.grenzen``)."""
     try:
@@ -982,10 +990,15 @@ def innenwelt() -> str:
     return "\n\n".join(teile)
 
 
-def kontextblock(anfrage: str = "", k: int = 5) -> str:
+GERADE_EBEN_S = 1800.0
+
+
+def kontextblock(anfrage: str = "", k: int = 5, gespraech: bool = False) -> str:
     """Kernblock für jeden Gesprächsaufruf (MemGPT-Kernblöcke): Werte, Selbstbild, Stimmung,
-    relevante Erinnerungen und gelernte Einsichten."""
-    teile = [KERN]
+    relevante Erinnerungen und gelernte Einsichten. ``gespraech``: für eine schnelle Antwort ohne Nachdenken – ohne
+    den Wertekern (steht schon im Systemprompt), ohne Einsichten (zu abstrakt, lenken ab) und ohne die „Erinnerung“
+    an das, was eben erst gesagt wurde und ohnehin im Verlauf steht."""
+    teile = [] if gespraech else [KERN]
     if (ib := identitaet_block()):
         teile.append(ib)
     if (vb := vorgaben_block()):
@@ -1000,11 +1013,13 @@ def kontextblock(anfrage: str = "", k: int = 5) -> str:
     iw = innenwelt()
     if iw:
         teile.append("INNENWELT (echte, gemessene Zustände – nur darauf stützen, wenn du über dich sprichst):\n" + iw)
-    ins = einsichten(8)
+    ins = [] if gespraech else einsichten(8)
     if ins:
         teile.append("Gelernte Einsichten:\n" + "\n".join(f"- {e['text']}" for e in ins))
     if anfrage:
-        er = erinnere(anfrage, k)
+        er = erinnere(anfrage, k + 5 if gespraech else k)
+        if gespraech:
+            er = [e for e in er if e.get("typ") != "dialog" or jetzt() - float(e.get("erstellt") or 0) > GERADE_EBEN_S][:k]
         if er:
             teile.append("Relevante Erinnerungen:\n" + "\n".join(
                 f"- [{time.strftime('%d.%m. %H:%M', time.localtime(e['erstellt']))}] {e['text'][:300]}" for e in er))

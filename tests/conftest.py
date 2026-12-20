@@ -17,6 +17,21 @@ from controller.config import Config, GeistConfig, LLMConfig, LLMLimits  # noqa:
 from controller.internet import InternetConfig  # noqa: E402
 
 
+ARBEITER_MB, RESERVE_MB = 200, 400
+
+
+def pytest_xdist_auto_num_workers(config):
+    """„-n auto“ zählt nur Kerne. Die Selbstaktualisierung lässt diese Tests aber NEBEN dem laufenden System laufen: zwölf
+    Arbeiter in 2 GB haben dort am 20.12. den Controller 17-mal in Folge abgeschossen. Deshalb zählt auch der freie Speicher."""
+    import os
+    kerne = len(os.sched_getaffinity(0))
+    try:
+        frei = next(int(z.split()[1]) // 1024 for z in open("/proc/meminfo") if z.startswith("MemAvailable"))
+    except (OSError, StopIteration, ValueError):
+        return kerne
+    return max(1, min(kerne, (frei - RESERVE_MB) // ARBEITER_MB))
+
+
 def _bwrap_works() -> bool:
     if shutil.which("bwrap") is None:
         return False

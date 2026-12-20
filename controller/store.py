@@ -500,24 +500,31 @@ class Store:
 
     @staticmethod
     def dialog_ordnen(eintraege: list[dict]) -> list[dict]:
-        """Für die Anzeige: Jede Antwort steht direkt unter ihrer Frage, die Paare nach dem Zeitpunkt der Frage –
-        auch wenn die Antwort erst nach der nächsten Frage kam. ``frage_ts`` = wann Gesprochenes gesagt wurde."""
+        """Für die Anzeige: Jede Antwort steht unter ihrer Frage, die Paare nach dem Zeitpunkt der Frage – auch wenn die
+        Antwort erst nach der nächsten Frage kam. Was sonst zwischen Frage und Antwort kam (eine Ansage, eine Meldung),
+        steht auch dazwischen. ``frage_ts`` = wann Gesprochenes gesagt wurde."""
         offen: dict[str, list[float]] = {}       # getippte, noch unbeantwortete Fragen: Text → Zeitpunkte
-        out = []
+        out, frei, paare = [], [], []             # frei: ohne Frage; paare: (Zeitpunkt der Frage, der Antwort)
         for nr, e in enumerate(eintraege):
             d = e["data"] if isinstance(e.get("data"), dict) else {}
             text = str(d.get("auf") or "").strip()
             if e["topic"] == "dialog.eingabe":
                 offen.setdefault(str(d.get("text") or "").strip(), []).append(e["ts"])
-                out.append(((e["ts"], 0, nr), e))
+                out.append(((e["ts"], 0, 0, nr), e))
                 continue
             if d.get("kanal") == "sprache" and text:
                 ts = d.get("auf_ts")
                 frage = min(float(ts), e["ts"]) if isinstance(ts, (int, float)) and not isinstance(ts, bool) else e["ts"]
-                out.append(((frage, 1, nr), {**e, "frage_ts": frage}))
+                paare.append((frage, e["ts"]))
+                out.append(((frage, 1, e["ts"], nr), {**e, "frage_ts": frage}))
+            elif (wartend := offen.get(text) if text else None):
+                paare.append((frage := wartend.pop(0), e["ts"]))
+                out.append(((frage, 1, e["ts"], nr), e))
             else:
-                wartend = offen.get(text) if text else None
-                out.append(((wartend.pop(0) if wartend else e["ts"], 1, nr), e))
+                frei.append((nr, e))
+        for nr, e in frei:
+            mitten = [frage for frage, antwort in paare if frage < e["ts"] < antwort]
+            out.append(((max(mitten, default=e["ts"]), 1, e["ts"], nr), e))
         return [e for _, e in sorted(out, key=lambda x: x[0])]
 
     # -- Verbund: Nachrichten und Wissensabfragen zwischen Installationen (controller/verbund.py) --------------

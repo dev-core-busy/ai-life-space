@@ -80,6 +80,14 @@ def is_unsupported_param_error(text: str) -> bool:
 # als Antwort an den Menschen („Ich kann gerade nicht denken“), weil Gedankenstrom & Co. das Stundenbudget aufbrauchten.
 HINTERGRUND_ANTEIL = 0.8
 
+# Wartet ein Mensch auf eine Antwort (``sofort``), tritt Hintergrundarbeit zurück. Live auf einem Server, der nur einen
+# Aufruf zur Zeit rechnet: 9 Tokens Antwort brauchten 45 s, weil Gedankenstrom und Skripte davor in der Schlange standen.
+ENGPASS_NACH_S = 1.5          # so lange ohne erstes Wort: Der Server ist mit Hintergrundarbeit belegt → sie anhalten
+ENGPASS_MERKEN_S = 3600.0     # … und in dieser Zeit beim nächsten Mal gleich anhalten
+VORTRITT_NACHLAUF_S = 8.0     # bei einem Engpass danach noch frei halten: Die nächste Frage kommt meist gleich
+VORTRITT_MAX_S = 120.0        # so lange wartet Hintergrundarbeit höchstens
+VERDRAENGEN_MAX = 3           # so oft wird derselbe Aufruf höchstens angehalten – danach läuft er durch
+
 
 class RateLimiter:
     WINDOWS = {"minute": 60, "hour": 3600, "day": 86400}
@@ -658,6 +666,7 @@ class LLMBackend:
                         raise LLMError(f"Unlesbare Antwort im Datenstrom: {data[:200]!r}") from exc
                     if not isinstance(chunk, dict):
                         continue
+                    state["begonnen"] = True
                     if chunk.get("error"):        # Fehler im Datenstrom bei HTTP 200 (OpenRouter, vLLM, LiteLLM)
                         err = chunk["error"] if isinstance(chunk["error"], dict) else {"message": chunk["error"]}
                         code = err.get("code")
@@ -724,6 +733,13 @@ class LLMService:
         self.default_down_until = 0.0
         self.last_used = "default"
         self.nutzung = Nutzung()      # Aufrufe, die gerade auf das LLM warten
+        self._sofort = 0              # Antworten, auf die gerade ein Mensch wartet
+        self._frei_ab = 0.0           # monotonic: bis dahin beginnt keine Hintergrundarbeit
+        self._frei = asyncio.Event()
+        self._frei.set()
+        self._engpass_bis = 0.0
+        self._hintergrund: dict[asyncio.Task, dict] = {}     # laufende Hintergrundaufrufe → Zustand
+        self._verdraengt: set[asyncio.Task] = set()
 
     def status(self) -> dict:
         d = self.default.status()
@@ -745,20 +761,76 @@ class LLMService:
         return [self.default, self.fallback]
 
     async def chat(self, messages, tools=None, max_tokens=None, on_delta: OnDelta = None, *,
-                   vorrang: bool = False, wer: str | None = None, denken: bool | None = None) -> dict:
+                   vorrang: bool = False, wer: str | None = None, denken: bool | None = None,
+                   sofort: bool = False) -> dict:
         """``vorrang``: ein Mensch wartet auf das Ergebnis – darf die für Gespräche reservierten Limits nutzen.
         ``wer``: Aufrufer für die Anzeige in der Kopfzeile. ``denken=False``: ohne stilles Nachdenken antworten
-        (Gespräch: erster Satz nach 0,2 statt 4 s)."""
+        (Gespräch: erster Satz nach 0,2 statt 4 s). ``sofort``: Ein Mensch wartet JETZT – Hintergrundarbeit tritt
+        zurück (beginnt später, auf einem belegten Server wird sie angehalten und danach wiederholt)."""
         if not self.cfg.aktiv:
             raise LLMError("Das LLM ist abgeschaltet (Schalter in der Kopfzeile der Oberfläche)")
         messages = validate_messages(messages)
         tools = validate_tools(tools)
         with self.nutzung.lauf(wer, "im Gespräch" if vorrang else ""):
-            return await self._chat(messages, tools, max_tokens, on_delta, vorrang, denken)
+            args = (messages, tools, max_tokens, on_delta, vorrang, denken)
+            return await (self._mit_vortritt(*args) if sofort else self._im_hintergrund(*args))
 
-    async def _chat(self, messages, tools, max_tokens, on_delta, vorrang: bool = False, denken=None) -> dict:
-        reservierung = self.limiter.reservieren(vorrang)
+    async def _mit_vortritt(self, *args) -> dict:
         state = {"streamed": False}
+        self._sofort += 1
+        self._frei.clear()
+
+        async def wache():
+            if time.monotonic() >= self._engpass_bis:
+                await asyncio.sleep(ENGPASS_NACH_S)
+                if state.get("begonnen") or state["streamed"] or not self._hintergrund:
+                    return
+                log.info("LLM belegt: Hintergrundarbeit tritt für ein Gespräch zurück")
+            self._engpass_bis = time.monotonic() + ENGPASS_MERKEN_S
+            for lauf, st in list(self._hintergrund.items()):
+                if not st["streamed"] and st["verdraengt"] < VERDRAENGEN_MAX:
+                    self._verdraengt.add(lauf)
+                    lauf.cancel()
+        waechter = asyncio.ensure_future(wache())
+        try:
+            return await self._chat(*args, state=state)
+        finally:
+            waechter.cancel()
+            self._sofort -= 1
+            if not self._sofort:
+                engpass = time.monotonic() < self._engpass_bis
+                self._frei_ab = time.monotonic() + (VORTRITT_NACHLAUF_S if engpass else 0)
+                asyncio.get_running_loop().call_later(VORTRITT_NACHLAUF_S if engpass else 0, self._freigeben)
+
+    def _freigeben(self):
+        if not self._sofort and time.monotonic() >= self._frei_ab - 0.01:
+            self._frei.set()
+
+    async def _im_hintergrund(self, *args) -> dict:
+        verdraengt, ende = 0, time.monotonic() + VORTRITT_MAX_S
+        while True:
+            if not self._frei.is_set() and (rest := ende - time.monotonic()) > 0:
+                try:
+                    await asyncio.wait_for(self._frei.wait(), rest)
+                except asyncio.TimeoutError:
+                    pass
+            state = {"streamed": False, "verdraengt": verdraengt}
+            lauf = asyncio.ensure_future(self._chat(*args, state=state))
+            self._hintergrund[lauf] = state
+            try:
+                return await lauf
+            except asyncio.CancelledError:
+                if lauf not in self._verdraengt or asyncio.current_task().cancelling():
+                    lauf.cancel()
+                    raise
+                verdraengt += 1                  # nur angehalten: von vorn, sobald der Mensch seine Antwort hat
+            finally:
+                self._hintergrund.pop(lauf, None)
+                self._verdraengt.discard(lauf)
+
+    async def _chat(self, messages, tools, max_tokens, on_delta, vorrang: bool = False, denken=None, state=None) -> dict:
+        reservierung = self.limiter.reservieren(vorrang)
+        state = state if state is not None else {"streamed": False}
         gestreamt = [0]
 
         async def mitzaehlen(text: str):

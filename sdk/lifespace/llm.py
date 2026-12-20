@@ -32,12 +32,13 @@ _lokal = threading.local()
 
 
 @contextlib.contextmanager
-def vorrang():
+def vorrang(sofort: bool = False):
     """Alle LLM-Aufrufe in diesem Block (in diesem Thread) dienen einer Antwort an einen wartenden Menschen: Sie
-    dürfen die für Gespräche reservierten Limits nutzen. Der Controller gewährt das nur, solange ein Mensch in
+    dürfen die für Gespräche reservierten Limits nutzen. ``sofort``: Er wartet genau jetzt – andere LLM-Aufrufe
+    treten solange zurück (nicht für Arbeit, die nach der Antwort nebenher läuft). Der Controller gewährt das nur, solange ein Mensch in
     Reichweite ist (Chat, Sprache oder Kamera)."""
     alt = getattr(_lokal, "an", False)
-    _lokal.an = True
+    _lokal.an = "sofort" if sofort else True
     try:
         yield
     finally:
@@ -57,6 +58,8 @@ def _params(messages, tools, max_tokens, stream, denken=None):
     params: dict = {"messages": messages, "stream": stream}
     if getattr(_lokal, "an", False):
         params["vorrang"] = True
+        if _lokal.an == "sofort":
+            params["sofort"] = True
     if tools:
         params["tools"] = tools
     if max_tokens:

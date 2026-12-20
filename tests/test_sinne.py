@@ -838,7 +838,7 @@ def test_gesprochene_frage_wird_beantwortet_und_gesprochen_nur_einmal(geist, mon
     monkeypatch.setattr(g.lifespace.lautsprecher, "sagen", lambda text, **k: gesagt.append(text) or {"gesprochen": True})
     monkeypatch.setattr(g, "antwort_senden", lambda d: gesendet.append(d))
     monkeypatch.setattr(g, "bilder_im_text", lambda t: "")
-    monkeypatch.setattr(g.kg, "kontextblock", lambda *a: "")
+    monkeypatch.setattr(g.kg, "kontextblock", lambda *a, **k: "")
     monkeypatch.setattr(g.lifespace.web, "search", lambda b, anzahl=5: [{"titel": "Wetter", "url": "u", "auszug": "20 Grad"}])
     aufrufe = spricht(monkeypatch, g, "Es ist zehn Uhr.", {"name": "suchen", "arguments": {"begriff": "Wetter"}},
                       "Es sind 20 Grad.", "Immer noch 20 Grad.")
@@ -908,7 +908,7 @@ def test_chat_antwort_mit_erfundener_tonausgabe_wird_korrigiert(geist, monkeypat
     gesendet = []
     monkeypatch.setattr(g, "antwort_senden", lambda d: gesendet.append(d))
     monkeypatch.setattr(g, "bilder_im_text", lambda t: "")
-    monkeypatch.setattr(g.kg, "kontextblock", lambda *a: "")
+    monkeypatch.setattr(g.kg, "kontextblock", lambda *a, **k: "")
     spricht(monkeypatch, g, "ich bin Kyma.\n(Audioausgabe über Lautsprecher aktiviert.)")
     monkeypatch.setattr(g.kg, "antwort", lambda msgs, **k: "Ich habe es noch nicht laut gesagt – soll ich?")
     for name, f in {"anteil_geist": lambda *a: 0.5, "frage_json": lambda *a, **k: {"notiz": ""},
@@ -929,7 +929,7 @@ def test_personen_merken_unter_einem_namen_pruefstand_nie(geist, monkeypatch):
     monkeypatch.setattr(g, "handeln", lambda *a, **k: [])
     monkeypatch.setattr(g, "bilder_im_text", lambda t: "")
     monkeypatch.setattr(g, "hinweis_aufnehmen", lambda *a: None)
-    monkeypatch.setattr(g.kg, "kontextblock", lambda *a: "")
+    monkeypatch.setattr(g.kg, "kontextblock", lambda *a, **k: "")
     spricht(monkeypatch, g, "Gern.")
     monkeypatch.setattr(g.kg, "antwort", lambda msgs: "Gern.")
     monkeypatch.setattr(g.kg, "anteil_geist", lambda *a: 0.2)

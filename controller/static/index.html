@@ -1322,7 +1322,7 @@ function renderStatus() {
   pb.textContent = s.pause ? "▶" : "⏸";
   pb.title = s.pause ? "Fortsetzen: Skripte laufen weiter, Zeitpläne und Auslöser wieder aktiv"
                      : "Pause: hält alle Skripte, Zeitpläne, Auslöser, Hardware und Aktualisierungen an";
-  ampel(); diensteKopf(); diktatZeigen(); gespraechZeigen();
+  ampel(); diensteKopf(); redenZeigen(); gespraechZeigen(); if (dialogOffen()) teilZeigen();
   if (sttFehler() !== GER.stt) { GER.stt = sttFehler(); gerKopf(); }
   banner.hidden = !s.pause;
   if (s.pause) banner.textContent = `⏸ Das System ist pausiert seit ${fmtTime(s.pause.seit)} – `
@@ -2673,10 +2673,13 @@ function dialogLive(d) {
 function teilZeigen() {
   const box = $("#chat"), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 40;
   let n = $("#chat-teil");
-  if (!chatTeil) { n?.remove(); return; }
+  const g = state?.gespraech, gesagt = g && g.gesprochen && g.text;       // Gesprochenes steht sofort da, nicht erst mit der Antwort
+  if (!chatTeil && !gesagt) { n?.remove(); return; }
   if (!n) { n = document.createElement("div"); n.id = "chat-teil"; n.className = "chat-eintrag"; }
-  n.innerHTML = `<div class="chat-blase" style="align-self:flex-start;max-width:75%;padding:8px 12px;border-radius:10px;background:var(--bg);color:var(--text);border:1px solid var(--line)">
-    ${chatTeil.text ? `<div class="md">${md(chatTeil.text)}</div>` : ""}${chatTeil.taetigkeit ? `<div class="muted" style="font-style:italic">Der Geist ${esc(chatTeil.taetigkeit)} …</div>` : ""}</div>`;
+  const html = (gesagt ? `<div class="chat-blase" style="align-self:flex-end;max-width:75%;padding:8px 12px;border-radius:10px;background:var(--accent);color:#fff;border:1px solid var(--line);white-space:pre-wrap;opacity:.85" title="gesprochen (Mikrofon)">${IKON_MIKROFON} ${esc(g.text)}</div>` : "")
+    + (!chatTeil ? "" : `<div class="chat-blase" style="align-self:flex-start;max-width:75%;padding:8px 12px;border-radius:10px;background:var(--bg);color:var(--text);border:1px solid var(--line)">
+    ${chatTeil.text ? `<div class="md">${md(chatTeil.text)}</div>` : ""}${chatTeil.taetigkeit ? `<div class="muted" style="font-style:italic">Der Geist ${esc(chatTeil.taetigkeit)} …</div>` : ""}</div>`);
+  if (n._html !== html) { n.innerHTML = html; n._html = html; }
   if (box.lastElementChild !== n) box.appendChild(n);
   if (atEnd) box.scrollTop = box.scrollHeight;
 }
@@ -2687,7 +2690,7 @@ function gespraechZeigen() {
   const ww = (state?.hardware?.mikrofon?.weckwort || "").split(",")[0].trim();
   const ohneAnrede = g && g.stand === "gehoert" && Date.now() / 1000 - g.seit > 5;     // sonst dächte der Geist längst nach
   $("#chat-stand").textContent = spricht ? (state?.hardware?.mikrofon?.unterbrechen ? "Der Geist spricht – du kannst ihm ins Wort fallen." : "Der Geist spricht – antworte, sobald er fertig ist.")
-    : !g ? "" : g.stand === "denkt" ? `Der Geist denkt nach über: „${kurz(g.text)}“` : `Gehört: „${kurz(g.text)}“` + (ohneAnrede ? ` – nicht auf mich bezogen${ww ? `. Sprich mich mit „${ww}“ an.` : "."}` : "");
+    : !g ? (REDEN.an ? "Ich höre zu – sprich einfach." : "") : g.stand === "denkt" ? `Der Geist denkt nach über: „${kurz(g.text)}“` : `Gehört: „${kurz(g.text)}“` + (ohneAnrede ? ` – nicht auf mich bezogen${ww ? `. Sprich mich mit „${ww}“ an.` : "."}` : "");
 }
 function chatX(id, nurFrage) {           // Eintrag löschen; bei Gesprochenem nur die Frage über der Antwort
   if (!Number.isInteger(id)) return "";
@@ -2720,7 +2723,7 @@ async function loadChat() {
       <button type="button" class="chat-ikon" data-aktion="editieren" title="Editieren" aria-label="Editieren">${IKON_EDITIEREN}</button></div>` : "";
     const html = `${gesprochen}${knoepfe}<div class="chat-blase" style="align-self:${mine ? "flex-end" : "flex-start"};max-width:75%;${lwListe ? "width:min(100%,760px);" : ""}padding:8px 12px;border-radius:10px;${knoepfe ? "margin-top:-6px;" : ""}
       background:${mine ? "var(--accent)" : "var(--bg)"};color:${mine ? "#fff" : "var(--text)"};border:1px solid var(--line);${mine ? "white-space:pre-wrap" : ""}">${chatX(e.id, false)}${lw}${mine ? esc(d.text || "") : `<div class="md">${md(d.text || "")}</div>`}${bilderHtml(d.bilder)}${lwListe}
-      <div style="font-size:11px;opacity:.7;margin-top:2px;display:flex;align-items:center">${fmtTime(e.ts)}${d.kanal === "sprache" ? `<span style="margin-left:6px" title="auch gesprochen">${IKON_LAUTSPRECHER}</span>` : ""}${d.unterbrochen ? `<span style="margin-left:6px" title="Du bist dem Geist ins Wort gefallen – er hat hier aufgehört">unterbrochen</span>` : ""}${balken}</div></div>`;
+      <div style="font-size:11px;opacity:.7;margin-top:2px;display:flex;align-items:center">${fmtTime(e.ts)}${d.kanal === "sprache" || d.vorgelesen ? `<span style="margin-left:6px" title="auch gesprochen">${IKON_LAUTSPRECHER}</span>` : ""}${d.unterbrochen ? `<span style="margin-left:6px" title="Du bist dem Geist ins Wort gefallen – er hat hier aufgehört">unterbrochen</span>` : ""}${balken}</div></div>`;
     return {key, html, text: String(d.text || "")};
   });
   chatTexte = new Map(eintraege.map(x => [x.key, x.text]));
@@ -3134,76 +3137,42 @@ $("#chat-send").onclick = async () => {
     $("#chat-in").value = ""; loadChat();
   }
 };
-// Diktat: Mikrofon dieses Browsers → Spracherkennung → Text ins Eingabefeld (unabhängig von Weckwort und Kopfzeile)
-const DIKTAT = {phase: "", stream: null, ctx: null, teile: []};
-const DIKTAT_STILLE_S = 1.6, DIKTAT_WARTEN_S = 10, DIKTAT_MAX_S = 60;
-function diktatZeigen() {
-  const b = $("#chat-mik"), f = sttFehler();
-  b.className = "btn " + DIKTAT.phase; b.disabled = DIKTAT.phase === "erkennt";
-  b.title = DIKTAT.phase === "hoert" ? "Ich höre zu – zum Beenden klicken" : DIKTAT.phase === "erkennt" ? "Sprache wird erkannt …"
-    : "Nachricht sprechen (der Text erscheint im Feld)";
-  b.setAttribute("aria-label", b.title);
+// Gespräch: Der Knopf neben dem Eingabefeld schaltet Mikrofon und Lautsprecher dieses Browsers dauerhaft ein. Der Controller
+// erkennt das Satzende und sendet von selbst; das Mikrofon bleibt offen, damit man dem Geist ins Wort fallen kann.
+const REDEN = {an: false, vorher: []};
+function redenZeigen() {
+  if (REDEN.an && !GER.gewollt) REDEN.an = false;              // Mikrofon verweigert, anderer Browser hat übernommen …
+  const b = $("#chat-mik"), f = sttFehler(), bereit = GER.ws && GER.ws.readyState === 1;
+  b.className = "btn" + (!REDEN.an ? "" : bereit ? " hoert" : " erkennt");
+  b.title = REDEN.an ? "Gespräch läuft, das Mikrofon ist offen – klicken zum Beenden"
+    : "Gespräch beginnen: einfach sprechen, gesendet wird von selbst";
+  b.setAttribute("aria-label", b.title); b.setAttribute("aria-pressed", String(REDEN.an));
   if (!b.firstChild) b.innerHTML = SVG(GER_KOPF.mikrofon[1]);
-  $("#chat-in").placeholder = DIKTAT.phase === "hoert" ? "Ich höre zu …" : DIKTAT.phase === "erkennt" ? "Sprache wird erkannt …"
-    : "Nachricht an den Geist …";
+  $("#chat-in").placeholder = REDEN.an ? "Sprich einfach – gesendet wird von selbst" : "Nachricht an den Geist …";
   $("#chat-stt").hidden = !f;
   $("#chat-stt").textContent = f ? "Spracherkennung gestört: " + f : "";
 }
-function diktatWav(teile) {               // PCM s16le 16 kHz mono mit WAV-Kopf, als Base64
-  const n = teile.reduce((s, t) => s + t.length, 0), b = new Uint8Array(44 + n * 2), v = new DataView(b.buffer);
-  const txt = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
-  txt(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); txt(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true);
-  v.setUint16(22, 1, true); v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true);
-  v.setUint16(34, 16, true); txt(36, "data"); v.setUint32(40, n * 2, true);
-  let o = 44; for (const t of teile) { b.set(new Uint8Array(t.buffer, t.byteOffset, t.byteLength), o); o += t.byteLength; }
-  let s = ""; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768));
-  return btoa(s);
-}
-function diktatAus() {
-  if (DIKTAT.stream) DIKTAT.stream.getTracks().forEach(t => t.stop());
-  if (DIKTAT.ctx) DIKTAT.ctx.close().catch(() => {});
-  DIKTAT.stream = DIKTAT.ctx = null;
-}
-async function diktatStart() {
+async function redenStart() {
   if (!window.isSecureContext || !navigator.mediaDevices) return toast("Das Mikrofon gibt der Browser nur über HTTPS frei – die Seite über https:// öffnen", true);
-  DIKTAT.phase = "hoert"; DIKTAT.teile = []; diktatZeigen();
-  try {
-    const ctx = DIKTAT.ctx = new AudioContext();
-    DIKTAT.stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1, echoCancellation: true, noiseSuppression: true}});
-    const url = URL.createObjectURL(new Blob([GER_WORKLET], {type: "text/javascript"}));
-    await ctx.audioWorklet.addModule(url); URL.revokeObjectURL(url);
-    if (DIKTAT.phase !== "hoert") return diktatAus();       // inzwischen wieder abgebrochen
-    const node = new AudioWorkletNode(ctx, "als-mikrofon"), stumm = ctx.createGain();
-    stumm.gain.value = 0;
-    ctx.createMediaStreamSource(DIKTAT.stream).connect(node).connect(stumm).connect(ctx.destination);
-    let grund = Infinity, gesprochen = 0, still = 0, dauer = 0;
-    node.port.onmessage = e => {
-      if (DIKTAT.phase !== "hoert" || DIKTAT.ctx !== ctx) return;
-      const t = e.data, s = t.length / 16000, pegel = Math.sqrt(t.reduce((a, x) => a + x * x, 0) / t.length);
-      DIKTAT.teile.push(t); dauer += s; grund = Math.min(grund, Math.max(pegel, 60));
-      if (pegel > Math.max(300, grund * 3)) { gesprochen += s; still = 0; } else still += s;
-      if (gesprochen >= 0.3 ? still >= DIKTAT_STILLE_S : dauer >= DIKTAT_WARTEN_S) diktatEnde();
-      else if (dauer >= DIKTAT_MAX_S) diktatEnde();
-    };
-  } catch (e) {
-    DIKTAT.phase = ""; diktatAus(); diktatZeigen();
-    toast("Mikrofon nicht verfügbar: " + (e.message || e.name), true);
-  }
+  const anbieter = state?.hardware?.stt?.anbieter;
+  if (!anbieter || anbieter === "keiner") return toast("Keine Spracherkennung eingerichtet (Konfiguration → Hardware → Spracherkennung)", true);
+  const aktuell = GER.gewollt ? GER.geraete || [] : [];
+  REDEN.an = true; REDEN.vorher = [...aktuell];
+  if (GER.ws && GER.ws.readyState === 1 && aktuell.includes("mikrofon") && aktuell.includes("lautsprecher"))
+    GER.ws.send(JSON.stringify({typ: "gespraech", an: true}));
+  else { gerHaken([...aktuell, "mikrofon", "lautsprecher"]); await gerVerbinden(); }
+  if (GER.gewollt && !state?.hardware?.tts?.aktiv) toast("Die Sprachausgabe ist nicht aktiviert – Antworten kommen nur als Text (Konfiguration → Hardware → Sprachausgabe)", true);
+  redenZeigen(); gespraechZeigen();
 }
-async function diktatEnde() {
-  const teile = DIKTAT.teile; DIKTAT.teile = [];
-  diktatAus();
-  if (teile.length < 3) { DIKTAT.phase = ""; return diktatZeigen(); }
-  DIKTAT.phase = "erkennt"; diktatZeigen();
-  const r = await act(() => rpc("stt.transkribieren", {audio_base64: diktatWav(teile)}));
-  DIKTAT.phase = ""; diktatZeigen();
-  if (!r) return;
-  const text = (r.text || "").trim(), feld = $("#chat-in");
-  if (!text) return toast("Ich habe nichts verstanden", true);
-  feld.value = (feld.value.trim() + " " + text).trim();
-  feld.focus(); feld.setSelectionRange(feld.value.length, feld.value.length);
+async function redenEnde() {
+  REDEN.an = false;
+  const jetzt = GER.gewollt ? GER.geraete || [] : [], vorher = REDEN.vorher;
+  if (!vorher.length) gerTrennen();
+  else if (vorher.length === jetzt.length && GER.ws && GER.ws.readyState === 1) GER.ws.send(JSON.stringify({typ: "gespraech", an: false}));
+  else { gerHaken(vorher); await gerVerbinden(); }
+  redenZeigen(); gespraechZeigen();
 }
-$("#chat-mik").onclick = () => DIKTAT.phase === "hoert" ? diktatEnde() : !DIKTAT.phase && diktatStart();
+$("#chat-mik").onclick = () => REDEN.an ? redenEnde() : redenStart();
 $("#chat-in").onkeydown = e => { if (e.key === "Enter") $("#chat-send").click(); };
 $("#chat").addEventListener("click", async ev => {
   const x = ev.target.closest(".chat-x[data-loeschen]");
@@ -3485,6 +3454,7 @@ const GER_WORKLET = `class P extends AudioWorkletProcessor {
   }
 }
 registerProcessor("als-mikrofon", P);`;
+function gerHaken(geraete) { ["mikrofon", "kamera", "lautsprecher"].forEach(g => $("#ger-" + g).checked = geraete.includes(g)); }
 function gerWahl() { return ["mikrofon", "kamera", "lautsprecher"].filter(g => $("#ger-" + g).checked); }
 function gerSenden(art, daten) {
   const ws = GER.ws;
@@ -3504,7 +3474,7 @@ function gerStatus() {
   } else if (GER.gewollt) teile.push("verbinde …");
   if (GER.fehler) teile.push(GER.fehler);
   $("#ger-st").textContent = teile.join(" · ");
-  gerKopf();
+  gerKopf(); redenZeigen();
 }
 // Schalter in der Kopfzeile: je Gerät „dieser Browser als …“ an/aus
 const GER_KOPF = {
@@ -3556,7 +3526,8 @@ function gerKopfUmschalten(g) {
   const box = $("#ger-" + g);
   const aktuell = GER.gewollt ? GER.geraete || [] : [];
   // Ausgangspunkt ist, was gerade verbunden ist – nicht die Haken der Konfiguration
-  ["mikrofon", "kamera", "lautsprecher"].forEach(x => $("#ger-" + x).checked = aktuell.includes(x));
+  gerHaken(aktuell);
+  if (g === "mikrofon") REDEN.an = false;                    // Mikrofon von Hand aus: Das Gespräch ist zu Ende
   box.checked = !aktuell.includes(g);
   if (gerWahl().length) gerVerbinden(); else gerTrennen();
 }
@@ -3726,7 +3697,7 @@ async function gerVerbinden() {
     return toast("Kamera und Mikrofon gibt der Browser nur über HTTPS frei – die Seite über https:// öffnen", true);
   }
   gerAufraeumen(); GER.fehler = ""; GER.gewollt = true; GER.geraete = geraete;
-  localStorage.setItem("als-geraet", JSON.stringify(geraete));
+  if (!REDEN.an) localStorage.setItem("als-geraet", JSON.stringify(geraete));   // ein Gespräch beginnt nie von selbst wieder
   gerStatus();
   try {
     GER.ctx = new AudioContext();
@@ -3743,9 +3714,7 @@ async function gerVerbinden() {
       stumm.gain.value = 0;
       const ton = GER.ctx.createMediaStreamSource(GER.stream);
       ton.connect(node).connect(stumm).connect(GER.ctx.destination); ton.connect(GER.messer.mikrofon);
-      node.port.onmessage = e => { if (!GER.bedarf.mikrofon) return;
-        if (DIKTAT.phase === "hoert") e.data.fill(0);      // Diktat nicht zusätzlich als Mitgehörtes verarbeiten
-        gerSenden(1, e.data.buffer); };
+      node.port.onmessage = e => { if (GER.bedarf.mikrofon) gerSenden(1, e.data.buffer); };
     }
     if (geraete.includes("kamera")) { const v = $("#ger-video"); v.srcObject = GER.stream; gerStatus(); await v.play().catch(() => {}); }
   } catch (e) {
@@ -3757,7 +3726,7 @@ async function gerVerbinden() {
   ws.onopen = () => {
     const ua = navigator.userAgent, br = (/(Firefox|Edg|Chrome|Safari)\/\d+/.exec(ua) || ["Browser"])[0],
       os = (/Android|iPhone|iPad|Windows|Mac OS X|Linux/.exec(ua) || [""])[0], name = br + (os ? " · " + os : "");
-    ws.send(JSON.stringify({typ: "hallo", geraete, name}));
+    ws.send(JSON.stringify({typ: "hallo", geraete, name, gespraech: REDEN.an}));
   };
   ws.onmessage = e => {
     if (GER.ws !== ws) return;
@@ -3798,7 +3767,7 @@ try {
     gerVerbinden();
   }
 } catch (_) {}
-gerStatus(); diktatZeigen();
+gerStatus();
 $("#hw-ton-stopp").onclick = () => act(() => rpc("lautsprecher.stopp"), r => r.gestoppt ? "gestoppt" : "nichts zu stoppen");
 
 // Pakete

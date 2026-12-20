@@ -7,8 +7,10 @@ import time
 import pytest
 
 import lifespace
-from controller import einwurf
-from controller.hardware import (B_TON, HardwareConfig, HardwareHub, LautsprecherConfig, MikrofonConfig, STTConfig,
+from controller import einwurf, llm as llm_mod
+from controller.config import LLMConfig
+from controller.llm import LLMService
+from controller.hardware import (B_TON, HardwareConfig, HardwareError, HardwareHub, LautsprecherConfig, MikrofonConfig, STTConfig,
                                  TTSConfig, pcm_to_wav)
 from test_sinne import ausgeredet, lade, spricht
 
@@ -252,6 +254,197 @@ def test_nachsatz_vor_der_antwort_macht_sie_hinfaellig(tmp_path, monkeypatch):
     asyncio.run(go())
 
 
+def test_gespraechsknopf_hoert_dauerhaft_zu_und_sendet_von_selbst(tmp_path, monkeypatch):
+    """Ein Klick genügt: Auch wenn Mikrofon und Lautsprecher sonst aus sind, gilt jede Äußerung ohne Weckwort und ohne
+    „Senden“; das Mikrofon bleibt offen, Dazwischenreden unterbricht. Der nächste Klick beendet alles wieder."""
+    async def go():
+        ereignisse, text = [], {"t": "Wie wird das Wetter?"}
+
+        async def publish(topic, data):
+            ereignisse.append((topic, data))
+        hub = HardwareHub(HardwareConfig(mikrofon=MikrofonConfig(weckwort="Kyma"), lautsprecher=LautsprecherConfig(),
+                                         stt=STTConfig(anbieter="openai", url="http://x/v1"), tts=TTSConfig(aktiv=True)),
+                          tmp_path, publish=publish)
+
+        async def erzeugen(t):
+            yield pcm_to_wav(b"\x01\x00" * 16000)
+
+        async def nichts():
+            pass
+
+        async def transcribe(wav):
+            return text["t"]
+        monkeypatch.setattr(hub.tts, "saetze_erzeugen", erzeugen)
+        monkeypatch.setattr(hub.tts, "vorwaermen", nichts)
+        monkeypatch.setattr(hub.stt, "transcribe", transcribe)
+        await hub.start()
+        b = Browser(hub)
+        await hub.browser.verbinden(b, ["mikrofon", "lautsprecher"])
+        assert not hub.mikrofon.running and not hub.kann_sprechen()      # nur verbunden: alles wie eingestellt
+        await hub.browser.gespraech_setzen(b, True)
+        await bis(lambda: hub.mikrofon.quelle_laufend == "browser")
+        assert hub.kann_sprechen() and hub.status()["browser"]["gespraech"]
+
+        def transkripte():
+            return [d for t, d in ereignisse if t == "mikrofon.transkript"]
+        b.ton((600, True), (900, False))
+        await bis(lambda: len(transkripte()) == 1)
+        assert transkripte()[0]["text"] == text["t"] and transkripte()[0]["angesprochen"] and transkripte()[0]["folgefrage"]
+        text["t"] = "Und am Sonntag?"                                    # viel später, ohne Weckwort, ohne Klick
+        hub._satzende -= 60
+        b.ton((600, True), (900, False))
+        await bis(lambda: len(transkripte()) == 2)
+        assert transkripte()[1]["angesprochen"] and hub.mikrofon.running
+        await hub.sagen("Am Sonntag regnet es den ganzen Tag.", "geist", warten=False, sitzung="a1")
+        await bis(lambda: b.laufend)
+        text["t"] = "Nein, ich meinte nächste Woche"
+        b.ton((700, True))
+        await bis(lambda: hub.mikrofon.mithoeren.angenommen)
+        b.ton((100, True))
+        await bis(lambda: any(t == "gespraech.unterbrochen" for t, _ in ereignisse))
+        b.ton((900, False))
+        await bis(lambda: len(transkripte()) == 3)
+        await hub.browser.gespraech_setzen(b, False)
+        assert not hub.mikrofon.running and not hub.browser.bedarf["mikrofon"]      # sofort zu, nicht erst nach 30 s
+        b.ton((600, True), (900, False))
+        await asyncio.sleep(0.2)
+        assert len(transkripte()) == 3 and not hub.kann_sprechen()
+        with pytest.raises(HardwareError):
+            await hub.sagen("Hallo?", "geist")
+        await hub.stop()
+    asyncio.run(go())
+
+
+def test_gespraech_endet_mit_der_verbindung(tmp_path):
+    async def go():
+        hub = HardwareHub(HardwareConfig(), tmp_path)
+        a, b = Browser(hub), Browser(hub)
+        await hub.browser.verbinden(a, ["mikrofon", "lautsprecher"], gespraech=True)
+        assert hub.browser.im_gespraech() and hub.browser.im_gespraech("lautsprecher") and not hub.browser.im_gespraech("kamera")
+        await hub.browser.verbinden(b, ["lautsprecher"])                 # anderer Browser, ohne Gespräch
+        assert not hub.browser.im_gespraech()
+        await hub.browser.gespraech_setzen(a, True)                      # der alte hat nichts mehr zu sagen
+        assert not hub.browser.gespraech
+        await hub.browser.gespraech_setzen(b, True)
+        assert not hub.browser.im_gespraech() and hub.browser.im_gespraech("lautsprecher")     # ohne Mikrofon
+        await hub.browser.trennen(b)
+        assert not hub.browser.gespraech
+        await hub.browser.verbinden(c := Browser(hub), ["mikrofon", "lautsprecher"], gespraech=True)
+        hub.mikrofon.ensure()
+        geoeffnet = []
+        hub.mikrofon.neu_oeffnen = lambda: geoeffnet.append(1)           # das ausgeschaltete Mikrofon des Rechners
+        await hub.browser.trennen(c)
+        assert not hub.mikrofon.running and not geoeffnet
+        await hub.stop()
+    asyncio.run(go())
+
+
+# --------------------------------------------------------------------------- Vortritt am Sprachmodell
+class LangsamesLLM:
+    """Server, der nur einen Aufruf zur Zeit rechnet (``einzeln``) – ein Abbruch gibt ihn frei."""
+
+    def __init__(self, dienst, monkeypatch, einzeln=True):
+        self.schloss = asyncio.Lock() if einzeln else None
+        self.begonnen, self.fertig, self.abgebrochen, self.weiter = [], [], [], asyncio.Event()
+        monkeypatch.setattr(dienst.default, "chat", self.chat)
+
+    async def chat(self, messages, tools, max_tokens, on_delta, state, denken=None):
+        name = messages[-1]["content"]
+        if self.schloss:
+            async with self.schloss:
+                return await self.rechnen(name, on_delta, state)
+        return await self.rechnen(name, on_delta, state)
+
+    async def rechnen(self, name, on_delta, state):
+        self.begonnen.append(name)
+        try:
+            if name.startswith("Mensch"):
+                state["begonnen"] = True
+                await asyncio.sleep(0.02)
+            else:
+                if name == "strömt":
+                    state["streamed"] = True
+                await self.weiter.wait()
+        except asyncio.CancelledError:
+            self.abgebrochen.append(name)
+            raise
+        self.fertig.append(name)
+        return {"content": name, "tool_calls": [], "stop_reason": "stop", "usage": {"input_tokens": 1, "output_tokens": 1}}
+
+
+def frage_an(dienst, name, **k):
+    return asyncio.ensure_future(dienst.chat([{"role": "user", "content": name}], **k))
+
+
+def test_gespraech_verdraengt_hintergrundarbeit_die_danach_weiterlaeuft(monkeypatch):
+    async def go():
+        monkeypatch.setattr(llm_mod, "ENGPASS_NACH_S", 0.1)
+        monkeypatch.setattr(llm_mod, "VORTRITT_NACHLAUF_S", 0.3)
+        dienst = LLMService(LLMConfig(provider="fake"))
+        server = LangsamesLLM(dienst, monkeypatch)
+        grund = frage_an(dienst, "Gedankenstrom")
+        await asyncio.sleep(0.02)
+        r = await asyncio.wait_for(frage_an(dienst, "Mensch 1", sofort=True), 2)
+        assert r["content"] == "Mensch 1" and server.abgebrochen == ["Gedankenstrom"] and not grund.done()
+        neu = frage_an(dienst, "Skript")                                 # beginnt erst nach dem Nachlauf
+        t0 = time.monotonic()
+        await asyncio.wait_for(frage_an(dienst, "Mensch 2", sofort=True), 2)
+        assert time.monotonic() - t0 < 0.1 and "Skript" not in server.begonnen      # Engpass bekannt: kein Abwarten mehr
+        server.weiter.set()
+        assert (await asyncio.wait_for(grund, 3))["content"] == "Gedankenstrom"     # der Aufrufer merkt nichts davon
+        assert (await asyncio.wait_for(neu, 3))["content"] == "Skript"
+        assert not dienst._hintergrund and not dienst._verdraengt
+        await dienst.close()
+    asyncio.run(go())
+
+
+def test_schneller_server_verdraengt_niemanden(monkeypatch):
+    async def go():
+        monkeypatch.setattr(llm_mod, "ENGPASS_NACH_S", 0.2)
+        dienst = LLMService(LLMConfig(provider="fake"))
+        server = LangsamesLLM(dienst, monkeypatch, einzeln=False)
+        grund = frage_an(dienst, "Gedankenstrom")
+        await asyncio.sleep(0.02)
+        await frage_an(dienst, "Mensch", sofort=True)
+        await asyncio.sleep(0.25)
+        assert not server.abgebrochen and not grund.done()
+        server.weiter.set()
+        await grund
+        assert (await asyncio.wait_for(frage_an(dienst, "gleich danach"), 1))["content"] == "gleich danach"
+        await dienst.close()
+    asyncio.run(go())
+
+
+def test_nicht_alles_laesst_sich_anhalten(monkeypatch):
+    """Was schon Text ausgeliefert hat, darf nicht von vorn beginnen; ein Abbruch durch den Aufrufer bleibt einer."""
+    async def go():
+        monkeypatch.setattr(llm_mod, "ENGPASS_NACH_S", 0.05)
+        monkeypatch.setattr(llm_mod, "VORTRITT_NACHLAUF_S", 0.05)
+        dienst = LLMService(LLMConfig(provider="fake"))
+        server = LangsamesLLM(dienst, monkeypatch)
+        stroemt = frage_an(dienst, "strömt")
+        await asyncio.sleep(0.02)
+        mensch = frage_an(dienst, "Mensch", sofort=True)
+        await asyncio.sleep(0.15)
+        assert not server.abgebrochen and not mensch.done()
+        stroemt.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await stroemt
+        await asyncio.wait_for(mensch, 2)
+        zaeh = frage_an(dienst, "zäh")                                   # höchstens VERDRAENGEN_MAX-mal
+        for i in range(llm_mod.VERDRAENGEN_MAX):
+            await bis(lambda: server.begonnen.count("zäh") == i + 1)
+            await asyncio.wait_for(frage_an(dienst, f"Mensch {i}", sofort=True), 2)
+        await bis(lambda: server.begonnen.count("zäh") == llm_mod.VERDRAENGEN_MAX + 1)
+        letzter = frage_an(dienst, "Mensch zuletzt", sofort=True)
+        await asyncio.sleep(0.15)
+        assert server.abgebrochen.count("zäh") == llm_mod.VERDRAENGEN_MAX and not letzter.done()
+        server.weiter.set()
+        await asyncio.wait_for(asyncio.gather(zaeh, letzter), 2)
+        await dienst.close()
+    asyncio.run(go())
+
+
 # --------------------------------------------------------------------------- Geist: Antwort entsteht
 @pytest.fixture
 def g(monkeypatch):
@@ -264,10 +457,11 @@ def g(monkeypatch):
     monkeypatch.setattr(g, "denken_melden", lambda *a: None)
     monkeypatch.setattr(g, "gespraech_werkzeuge", lambda: [])
     monkeypatch.setattr(g, "nachbereiten", lambda *a: None)
-    for name, f in {"kontextblock": lambda *a: "KONTEXT", "zaehle": lambda *a, **k: None, "vorgaben_block": lambda: "",
+    for name, f in {"kontextblock": lambda *a, **k: "KONTEXT", "zaehle": lambda *a, **k: None, "vorgaben_block": lambda: "",
                     "identitaet_block": lambda: "", "anteil_geist": lambda *a: 0.5,
                     "ziel_anlegen": lambda *a, **k: None}.items():
         monkeypatch.setattr(g.kg, name, f)
+    monkeypatch.setattr(g.kg, "lautsprecher_an", lambda: False)
     g.gesendet = []
     monkeypatch.setattr(g, "antwort_senden", lambda d: g.gesendet.append(d))
     g.gezeigt = gezeigt
@@ -298,7 +492,7 @@ def test_erster_satz_klingt_bevor_der_letzte_geschrieben_ist(g, monkeypatch):
             pass
 
         def __iter__(self):
-            yield "Guten Morgen. Und "
+            yield "Alles ist ruhig. Und "
             assert erster.wait(5), "erster Satz wartete auf den Rest"
             yield "nun der Rest."
             self.result = {"content": "x", "tool_calls": []}
@@ -308,9 +502,98 @@ def test_erster_satz_klingt_bevor_der_letzte_geschrieben_ist(g, monkeypatch):
     monkeypatch.setattr(g.lifespace.lautsprecher, "ausgesprochen", lambda *a, **k: {"unterbrochen": False})
     g.dialog(frage(), {})
     ausgeredet(g)
-    assert [t for t, _ in gesagt] == ["Guten Morgen.", "Und nun der Rest."] and len({s for _, s in gesagt}) == 1
-    assert g.gesendet[0]["text"] == "Guten Morgen. Und nun der Rest." and "unterbrochen" not in g.gesendet[0]
-    assert g.gezeigt[0][0] == "Guten Morgen. Und "
+    assert [t for t, _ in gesagt] == ["Alles ist ruhig.", "Und nun der Rest."] and len({s for _, s in gesagt}) == 1
+    assert g.gesendet[0]["text"] == "Alles ist ruhig. Und nun der Rest." and "unterbrochen" not in g.gesendet[0]
+    assert g.gezeigt[0][0] == "Alles ist ruhig. Und "
+
+
+def test_lautsprecher_an_auch_getipptes_wird_laut_beantwortet(g, monkeypatch):
+    """Live: „Wieso antwortest du nicht über den eingeschalteten Lautsprecher?“ – ohne Bitte und ohne Werkzeug."""
+    aufrufe = spricht(monkeypatch, g, "Morgen regnet es.", "Ja, gern.")
+    gesagt = []
+    monkeypatch.setattr(g.lifespace.lautsprecher, "sagen", lambda t, **k: gesagt.append((t, k["dialog"])) or {"gesprochen": True, "dauer_s": 1})
+    monkeypatch.setattr(g.lifespace.lautsprecher, "ausgesprochen", lambda *a, **k: {"unterbrochen": False})
+    monkeypatch.setattr(g.kg, "lautsprecher_an", lambda: True)
+    g.dialog(frage("Wie wird das Wetter?", kanal=None), {})
+    ausgeredet(g)
+    assert gesagt == [("Morgen regnet es.", False)] and "Lautsprecher ist an" in aufrufe[0][0][0]["content"]
+    assert g.gesendet[0]["vorgelesen"] is True and "kanal" not in g.gesendet[0]       # die Frage war getippt
+    monkeypatch.setattr(g.kg, "lautsprecher_an", lambda: False)
+    g.dialog(frage("Danke, noch etwas?", kanal=None), {})
+    assert len(gesagt) == 1 and "gerade AUS" in aufrufe[1][0][0]["content"] and "vorgelesen" not in g.gesendet[1]
+
+
+def test_kein_gruss_statt_einer_antwort(g, monkeypatch):
+    """Live dreimal hintereinander „Hallo Maria.“, egal was der Mensch schrieb."""
+    g.kg.setze_selbst("dialogverlauf", [
+        {"role": "user", "content": "Hallo Küma."}, {"role": "assistant", "content": "Hallo Maria."},
+        {"role": "user", "content": "Sprich Text über den Lautsprecher."}, {"role": "assistant", "content": "Hallo Maria."}])
+    aufrufe = spricht(monkeypatch, g, "Hallo Maria.", "Hallo Maria!")
+    neu = []
+    monkeypatch.setattr(g.kg, "antwort", lambda msgs, **k: neu.append(msgs[-1]["content"]) or "Bei mir ist er noch aus.")
+    g.dialog(frage("Jetzt ist mein Lautsprecher eingeschaltet.", kanal=None), {})
+    assert g.gesendet[0]["text"] == "Bei mir ist er noch aus." and "Jetzt ist mein Lautsprecher eingeschaltet." in neu[0]
+    verlauf = [m["content"].split("\n\n(Vom System")[0] for m in aufrufe[0][0][1:]]
+    assert verlauf == ["Hallo Küma.", "Hallo Maria.", "Jetzt ist mein Lautsprecher eingeschaltet."]   # kein schlechtes Vorbild
+    assert not any(t for t, _ in g.gezeigt if t)                             # … und er stand auch nicht kurz im Chat
+    g.dialog(frage("Hallo Küma!", kanal=None), {})
+    assert g.gesendet[1]["text"] == "Hallo Maria!" and len(neu) == 1          # auf einen Gruß gehört ein Gruß
+
+
+def test_dieselbe_antwort_nur_auf_dieselbe_frage(g):
+    lang = "Ich kann mit dem Werkzeug Texte vorlesen, sag einfach Bescheid."
+    verlauf = [{"role": "user", "content": "Was kannst du?"}, {"role": "assistant", "content": lang}]
+    assert g.geht_vorbei(lang, "Warum ist es still?", verlauf) and not g.geht_vorbei(lang, "Was kannst du?", verlauf)
+    assert not g.geht_vorbei("Gern.", "Danke!", [{"role": "user", "content": "x"}, {"role": "assistant", "content": "Gern."}])
+    assert not g.geht_vorbei("Hallo Maria, morgen regnet es den ganzen Tag.", "Wetter?", [])
+
+
+def test_gruss_vorneweg_faellt_mitten_im_gespraech_weg(g, monkeypatch):
+    gesagt = []
+    monkeypatch.setattr(g.lifespace.lautsprecher, "sagen", lambda t, **k: gesagt.append(t) or {"gesprochen": True, "dauer_s": 1})
+    monkeypatch.setattr(g.lifespace.lautsprecher, "ausgesprochen", lambda *a, **k: {"unterbrochen": False})
+    for mitten, gefragt, soll in ((True, "Wie wird das Wetter?", "Morgen regnet es. Nimm einen Schirm mit."),
+                                  (False, "Wie wird das Wetter?", "Hallo Maria. Morgen regnet es. Nimm einen Schirm mit."),
+                                  (True, "Hallo! Wie wird das Wetter?", "Hallo Maria. Morgen regnet es. Nimm einen Schirm mit.")):
+        for n in (1, 5, 100):                    # egal, in welchen Stücken der Text kommt
+            gesagt.clear()
+            v = g.Vortrag(True, gefragt)
+            v.mitten = mitten
+            text = "Hallo Maria. Morgen regnet es. Nimm einen Schirm mit."
+            for i in range(0, len(text), n):
+                v.stueck(text[i:i + n])
+            assert v.text == soll
+            v.abschluss(v.text)
+            v.schluss()
+            v._faden.join(5)
+            assert " ".join(gesagt) == soll, (mitten, gefragt, n)
+
+
+def test_tatsachen_stehen_an_der_frage(g, monkeypatch):
+    """Live: „Der Lautsprecher ist jetzt aktiv“, obwohl er aus war, und eine erfundene Nacht voller Training."""
+    jetzt = time.time()
+    monkeypatch.setattr(g.kg, "ziele", lambda **k: [
+        {"text": "Wetterdaten lesen", "status": "erreicht", "erledigt": jetzt - 3600, "ergebnis": "7 Tage gelesen"},
+        {"text": "Go üben", "status": "gescheitert", "zuletzt": jetzt - 1800}, {"text": "alt", "status": "erreicht", "erledigt": 5},
+        {"text": "offen", "status": "offen", "zuletzt": jetzt}, {"text": "kaputt", "status": "erreicht", "erledigt": "gestern"}])
+    monkeypatch.setattr(g.kg, "letzte_episoden", lambda *a: [{"typ": "lernen", "text": "Fähigkeit gelernt", "erstellt": jetzt - 60},
+                                                             {"typ": "gedanke", "text": "Grübelei", "erstellt": jetzt}])
+    s = g.gemessen("Was hast du heute Nacht gemacht?", False)
+    assert s.index("Wetterdaten lesen → geschafft: 7 Tage gelesen") < s.index("Go üben → nicht geschafft") < s.index("Fähigkeit gelernt")
+    assert not any(x in s for x in ("alt", "offen\n", "kaputt", "Grübelei", "Lautsprecher"))
+    assert "AUS" in g.gemessen("Jetzt ist mein Lautsprecher eingeschaltet.", False)
+    assert "AN" in g.gemessen("Sprich bitte lauter", True) and g.gemessen("Wie wird das Wetter?", False) == ""
+    aufrufe = spricht(monkeypatch, g, "Er ist bei mir noch aus.")
+    g.dialog(frage("Jetzt ist mein Lautsprecher eingeschaltet.", kanal=None), {})
+    assert "AUS" in aufrufe[0][0][-1]["content"] and g.gesendet[0]["auf"] == "Jetzt ist mein Lautsprecher eingeschaltet."
+    assert g.kg.selbst("dialogverlauf")[-2]["content"] == "Jetzt ist mein Lautsprecher eingeschaltet."    # gemerkt wird nur, was er sagte
+
+
+def test_regeln_stehen_nach_den_notizen(g):
+    """Was zuletzt steht, wirkt am stärksten – nicht die Notiz „wünscht eine Begrüßung mit ‚Hallo …‘“."""
+    s = g.gespraech_system("Maria", "KONTEXT", {}, {"notizen": ["wünscht eine Begrüßung"]}, False, mitten=True)
+    assert s.index("KONTEXT") < s.index("wünscht eine Begrüßung") < s.index("SO SPRICHST DU") < s.index("Grüße NICHT noch einmal")
+    assert "Grüße NICHT" not in g.gespraech_system("Maria", "KONTEXT", {}, {}, False)
 
 
 def test_behauptung_wird_vor_dem_pruefen_nicht_ausgesprochen(g, monkeypatch):
@@ -433,7 +716,7 @@ def test_werkzeugliste_und_eingaben(g, monkeypatch):
     monkeypatch.setattr(neu, "verbund_werkzeuge", lambda: '- geist_fragen: einen anderen Geist fragen\n- geist_wissen: ansehen')
     monkeypatch.setattr(neu, "rueckfragen_werkzeug", lambda: "")
     w = {x["name"]: x["parameters"] for x in neu.gespraech_werkzeuge()}
-    assert set(w) == neu.DIALOG_AKTIONEN | {"nachdenken", "geist_fragen", "geist_wissen"}
+    assert set(w) == neu.DIALOG_AKTIONEN - {"sprechen"} | {"nachdenken", "geist_fragen", "geist_wissen"}
     assert w["suchen"]["required"] == ["begriff"] and w["kamera_foto"]["required"] == [] \
         and w["nachdenken"]["required"] == ["frage"] and list(w["geist_fragen"]["properties"]) == ["an", "text"]
     assert neu.eingabe_aus("suchen", {"begriff": "Go"}) == "Go" == neu.eingabe_aus("suchen", {"query": "Go"})

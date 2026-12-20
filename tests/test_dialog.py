@@ -116,9 +116,19 @@ def test_dialog_ordnen_antwort_unter_ihre_frage():
         e(18, "antwort", text="seltsam", auf="Fremd", kanal="sprache", auf_ts="morgen")]
     neu = Store.dialog_ordnen(verlauf)
     assert [x["data"]["text"] for x in neu] == ["Frage A", "zu A", "zu gesprochen", "Frage B", "zu B", "Frage A",
-                                                "zu A, neu", "Hallo!", "alt", "seltsam"]
+                                                "Hallo!", "zu A, neu", "alt", "seltsam"]
     assert neu[2]["frage_ts"] == 1.5 and neu[-2]["frage_ts"] == 17 and neu[-1]["frage_ts"] == 18
     assert "frage_ts" not in verlauf[3]                        # Eingabe bleibt unverändert
+
+
+def test_dialog_ordnen_zeiten_laufen_nie_rueckwaerts():
+    """Live: Eine Ansage kam zwischen Frage und später Antwort und stand darunter – 07:44:30 über 07:43:38."""
+    def e(ts, art, **d):
+        return {"ts": ts, "topic": "dialog." + art, "von": "x", "data": d}
+    neu = Store.dialog_ordnen([e(1, "eingabe", text="Frage A"), e(5, "antwort", text="Ansage", auf="", kanal="sprache", ansage=True),
+                               e(7, "eingabe", text="Frage B"), e(9, "antwort", text="zu A", auf="Frage A"),
+                               e(10, "antwort", text="zu B", auf="Frage B")])
+    assert [x["data"]["text"] for x in neu] == ["Frage A", "Ansage", "zu A", "Frage B", "zu B"]
 
 
 def test_behauptete_grenzen():

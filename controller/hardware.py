@@ -314,11 +314,16 @@ def _einreihen(q: asyncio.Queue, item):
 # --------------------------------------------------------------------------- Browser als Gerät
 def effektive_quelle(cfg, name: str, browser: "BrowserGeraete | None") -> str:
     """Quelle, die ein Gerät jetzt benutzt: der Browser (falls gewollt und verbunden) oder die eingestellte."""
-    if browser and browser.bietet(name) and (cfg.quelle == "browser" or cfg.browser_vorrang):
+    if browser and (browser.im_gespraech(name) or browser.bietet(name) and (cfg.quelle == "browser" or cfg.browser_vorrang)):
         return "browser"
     if cfg.quelle == "browser":
         raise HardwareError(f"Kein Browser als {name.capitalize()} verbunden")
     return cfg.quelle
+
+
+def _eingeschaltet(cfg, name: str, browser) -> bool:
+    """In den Einstellungen aktiviert – oder vom Menschen über den Gesprächsknopf im Dialog eingeschaltet."""
+    return bool(cfg.aktiv or (browser and browser.im_gespraech(name)))
 
 
 def _aktive_quelle(cfg, name: str, browser) -> str | None:
@@ -339,6 +344,7 @@ class BrowserGeraete:
         self.on_wechsel = on_wechsel           # async () – Geräte neu öffnen, wenn sich die Quelle ändert
         self.verbindung = None
         self.geraete: set[str] = set()
+        self.gespraech = False                 # Gesprächsknopf im Dialog gedrückt
         self.name = ""
         self.seit = 0.0
         self.kamera: KameraConfig | None = None
@@ -353,7 +359,8 @@ class BrowserGeraete:
 
     def status(self) -> dict:
         return {"verbunden": self.verbindung is not None, "name": self.name, "seit": self.seit or None,
-                "geraete": sorted(self.geraete), "sendet": sorted(g for g, an in self.bedarf.items() if an)}
+                "geraete": sorted(self.geraete), "gespraech": self.gespraech,
+                "sendet": sorted(g for g, an in self.bedarf.items() if an)}
 
     def _kamera_konfig(self) -> dict:
         k = self.kamera or KameraConfig()
@@ -372,9 +379,14 @@ class BrowserGeraete:
         except Exception as exc:  # noqa: BLE001
             raise HardwareError(f"Browser nicht erreichbar: {exc}") from exc
 
-    async def verbinden(self, verbindung, geraete, name: str = ""):
+    def im_gespraech(self, name: str = "mikrofon") -> bool:
+        """Der Mensch führt in diesem Browser gerade ein Gespräch (Mikrofonknopf im Dialog): Mikrofon und Lautsprecher
+        dieses Browsers gelten, alles Gesagte ist an das System gerichtet."""
+        return self.gespraech and name in ("mikrofon", "lautsprecher") and self.bietet(name)
+
+    async def verbinden(self, verbindung, geraete, name: str = "", gespraech: bool = False):
         alt = self.verbindung
-        self.verbindung = verbindung
+        self.verbindung, self.gespraech = verbindung, gespraech
         self.geraete = {g for g in (geraete or []) if g in BROWSER_GERAETE}
         self.name, self.seit = str(name or "")[:80], time.time()
         for q in (self.audio, self.bilder):
@@ -394,7 +406,7 @@ class BrowserGeraete:
     async def trennen(self, verbindung):
         if verbindung is not self.verbindung:
             return
-        self.verbindung, self.geraete = None, set()
+        self.verbindung, self.geraete, self.gespraech = None, set(), False
         self._abbrechen("Browser wurde getrennt")
         log.info("Browser als Gerät getrennt")
         await self._wechsel()
@@ -410,6 +422,7 @@ class BrowserGeraete:
         for fut in self._wiedergaben.values():
             if not fut.done():
                 fut.set_exception(HardwareError(grund))
+                fut.exception()                  # wartet gerade niemand darauf, ist das kein Fehler
         self._wiedergaben.clear()
 
     def empfangen(self, verbindung, daten: bytes):
@@ -423,6 +436,11 @@ class BrowserGeraete:
             _einreihen(self.bilder, ("jpeg", nutz))
         elif art == B_GRAU and "kamera" in self.geraete:
             _einreihen(self.bilder, ("grau", nutz))
+
+    async def gespraech_setzen(self, verbindung, an: bool):
+        if verbindung is self.verbindung and an != self.gespraech:
+            self.gespraech = an
+            await self._wechsel()
 
     def nachricht(self, verbindung, m: dict):
         if verbindung is not self.verbindung or m.get("typ") != "fertig":
@@ -512,7 +530,8 @@ class Mikrofon:
 
     @property
     def hoert_zu(self) -> bool:
-        return bool(self.cfg.zuhoeren or self.test_lauscher) and self.on_utterance is not None
+        return bool(self.cfg.zuhoeren or self.test_lauscher or (self.browser and self.browser.im_gespraech())) \
+            and self.on_utterance is not None
 
     def status(self) -> dict:
         return {"aktiv": self.cfg.aktiv, "quelle": self.cfg.quelle, "offen": self.running,
@@ -521,7 +540,7 @@ class Mikrofon:
                 "unterbrechen": self.cfg.unterbrechen, "pegel": round(self.pegel), "fehler": self.fehler}
 
     def ensure(self):
-        if not self.cfg.aktiv:
+        if not _eingeschaltet(self.cfg, "mikrofon", self.browser):
             raise HardwareError("Mikrofon ist nicht aktiviert")
         self._last_use = time.monotonic()
         if not self.running:
@@ -970,7 +989,7 @@ class Lautsprecher:
 
     async def play(self, audio: bytes, script: str, prioritaet: int = 5, lautstaerke: float = 1.0,
                    warten: bool = True, sprache: bool = False, sitzung: str = "") -> dict:
-        if not self.cfg.aktiv:
+        if not _eingeschaltet(self.cfg, "lautsprecher", self.browser):
             raise HardwareError("Lautsprecher ist nicht aktiviert")
         pcm = await to_pcm(audio)
         if not pcm:
@@ -1308,7 +1327,7 @@ class HardwareHub:
 
     async def start(self):
         """Dauerdienste starten (Lauschen, Bewegungserkennung)."""
-        if self.cfg.mikrofon.aktiv and self.cfg.mikrofon.zuhoeren:
+        if self.cfg.mikrofon.aktiv and self.cfg.mikrofon.zuhoeren or self.browser.im_gespraech():
             self.mikrofon.ensure()
         if self.cfg.kamera.aktiv and self.cfg.kamera.bewegung:
             self.kamera.ensure()
@@ -1392,7 +1411,7 @@ class HardwareHub:
         Antwort, die in mehreren Aufrufen Satz für Satz kommt. Fällt jemand ins Wort, steht ``unterbrochen`` im
         Ergebnis (auch bei allen weiteren Sätzen dieser Antwort); ``ueberholt``: Der Mensch sprach weiter, bevor
         davon etwas zu hören war – die Antwort kennt nur die halbe Frage."""
-        if not self.cfg.lautsprecher.aktiv:
+        if not _eingeschaltet(self.cfg.lautsprecher, "lautsprecher", self.browser):
             raise HardwareError("Lautsprecher ist nicht aktiviert")
         start, dauer, letzte = time.monotonic(), 0.0, None
         unterbrechungen, ueberholt = self._unterbrechungen, False
@@ -1440,12 +1459,19 @@ class HardwareHub:
         """Browser verbunden oder getrennt: laufende Geräte mit geänderter Quelle neu öffnen."""
         for geraet, name in ((self.mikrofon, "mikrofon"), (self.kamera, "kamera")):
             neu = _aktive_quelle(geraet.cfg, name, self.browser)
-            if geraet.running and geraet.quelle_laufend != neu:
+            if geraet.running and not _eingeschaltet(geraet.cfg, name, self.browser):
+                await geraet.stop()              # nur für das Gespräch offen gewesen – nie auf ein anderes Gerät ausweichen
+            elif geraet.running and geraet.quelle_laufend != neu:
                 await geraet.neu_oeffnen()
         await self.start()
 
+    def kann_sprechen(self) -> bool:
+        """Ist der Lautsprecher an und gibt es eine Stimme? Dann spricht der Geist jede Antwort."""
+        return bool(self.cfg.tts.aktiv and _eingeschaltet(self.cfg.lautsprecher, "lautsprecher", self.browser)
+                    and _aktive_quelle(self.cfg.lautsprecher, "lautsprecher", self.browser))
+
     def status(self) -> dict:
-        hoert = bool(self.cfg.mikrofon.aktiv and _aktive_quelle(self.cfg.mikrofon, "mikrofon", self.browser))
+        hoert = bool(_eingeschaltet(self.cfg.mikrofon, "mikrofon", self.browser) and _aktive_quelle(self.cfg.mikrofon, "mikrofon", self.browser))
         return {"mikrofon": self.mikrofon.status(), "kamera": self.kamera.status(),
                 "lautsprecher": self.lautsprecher.status(),
                 "stt": {**self.stt.status(), "gestoert": self.stt.gestoert(hoert)},
@@ -1519,7 +1545,7 @@ class HardwareHub:
             await self._emit("mikrofon.sprache", {"dauer_ms": len(pcm) * 1000 // (RATE * 2)})
         if not self.cfg.stt.anbieter:
             return
-        if self.cfg.lautsprecher.aktiv:
+        if self.kann_sprechen():
             _im_hintergrund(self.tts.vorwaermen())       # gleich wird vermutlich geantwortet
         text = await vorab if vorab else None
         if text is None:                                 # keine Vorab-Erkennung oder sie schlug fehl
@@ -1536,8 +1562,9 @@ class HardwareHub:
         mit_weckwort = weckwort_gefunden(text, mic.weckwort, mic.weckwort_aehnlichkeit)
         noetig = weckwort_noetig(mic.weckwort)
         fortsetzung = self._satzende > 0 and -0.5 <= beginn - self._satzende <= FORTSETZUNG_S
-        folgefrage = not mit_weckwort and noetig and (einwurf or fortsetzung or self.im_gespraech(beginn))
-        if mit_weckwort or not noetig or (folgefrage and not fortsetzung):
+        modus = self.browser.im_gespraech()              # Gesprächsknopf im Dialog: alles Gesagte ist an mich gerichtet
+        folgefrage = not mit_weckwort and (modus or noetig and (einwurf or fortsetzung or self.im_gespraech(beginn)))
+        if mit_weckwort or not noetig or modus or (folgefrage and not fortsetzung):
             self._satzende = ende                        # (eine Fortsetzung verlängert sich nicht endlos selbst)
         if mit_weckwort or folgefrage or not noetig:
             self._angesprochen = time.monotonic()

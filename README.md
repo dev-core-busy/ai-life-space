@@ -161,6 +161,14 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Antworten, die passen (0.11.57):** Ist der Lautsprecher an, spricht der Geist jede Antwort – auch die auf Getipptes,
+  ohne Bitte. Er grüßt nicht mitten im Gespräch und wiederholt sich nicht; was er getan hat, schlägt er nach, statt es zu
+  erfinden. Im Verlauf laufen die Zeiten nicht mehr rückwärts, Ansagen stehen nicht mehr doppelt neben der Antwort.
+  Solange ein Mensch auf eine Antwort wartet, beginnt keine Hintergrundarbeit am LLM; rechnet der Server nur einen Aufruf
+  zur Zeit, wird laufende angehalten und danach wiederholt.
+- **Schonende Selbstaktualisierung (0.11.57):** Die Tests des neuen Stands richten sich nach dem freien Speicher und treten
+  bei Engpässen zurück, statt das laufende System zu verdrängen. Wird der Controller dabei doch beendet, folgt der nächste
+  Versuch erst nach sechs Stunden. Skripte eines abgestürzten Controllers bleiben nicht mehr im Speicher zurück.
 - **Gespräch fast in Echtzeit (0.11.55):** Der Geist antwortet Menschen sofort, in einem einzigen laufenden LLM-Aufruf
   ohne stilles Nachdenken; braucht eine Frage Gründlichkeit, denkt er gezielt nach (Werkzeug „nachdenken“). Der Text
   erscheint im Dialog, während er entsteht, jeder fertige Satz wird gleich gesprochen. Gespräch und Ziele laufen
@@ -275,8 +283,9 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   ein Symbol pulsiert, zeigt der Mouse-Over kurz, wer den Dienst wofür und wie lange nutzt (0.11.54). Bei eingeschalteter
   Kamera zeigt jede Seite oben rechts das Livebild mit Pegeln für Mikrofon und Lautsprecher. Ist das LLM
   abgeschaltet, warten offene Ziele, statt zu scheitern.
-- **Nachricht sprechen (0.11.6):** Mikrofonsymbol neben „Senden“ im Dialog – die Aufnahme endet bei einer Sprechpause,
-  der erkannte Text erscheint im Eingabefeld. Das Weckwort zählt auch in gleich klingender Schreibweise (Kyma = Kima),
+- **Miteinander reden (0.11.57):** Ein Klick auf das Mikrofonsymbol neben „Senden“ im Dialog beginnt ein Gespräch:
+  Mikrofon und Lautsprecher dieses Browsers bleiben an, jede Äußerung wird nach der Sprechpause von selbst gesendet, ein
+  Weckwort ist nicht nötig, und du kannst dem Geist jederzeit ins Wort fallen. Der nächste Klick beendet es. Das Weckwort zählt auch in gleich klingender Schreibweise (Kyma = Kima),
   mehrere Weckwörter mit Komma trennen. Der Schieberegler „Weckwort-Ähnlichkeit“ (Konfiguration → Hardware → Mikrofon,
   Standard 100 % = nur gleich klingend) lässt auch ähnlich klingende Wörter zu; „Jetzt testen“ hört über das Mikrofon zu,
   bis das Weckwort fällt, und zeigt jede gehörte Äußerung mit ihrer Ähnlichkeit (der Geist antwortet währenddessen

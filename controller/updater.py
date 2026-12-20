@@ -120,6 +120,9 @@ def switch_link(home: Path, target: Path | None):
 PHASEN = {"abrufen": ("Neuen Stand abrufen", 0.08), "signatur": ("Signatur prüfen", 0.04),
           "vorbereiten": ("Entpacken und Abhängigkeiten", 0.13), "tests": ("Tests des neuen Stands", 0.70),
           "umschalten": ("Umschalten", 0.05)}
+# Die Tests laufen neben dem System: mit geringem Vorrang, und wird der Speicher knapp, trifft es sie statt den Controller.
+SCHONEND = ("sh", "-c", 'echo 1000 > /proc/self/oom_score_adj 2>/dev/null; exec nice -n 10 "$@"', "tests")
+ABGEBROCHEN_PAUSE_S = 6 * 3600.0        # endete der Controller während der Tests, denselben Stand erst dann wieder versuchen
 PYTEST_PROZENT = re.compile(r"\[\s*(\d{1,3})%\]\s*$")
 
 
@@ -253,9 +256,15 @@ class Updater:
         venv = code / ".venv" / "bin" / "python"
         return str(venv) if venv.exists() else sys.executable
 
+    def _im_test(self, commit: str | None):
+        st = read_state(self.home)
+        if commit or "im_test" in st:
+            st["im_test"] = {"commit": commit, "ts": time.time()} if commit else None
+            write_state(self.home, st)
+
     async def run_tests(self, code: Path) -> str:
         proc = await asyncio.create_subprocess_exec(
-            self.python_for(code), "-m", "pytest", "-q", "-x", cwd=str(code),
+            *SCHONEND, self.python_for(code), "-m", "pytest", "-q", "-x", cwd=str(code),
             # schmale Zeilen: pytest -q meldet den Prozentstand am Zeilenende – so öfter (Fortschrittsbalken)
             env={**os.environ, "LIFESPACE_HOME": "", "COLUMNS": "40"}, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT)
@@ -318,6 +327,10 @@ class Updater:
                     self._ende("Bereits aktuell", anteil=1.0)
                     return {**info, "installiert": False}
                 commit = info["commit"]
+                alt = read_state(self.home).get("im_test") or {}
+                if not force and alt.get("commit") == commit and 0 <= time.time() - alt.get("ts", 0) < ABGEBROCHEN_PAUSE_S:
+                    raise UpdateError(f"Der Controller ist während der Tests von {commit[:10]} abgebrochen worden (vermutlich zu "
+                                      "wenig Speicher) – nächster Versuch nach 6 Stunden oder mit „Jetzt installieren“")
                 self._phase("signatur")
                 if not info.get("signatur"):
                     info["signatur"] = await self.verify(commit)
@@ -325,7 +338,11 @@ class Updater:
                 code = await self.prepare(commit)
                 if self.cfg.tests:
                     self._phase("tests")
-                tests = await self.run_tests(code) if self.cfg.tests else "übersprungen"
+                    self._im_test(commit)
+                try:
+                    tests = await self.run_tests(code) if self.cfg.tests else "übersprungen"
+                finally:                              # bleibt nur stehen, wenn der Controller selbst abgeschossen wird
+                    self._im_test(None)
                 self._phase("umschalten")
                 st = read_state(self.home)
                 vorher = st.get("installiert")

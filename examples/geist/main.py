@@ -457,9 +457,9 @@ class Vortrag:
     Behauptung enthalten könnten, die erst am Ende geprüft wird, hält er zurück (``verdacht``) – Gesprochenes lässt sich
     nicht zurücknehmen. Fällt jemand ins Wort, endet auch das Formulieren (``abbrechen``)."""
 
-    def __init__(self, gesprochen: bool, frage: str = ""):
-        self.id, self.frage = kg.neue_id(), frage
-        self.gesprochen = gesprochen
+    def __init__(self, gesprochen: bool, frage: str = "", verlauf: list | None = None):
+        self.id, self.frage, self.verlauf = kg.neue_id(), frage, verlauf or []
+        self.gesprochen, self.mitten = gesprochen, False      # mitten: Wir reden schon – kein Gruß vorneweg
         self.text = ""                       # Text des laufenden Schritts
         self.verdacht = self.unterbrochen = self.ueberholt = False
         self.strom = None
@@ -476,6 +476,10 @@ class Vortrag:
     # -- Text
     def stueck(self, t: str):
         self.text += t
+        if self.mitten and not self._bis and not GRUSS.match(self.frage):
+            if GRUSS.fullmatch(self.text):       # abwarten, ob nach dem Gruß noch etwas kommt
+                return
+            self.text = GRUSS_VORNE.sub("", self.text, count=1) if GRUSS_VORNE.match(self.text) else self.text
         if not self.verdacht:
             self._fertige_saetze()
         self.zeigen()
@@ -483,7 +487,7 @@ class Vortrag:
     def _fertige_saetze(self):
         while (ende := satz_ende(self.text, self._bis)):
             satz = self.text[self._bis:ende]
-            if verdaechtig(satz, self.gesprochen, self.frage):
+            if verdaechtig(satz, self.gesprochen, self.frage, self.verlauf):
                 self.verdacht = True
                 return
             self._bis = ende
@@ -493,6 +497,8 @@ class Vortrag:
         jetzt = time.monotonic()
         if self.verdacht and not taetigkeit or (not taetigkeit and jetzt - self._gezeigt < TEIL_ABSTAND_S):
             return
+        if not taetigkeit and GRUSS.fullmatch(self.text) and not GRUSS.match(self.frage):
+            return                               # vielleicht nur ein unpassender Gruß (``geht_vorbei``) – nicht aufblitzen lassen
         self._gezeigt = jetzt
         zeige_teil(self.text, taetigkeit)
 
@@ -563,6 +569,9 @@ class Vortrag:
             sekunden -= dauer
         return " ".join(teile)
 
+    def zu_hoeren(self) -> bool:
+        return bool(self.saetze)
+
     def erster_satz(self):
         """Warten, bis feststeht, dass die Antwort gilt: Spricht der Mensch weiter, bevor etwas zu hören ist, ist sie
         überholt."""
@@ -630,32 +639,129 @@ def fremdschrift_ersetzen(antwort: str, frage: str) -> str:
     return "".join(teile)
 
 
-def verdaechtig(satz: str, gesprochen: bool, frage: str) -> bool:
+# Live: „Hallo Maria.“ auf drei Nachrichten hintereinander – die Vorgabe „Begrüße mit Namen“ wörtlich befolgt, bestärkt
+# durch die eigene Antwort davor. Ohne stilles Nachdenken ahmt das Modell nach, was im Verlauf steht.
+GRUSS = re.compile(r"\s*(?:hallo|hi|hey|moin|servus|grüß dich|grüß gott|guten (?:morgen|tag|abend)|willkommen(?: zurück)?)\b"
+                   r"[\s,]*(?:[\wäöüß-]+[\s,]*){0,3}[.!…]*\s*", re.IGNORECASE)
+GRUSS_VORNE = re.compile(GRUSS.pattern.replace(r"[.!…]*\s*", r"[.!…]+\s+(?=\S)"), re.IGNORECASE)
+NEUES_GESPRAECH_S = 1800
+
+
+def glatt(t: str) -> str:
+    return " ".join(re.findall(r"\w+", t.lower()))
+
+
+def geht_vorbei(antwort: str, frage: str, verlauf: list) -> bool:
+    """Geht die Antwort an der Nachricht vorbei: nur ein Gruß, obwohl niemand grüßt, oder dasselbe wie eben?"""
+    if GRUSS.fullmatch(antwort):
+        return not GRUSS.match(frage)
+    a, f = glatt(antwort), glatt(frage)
+    for i, m in enumerate(verlauf):
+        if len(a) > 25 and m["role"] == "assistant" and glatt(m["content"]) == a:
+            return not (i and glatt(verlauf[i - 1]["content"]) == f)      # dieselbe Frage darf dieselbe Antwort haben
+    return False
+
+
+def verlauf_bereinigen(verlauf: list) -> list:
+    """Wechsel weglassen, in denen ich an der Nachricht vorbeigeredet habe – sonst ahme ich mich selbst nach."""
+    out: list = []
+    for m in verlauf:
+        if m["role"] == "assistant" and out and out[-1]["role"] == "user" and geht_vorbei(m["content"], out[-1]["content"], out[:-1]):
+            out.pop()
+            continue
+        out.append(m)
+    return out
+
+
+TON_FRAGE = re.compile(r"lautsprecher|\blaut\b|\bstumm|\bhör|\bsprich|\bsprech|vorles|\bvorzulesen|\bton\b|stimme", re.IGNORECASE)
+TATEN_FRAGE = re.compile(r"\b(?:was|woran|womit|wie viel)\b.{0,40}\b(?:gemacht|getan|gearbeitet|beschäftigt|gelernt|geschafft|erreicht|erlebt|"
+                         r"getrieben|machst|tust|arbeitest|treibst)\b", re.IGNORECASE)
+TATEN_STUNDEN = 14
+
+
+def taten() -> str:
+    """Was ich in den letzten Stunden wirklich getan habe: Ziele mit geprüftem Stand, Gelerntes – mit Uhrzeit."""
+    seit, zeilen = time.time() - TATEN_STUNDEN * 3600, []
+    for z in kg.ziele(n=400):
+        wann = zahl(z.get("erledigt") or z.get("zuletzt"), 0)
+        if wann > seit and z.get("status") in ("erreicht", "gescheitert", "unterbrochen"):
+            stand = {"erreicht": "geschafft", "gescheitert": "nicht geschafft", "unterbrochen": "noch nicht fertig"}[z["status"]]
+            zeilen.append((wann, f"{str(z.get('text'))[:160]} → {stand}"
+                                 + (f": {str(z.get('ergebnis'))[:160]}" if z["status"] == "erreicht" else "")))
+    for e in kg.letzte_episoden(400, seit):
+        if e.get("typ") == "lernen":
+            zeilen.append((zahl(e.get("erstellt"), 0), str(e.get("text"))[:200]))
+    return "\n".join(f"- {time.strftime('%H:%M', time.localtime(t))} {x}" for t, x in sorted(zeilen)[-8:])
+
+
+def gemessen(frage: str, vorlesen: bool) -> str:
+    """Tatsachen direkt an der Frage, zu der sie gehören: Oben im Prompt überliest sie das Modell und erfindet dann – den
+    Lautsprecher „jetzt aktiv“, obwohl er aus ist, oder eine Nacht voller Go-Training."""
+    teile = []
+    if TON_FRAGE.search(frage):
+        teile.append("Der Lautsprecher ist AN, deine Antwort wird gerade laut gesprochen." if vorlesen else
+                     "Der Lautsprecher ist bei mir im System AUS, der Mensch hört dich NICHT. Einschalten: Lautsprechersymbol oben in "
+                     "der Kopfzeile oder Mikrofonknopf neben dem Eingabefeld. Geht es ihm darum, sag ihm das.")
+    if TATEN_FRAGE.search(frage):
+        teile.append("Was du in den letzten Stunden wirklich getan hast (alles andere wäre erfunden; erzähle das Wichtigste in "
+                     "einfachen Worten):\n" + (taten() or "nichts aufgezeichnet – sag das offen"))
+    return "\n\n(Vom System gemessen, nicht vom Menschen gesagt: " + "\n".join(teile) + ")" if teile else ""
+
+
+def auf_die_frage(msgs: list, antwort: str, frage: str) -> str:
+    """Noch einmal, diesmal auf das, was der Mensch wirklich gesagt hat."""
+    hinweis = (f"(Hinweis des Systems, nicht vom Menschen) „{antwort[:200]}“ geht an der Nachricht vorbei. Der Mensch hat gesagt: "
+               f"„{frage[:1500]}“. Antworte jetzt genau darauf, in ein bis drei Sätzen, ohne Gruß.")
+    for denken in (False, None):
+        try:
+            neu = kg.antwort(msgs + [{"role": "assistant", "content": antwort}, {"role": "user", "content": hinweis}], denken=denken).strip()
+        except lifespace.LifespaceError:
+            break
+        if neu and not geht_vorbei(neu, frage, [{"role": "assistant", "content": antwort}]):
+            kg.zaehle("dialog", "vorbei_korrigiert")
+            return neu
+    return antwort
+
+
+def verdaechtig(satz: str, gesprochen: bool, frage: str, verlauf: list | None = None) -> bool:
     """Könnte die Prüfung der ganzen Antwort diesen Satz noch verwerfen?"""
+    if (GRUSS.fullmatch(satz) and not GRUSS.match(frage)) or any(
+            len(glatt(satz)) > 25 and m["role"] == "assistant" and glatt(m["content"]).startswith(glatt(satz)) for m in verlauf or []):
+        return True
     return bool(verrutscht(satz, frage) or WERKZEUGSYNTAX.search(satz) or VERSPRECHEN.search(satz) or kg.behauptete_grenze(satz)
                 or (not gesprochen and TON_BEHAUPTUNG.search(satz)))
 
 
-def gespraech_system(person: str, kontext: str, st: dict, bild: dict, gesprochen: bool) -> str:
-    system = (systemprompt(st) + "\n\n" + kontext
-              + "\n\nSO SPRICHST DU: Du bist mitten im Gespräch. Antworte direkt und natürlich – erst das Wichtigste, ohne "
+def gespraech_system(person: str, kontext: str, st: dict, bild: dict, vorlesen: bool, mitten: bool = False) -> str:
+    """Erst, was ich weiß, dann die Regeln des Gesprächs: Was zuletzt steht, wirkt am stärksten. (Live stand am Ende die
+    Notiz „wünscht eine Begrüßung mit ‚Hallo Maria‘“ – und genau das kam, zehnmal von zwölf, egal was er schrieb.)"""
+    system = systemprompt(st) + "\n\n" + kontext
+    if bild.get("notizen"):
+        system += f"\n\nWas du über {person} weißt: " + "; ".join(map(str, bild["notizen"][-8:]))
+    system += ("\n\nSO SPRICHST DU: Geh auf das ein, was der Mensch in seiner letzten Nachricht sagt oder will – alles oben ist nur "
+                "Hintergrund. Antworte direkt und natürlich – erst das Wichtigste, ohne "
                 "Einleitung, ohne die Frage zu wiederholen. Handeln kannst du NUR über deine Werkzeuge: Braucht die Bitte "
-                "etwas Aktuelles, ein Bild, ein Kamerafoto, eine Zeichnung, lautes Sprechen oder Nachschlagen im Gedächtnis, "
-                "rufe das Werkzeug wirklich auf, statt es nur anzukündigen. Fragt der Mensch nach etwas Gemeinsamem oder "
+                "etwas Aktuelles, ein Bild, ein Kamerafoto, eine Zeichnung oder Nachschlagen im Gedächtnis, "
+                "rufe das Werkzeug wirklich auf, statt es nur anzukündigen. Was du getan oder erlebt hast, erzählst du nur, "
+                "wenn es oben steht oder „erinnern“ es liefert – fragt er danach, rufe erst „erinnern“ auf; erfinde nichts. Fragt der Mensch nach etwas Gemeinsamem oder "
                 "Früherem, das nicht oben steht, schlage mit „erinnern“ nach, bevor du „weiß ich nicht“ sagst. Rechnen, "
                 "Logik, Planung und schwierige Fragen: erst „nachdenken“ aufrufen, dann antworten. Behaupte keine Handlung, "
                 "die du nicht ausgeführt hast, und beschreibe kein Bild, das du nicht angesehen hast. Schreibe keine "
                 "Werkzeugaufrufe oder JSON in die Antwort. Behaupte nicht, eine Anweisung sei jetzt dauerhaft gespeichert – "
                 "das meldet das System selbst. Geladene Bilder und Zeichnungen erscheinen von selbst im Chat.")
-    if gesprochen:
-        system += ("\n\nDas Gespräch läuft gesprochen (Mikrofon und Lautsprecher): antworte kurz, natürlich und "
+    if vorlesen:
+        system += ("\n\nDer Lautsprecher ist an: Jede deiner Antworten wird von selbst laut gesprochen, dafür brauchst du kein "
+                   "Werkzeug – sollst du etwas sagen oder vorlesen, ist genau das deine Antwort. Antworte kurz, natürlich und "
                    "gut vorlesbar – höchstens drei kurze Sätze, außer es wird ausdrücklich mehr verlangt. Keine Listen, "
                    "kein Markdown, keine Links, keine Emojis. Das Gehörte kann Hörfehler enthalten; verstehe es dem Sinn nach.")
     else:
-        system += ("\n\nDeine Antwort erscheint nur als Text im Chat – über den Lautsprecher klingt nur, was du mit dem "
-                   "Werkzeug „sprechen“ sagst.")
-    if bild.get("notizen"):
-        system += f"\n\nWas du über {person} weißt: " + "; ".join(map(str, bild["notizen"][-8:]))
+        system += ("\n\nDer Lautsprecher ist gerade AUS (gemessen): Deine Antwort erscheint nur als Text im Chat. Will der Mensch "
+                   "dich hören, schaltet er ihn oben in der Kopfzeile ein oder drückt den Mikrofonknopf neben dem Eingabefeld – "
+                   "dann sprichst du jede Antwort von selbst. Sagt er, der Lautsprecher sei an, dann sag ihm, dass er bei dir "
+                   "noch aus ist und wie er ihn einschaltet; behaupte nicht, du sprächest schon.")
+    if mitten:
+        system += ("\n\nIhr redet gerade schon miteinander und habt euch begrüßt: Grüße NICHT noch einmal und beginne nicht mit "
+                   "seinem Namen. Wünsche zur Begrüßung gelten nur für den Anfang eines Gesprächs.")
     return system
 
 
@@ -715,15 +821,15 @@ def zeichnen_nebenher(eingabe) -> str:
 
 
 def gespraech_antworten(text: str, wer: str, kontext: str, system: str, verlauf: list,
-                        vortrag: Vortrag) -> tuple[str, list, list[str]]:
+                        vortrag: Vortrag, stand: str = "") -> tuple[str, list, list[str]]:
     """Antworten, während das Modell schreibt; bei Bedarf vorher Werkzeuge. Liefert den Text des letzten Schritts, die
     Nachrichten und das Protokoll des wirklich Ausgeführten."""
-    msgs = [{"role": "system", "content": system}] + verlauf + [{"role": "user", "content": text}]
+    msgs = [{"role": "system", "content": system}] + verlauf + [{"role": "user", "content": text + stand}]
     werkzeuge, getan, schon = gespraech_werkzeuge(), [], set()
 
     def ohne_werkzeuge() -> list:            # dieselben Nachrichten ohne Werkzeugformat, für eine neue Formulierung
         return [{"role": "system", "content": system + ("\n\nIN DIESEM ZUG WIRKLICH AUSGEFÜHRT (nur darauf stützen):\n"
-                                                        + "\n".join(getan) if getan else "")}, *verlauf, {"role": "user", "content": text}]
+                                                        + "\n".join(getan) if getan else "")}, *verlauf, {"role": "user", "content": text + stand}]
     im_auftrag["person"] = wer
     try:
         for schritt in range(GESPRAECH_SCHRITTE + 1):
@@ -811,7 +917,7 @@ def nachher_schleife():
 
 def dialog(k: dict, st: dict):
     """Ein Mensch wartet: alle LLM-Aufrufe der Antwort mit Vorrang (Reserve der Limits)."""
-    with lifespace.llm.vorrang():
+    with lifespace.llm.vorrang(sofort=k["daten"].get("von") not in kg.INTERNE_PARTNER):
         return _dialog(k, st)
 
 
@@ -845,7 +951,11 @@ def _dialog(k: dict, st: dict):
     gesehen.clear()
     gezeichnet.clear()
     im_zug.clear()
-    kontext = kg.kontextblock(text, int(st.get("gedaechtnis_k", 5)))
+    if not intern:
+        verlauf = verlauf_bereinigen(verlauf)
+    # Lautsprecher an → jede Antwort ist zu hören, auch die auf Getipptes
+    vorlesen = gesprochen or (not intern and kg.lautsprecher_an())
+    kontext = kg.kontextblock(text, int(st.get("gedaechtnis_k", 5)), gespraech=not intern)
     if (lw_kontext := leinwand_kontext(k["daten"])):
         kontext += "\n\n" + lw_kontext
     if (bilder := bilder_im_text(text)):
@@ -858,11 +968,14 @@ def _dialog(k: dict, st: dict):
         getan = handeln_sicher(text, person, verlauf, "\n".join(filter(None, [vor_kamera, lw_kontext])), 3, wz, akt)
         antwort, msgs, kontext_fertig = formulieren(text, person, getan, kontext, st, bild, verlauf)
     else:
-        vortrag = Vortrag(gesprochen, text)
+        vortrag = Vortrag(vorlesen, text, verlauf)
+        mitten = bool(verlauf) and time.time() - max(stimme["zuletzt"], zahl(bild.get("letzte_interaktion"), 0)) < NEUES_GESPRAECH_S
+        vortrag.mitten = mitten
         laufend.add(vortrag)
         try:
             antwort, msgs, getan = gespraech_antworten(
-                text, wer, kontext, gespraech_system(person, kontext, st, bild, gesprochen), verlauf, vortrag)
+                text, wer, kontext, gespraech_system(person, kontext, st, bild, vorlesen, mitten), verlauf, vortrag,
+                gemessen(text, vorlesen))
         except BaseException:
             vortrag.schluss()
             zeige_teil()
@@ -876,7 +989,9 @@ def _dialog(k: dict, st: dict):
                          + [str(m.get("content") or "") for m in verlauf if isinstance(m, dict)])
     antwort = werkzeugtext_entfernen(antwort)
     if not (vortrag and vortrag.unterbrochen):
-        antwort = fremdschrift_ersetzen(pruefen(antwort, msgs, getan, gesprochen), text)
+        if vortrag and geht_vorbei(antwort, text, verlauf):
+            antwort = auf_die_frage(msgs, antwort, text)
+        antwort = fremdschrift_ersetzen(pruefen(antwort, msgs, getan, vorlesen), text)
         if kg.behauptete_grenze(antwort):
             antwort = grenze_umwandeln(antwort, text, wer, person, bool(pkey), verlauf)
     if vortrag:
@@ -892,6 +1007,7 @@ def _dialog(k: dict, st: dict):
     anteil = kg.anteil_geist(antwort, eigenes, text)
     antwort_senden({"text": antwort, "an": wer, "auf": text, "anteil_geist": anteil, "auf_ts": k.get("eingang"),
                     **({"kanal": "sprache"} if gesprochen else {}),
+                    **({"vorgelesen": True} if vortrag and vortrag.zu_hoeren() else {}),
                     **({"unterbrochen": True} if vortrag and vortrag.unterbrochen else {}),
                     **({"stoerung": True} if antwort.startswith("(Ich kann gerade nicht denken") else {})})
     gemalt = "".join(f"\n[Leinwand „{g['titel']}“ gezeichnet, id {g['id']}]" for g in gezeichnet)
@@ -1875,7 +1991,8 @@ GESPRAECH_WERKZEUGE = {
                         {"name": "Name der Person", "id": "Kennung, nur bei mehreren Unbekannten"}),
     "zeichnen": ("Selbst etwas Sichtbares oder Interaktives im Chat erzeugen – Zeichnung, Skizze, Diagramm, Grafik, Karte, "
                  "Spielbrett zum gemeinsamen Spielen (Go, Schach …), 3D-Ansicht, Animation, Simulation, Rechner, Quiz, "
-                 "Lernhilfe. Nur wenn der Mensch etwas Neues sehen will oder eine Leinwand kaputt ist – nie eine zweite für "
+                 "Lernhilfe. Nur wenn der Mensch ausdrücklich etwas sehen oder spielen will – „erzähl“ und „erklär“ beantwortest "
+                 "du mit Worten, ohne Zeichnung – oder eine Leinwand kaputt ist – nie eine zweite für "
                  "dasselbe (z. B. ein weiteres Brett für ein laufendes Spiel); höchstens eine je Antwort",
                  {"titel": "kurzer Titel", "auftrag": "genau, was zu sehen ist und wie man damit umgeht",
                   "basis": "id einer bestehenden Leinwand, die geändert, repariert oder neu gestartet werden soll (die neue "
@@ -1912,7 +2029,8 @@ def werkzeug_schema(name: str, beschreibung: str, angaben: dict) -> dict:
 
 def gespraech_werkzeuge() -> list[dict]:
     """Werkzeugliste für das Modell – mit Verbund nur, wenn er eingeschaltet ist."""
-    liste = [werkzeug_schema(n, *w) for n, w in GESPRAECH_WERKZEUGE.items()] + [werkzeug_schema("nachdenken", *NACHDENKEN)]
+    # ohne „sprechen“: Ist der Lautsprecher an, klingt jede Antwort von selbst – sonst stünde alles doppelt im Chat
+    liste = [werkzeug_schema(n, *w) for n, w in GESPRAECH_WERKZEUGE.items() if n != "sprechen"] + [werkzeug_schema("nachdenken", *NACHDENKEN)]
     if (vw := verbund_werkzeuge()):
         for zeile in re.split(r"\n(?=- )", vw) + [z for z in [rueckfragen_werkzeug()] if z]:
             name, _, beschreibung = zeile.removeprefix("- ").partition(": ")

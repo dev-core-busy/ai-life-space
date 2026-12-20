@@ -4,10 +4,14 @@ import asyncio
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from controller import updater as updater_mod
+from controller.sandbox import SandboxManager
 from controller.supervisor import Supervisor
 from controller.updater import (AktualisierungConfig, UpdateError, Updater, active_code_dir, read_state,
                                 switch_link, update_dir, write_state)
@@ -113,6 +117,85 @@ def test_fortschritt_gewichte_und_testprozente(tmp_path):
     assert "120 passed" in asyncio.run(up.run_tests(code))
     anteile = [t for n, t in gesehen if n == "tests"]
     assert len(anteile) >= 3 and anteile == sorted(anteile) and anteile[0] < 0.5 and anteile[-1] == 1.0
+
+
+@needs_tools
+def test_abgeschossen_waehrend_der_tests_wird_nicht_gleich_wiederholt(setup, monkeypatch):
+    """Live: zu wenig Speicher → Controller weg → Neustart → dieselben Tests von vorn, 17-mal."""
+    origin, gut, _, up, home = setup
+    up.cfg.tests, laeufe = True, []
+    sha = commit(origin, "v1", gut)
+
+    async def tests(code):
+        laeufe.append(read_state(home)["im_test"]["commit"])
+        return "ok"
+    monkeypatch.setattr(up, "run_tests", tests)
+    st = {"im_test": {"commit": sha, "ts": time.time() - 60}}            # so steht es nach dem Abschuss da
+    updater_mod.write_state(home, st)
+    with pytest.raises(UpdateError, match="abgebrochen worden"):
+        asyncio.run(up.check_and_install())
+    assert not laeufe
+    updater_mod.write_state(home, {"im_test": {"commit": sha, "ts": time.time() - updater_mod.ABGEBROCHEN_PAUSE_S - 1}})
+    assert asyncio.run(up.check_and_install())["installiert"] and laeufe == [sha]
+    assert not read_state(home)["im_test"]                               # ordentlich zu Ende: nichts bleibt stehen
+    neu = commit(origin, "v2", gut)                                      # ein anderer Stand wartet nicht
+    updater_mod.write_state(home, {**read_state(home), "im_test": {"commit": sha, "ts": time.time()}})
+    assert asyncio.run(up.check_and_install())["installiert"] and laeufe[-1] == neu
+
+
+def test_tests_des_neuen_stands_treten_zurueck(tmp_path):
+    (tmp_path / "test_x.py").write_text("import os\n\ndef test_x():\n    assert os.nice(0) >= 10\n"
+                                        "    assert open('/proc/self/oom_score_adj').read().strip() == '1000'\n")
+    assert "1 passed" in asyncio.run(Updater(AktualisierungConfig(tests=True), tmp_path, tmp_path).run_tests(tmp_path))
+
+
+def test_arbeiterzahl_richtet_sich_nach_dem_speicher(monkeypatch):
+    import builtins
+    import io
+
+    import conftest
+    monkeypatch.setattr("os.sched_getaffinity", lambda pid: set(range(12)))
+    echt = builtins.open
+    for frei_mb, soll in ((1237, 4), (700, 1), (100, 1), (60000, 12)):
+        monkeypatch.setattr(builtins, "open", lambda p, *a, _f=frei_mb, **k: io.StringIO(f"MemTotal: 1 kB\nMemAvailable: {_f * 1024} kB\n")
+                            if p == "/proc/meminfo" else echt(p, *a, **k))
+        assert conftest.pytest_xdist_auto_num_workers(None) == soll
+
+
+def test_verwaiste_skripte_werden_beendet_laufende_nicht(tmp_path):
+    """Waise = Startbefehl des Skript-Benutzers ohne lebenden Controller darüber."""
+    helfer = tmp_path / "run-helfer"
+    helfer.write_text("#!/bin/sh\nsleep 60 & echo $! > \"$1\"; wait\n")
+    helfer.chmod(0o755)
+    manager = SimpleNamespace(cfg=SimpleNamespace(sandbox=SimpleNamespace(helfer_start=str(helfer), benutzer="")),
+                              _descendants=SandboxManager._descendants)
+    manager._signal_pids = lambda pid, sig: SandboxManager._signal_pids(manager, pid, sig)
+
+    def lebt(datei):
+        try:
+            return (Path("/proc") / datei.read_text().strip() / "stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        except OSError:
+            return False
+    waise, eigenes = tmp_path / "waise", tmp_path / "eigenes"
+    subprocess.run(["sh", "-c", f"{helfer} {waise} >/dev/null 2>&1 &"], check=True)      # die Schale ist gleich weg
+    proc = subprocess.Popen([str(helfer), str(eigenes)])
+    ende = time.time() + 5
+    while time.time() < ende and not (waise.exists() and waise.read_text() and eigenes.exists() and eigenes.read_text()):
+        time.sleep(0.02)
+    eltern = {int(p.name): int((p / "stat").read_text().rsplit(")", 1)[1].split()[1]) for p in Path("/proc").iterdir()
+              if p.name.isdigit() and (p / "stat").exists()}
+    try:
+        if eltern.get(eltern[int(waise.read_text())]) != 1:
+            pytest.skip("Verwaiste Prozesse übernimmt hier nicht Prozess 1")
+        assert SandboxManager.waisen_beenden(manager) == 1
+        while time.time() < ende and lebt(waise):
+            time.sleep(0.02)
+        assert not lebt(waise) and lebt(eigenes)
+    finally:
+        for d in (waise, eigenes):
+            if lebt(d):
+                os.kill(int(d.read_text()), 9)
+        proc.wait(5)
 
 
 @needs_tools

@@ -152,6 +152,8 @@ class Controller:
                 log.error("Netzlaufwerk konnte nicht eingehängt werden: %s – Skripte bleiben gesperrt", exc)
         if self.mount.start_block_reason() is None:
             self.sandbox.prepare_permissions()
+            if self.cfg.sandbox.benutzer:
+                await asyncio.to_thread(self.sandbox.waisen_beenden)
             self.sandbox.init_life_space()
             await self.git.init()
         await self.packages.ensure_venv()
@@ -271,9 +273,9 @@ class Controller:
         d = event.get("data") if isinstance(event.get("data"), dict) else {}
         text, von = str(d.get("text") or "")[:300], (event.get("von") or "").split("@")[0]
         if event["topic"] == "mikrofon.transkript" and self._an_mich_gesprochen(event) and (self._gespraechsstand() or {}).get("stand") != "denkt":
-            self._gespraech = {"stand": "gehoert", "text": text, "seit": event["ts"]}
+            self._gespraech = {"stand": "gehoert", "text": text, "seit": event["ts"], "gesprochen": True}
         elif event["topic"] == "dialog.denkt" and von == "geist" and d.get("an") not in kognition.INTERNE_PARTNER:
-            self._gespraech = {"stand": "denkt", "text": text, "seit": event["ts"]}
+            self._gespraech = {"stand": "denkt", "text": text, "seit": event["ts"], "gesprochen": d.get("kanal") == "sprache"}
         elif event["topic"] == "dialog.antwort" and d.get("an") not in kognition.INTERNE_PARTNER and not d.get("ansage"):
             self._gespraech = None               # (eine Ansage zwischendurch ist noch nicht die Antwort)
             if not d.get("rueckmeldung"):
@@ -297,6 +299,9 @@ class Controller:
         """Startet Skripte, deren Manifest-``ausloeser`` auf das Ereignis passt."""
         self._gespraech_merken(event)
         d = event.get("data") if isinstance(event.get("data"), dict) else {}
+        if event["topic"] == "dialog.eingabe" and event.get("von") == "admin" and not d.get("freigabe_antwort") \
+                and not d.get("leinwand") and self.hardware.lautsprecher.redet():
+            await self.hardware.unterbrechen()       # schreibt der Mensch dazwischen, ist das auch ein Einwurf
         # Erzieher und Schule haben eigene Verläufe (Tabellen erziehung, schule_pruefung) – nie im Dialog
         intern = bool({"erzieher", "schule"} & {d.get("von"), d.get("an")})
         if event["topic"] in ("dialog.eingabe", "dialog.antwort") and not intern:
@@ -977,6 +982,7 @@ class Controller:
     async def _geist_grenzen(self, ctx, params):
         return {"eigene_ziele_pro_tag": self.cfg.geist.eigene_ziele_pro_tag,
                 "llm_an": self.cfg.llm.aktiv, "internet_an": self.cfg.internet.aktiv,
+                "lautsprecher_an": self.hardware.kann_sprechen(),
                 "name": self.cfg.name, "name_herkunft": self.cfg.name_herkunft, "verbund_an": self.cfg.verbund.aktiv,
                 "partner": [n for n, p in self.cfg.verbund.partner.items() if p.erlaubt]}
 
@@ -1079,11 +1085,12 @@ class Controller:
         # Vorrang (Reserve der Limits) nur, solange ein Mensch in Reichweite ist – sonst könnte jedes Skript ihn
         # beanspruchen und die Reserve wäre wieder vom Hintergrund aufgebraucht.
         vorrang = bool(params.get("vorrang")) and self.approvals.anwesend()
+        sofort = vorrang and params.get("sofort") is True       # er wartet jetzt: Hintergrundarbeit tritt zurück
         denken = params.get("denken") if isinstance(params.get("denken"), bool) else None
         kennung = (ctx.conn, ctx.request_id)
         lauf = asyncio.ensure_future(self.llm.chat(
             params.get("messages"), params.get("tools"), params.get("max_tokens"), on_delta if stream else None,
-            vorrang=vorrang, wer=ctx.script, denken=denken))
+            vorrang=vorrang, wer=ctx.script, denken=denken, sofort=sofort))
         self._llm_laufend[kennung] = lauf
         try:
             result = await lauf

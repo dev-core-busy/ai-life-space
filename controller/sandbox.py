@@ -432,6 +432,26 @@ class SandboxManager:
             except (ProcessLookupError, PermissionError):
                 pass
 
+    def waisen_beenden(self) -> int:
+        """Skripte eines abgeschossenen Controllers beenden. ``--die-with-parent`` greift mit eigenem Skript-Benutzer nicht:
+        Dazwischen steht sudo, und das überlebt (live: 17 Neustarts, jedes Mal ein weiterer Satz Skripte im Speicher)."""
+        waisen = []
+        for p in Path("/proc").iterdir():
+            if not p.name.isdigit():
+                continue
+            try:
+                befehl = (p / "cmdline").read_bytes().split(b"\0")
+                eltern = int((p / "stat").read_text().rsplit(")", 1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                continue
+            if eltern == 1 and self.cfg.sandbox.helfer_start.encode() in befehl[:4]:
+                waisen.append(int(p.name))
+        for pid in waisen:
+            self._signal_pids(pid, signal.SIGKILL)
+        if waisen:
+            log.warning("%d Skripte eines früheren Controllers beendet", len(waisen))
+        return len(waisen)
+
     def pause(self, name: str) -> ScriptRun:
         run = self.runs.get(name)
         if run is None or not run.running:
