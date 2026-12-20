@@ -737,8 +737,7 @@ def test_unterbrochen_hoert_auch_das_formulieren_auf(g, monkeypatch):
     g.dialog(frage(), {})
     ausgeredet(g)
     assert abgebrochen and g.gesendet[0]["unterbrochen"] is True and g.gesendet[0]["text"].endswith("…")
-    assert g.kg.selbst("dialogverlauf")[-1] == {"role": "assistant",
-                                                 "content": "Erster Satz. … (Hier bin ich unterbrochen worden.)"}
+    assert g.kg.selbst("dialogverlauf")[-1]["content"] == "Erster Satz. … (Hier bin ich unterbrochen worden.)"
 
 
 def test_ueberholte_antwort_wird_mit_dem_nachsatz_neu_gegeben(g, monkeypatch):
@@ -905,3 +904,163 @@ def test_messung_ziel_1(tmp_path):
     m.store.MESSUNG_MAX = 10
     m.notieren("stimme", 0.1, {"ich": False})
     assert len(m.store.messungen("stimme")) == 10 and len(m.store.messungen("antwortzeit")) == 20
+
+
+# --------------------------------------------------------------------------- Passende Antworten (0.11.64)
+def test_verlauf_trennt_pruefung_und_gespraech(g):
+    """Live füllten Prüffragen den gemeinsamen Verlauf – auf „Ich bin müde“ ging es um blockierte Gedächtnissuchen."""
+    g.verlauf_merken([{"role": "user", "content": "Moin"}, {"role": "assistant", "content": "Moin!"}], "mensch")
+    for wer in ("pruefstand", "erzieher", "schule"):
+        g.verlauf_merken([{"role": "user", "content": f"Frage {wer}"}], wer)
+        assert [m["content"] for m in g.verlauf_lesen(wer)] == [f"Frage {wer}"]
+    assert [m["content"] for m in g.verlauf_lesen("stimme")] == ["Moin", "Moin!"]
+
+
+def test_alter_vermischter_verlauf_wird_einmal_neu_aufgebaut(g, monkeypatch):
+    g.kg.setze_selbst("dialogverlauf", [{"role": "user", "content": "Prüffrage"}])
+    monkeypatch.setattr(g.kg, "letzte_episoden", lambda n=10: [
+        {"typ": "dialog", "quelle": "pruefstand", "text": "pruefstand: Was war?\nIch: Nichts.", "erstellt": 1},
+        {"typ": "gedanke", "quelle": "strom", "text": "Ein Gedanke", "erstellt": 2},
+        {"typ": "dialog", "quelle": "mensch", "text": "Maria: Wie geht: es?\nIch: Gut.\nUnd dir?", "erstellt": 3}])
+    g.verlauf_aufbauen()
+    assert g.verlauf_lesen() == [{"role": "user", "content": "Wie geht: es?", "zeit": 3},
+                                 {"role": "assistant", "content": "Gut.\nUnd dir?", "zeit": 3}]
+    monkeypatch.setattr(g.kg, "letzte_episoden", lambda n=10: pytest.fail("nur einmal"))
+    g.verlauf_aufbauen()
+
+
+def test_altes_im_verlauf_traegt_sein_alter(g):
+    jetzt = time.time()
+    m = g.mit_zeiten([{"role": "user", "content": "Gestern", "zeit": jetzt - 90000}, {"role": "assistant", "content": "x" * 5000, "zeit": jetzt - 90000},
+                      {"role": "user", "content": "Eben", "zeit": jetzt - 20}])
+    assert m[0]["content"] == "(vor 1 Tag) Gestern" and len(m[1]["content"]) < 900 and m[2]["content"] == "Eben"
+    assert all(set(x) == {"role", "content"} for x in m)
+    assert [x["role"] for x in g.mit_zeiten([{"role": "assistant", "content": "Achtung!", "zeit": jetzt}])] == ["user", "assistant"]
+    assert g.mit_zeiten([]) == []
+
+
+def test_ansagen_gehoeren_zum_gespraech(g):
+    """Live: „Bitte bestätige per Ja oder Nein“ kam aus dem Lautsprecher, sein „ja“ wurde als Spielstart verstanden."""
+    g.ansage_merken({"von": "waechter", "data": {"text": "Soll ich das ausschalten?", "ansage": True}})
+    g.ansage_merken({"von": g.ICH, "data": {"text": "eigene – schon gemerkt", "ansage": True}})
+    g.ansage_merken({"von": "waechter", "data": {"text": "eine gewöhnliche Antwort"}})
+    assert [m["content"] for m in g.verlauf_lesen()] == ["Soll ich das ausschalten?"]
+
+
+def test_behauptete_tat_ohne_werkzeug_wird_neu_gesagt(g, monkeypatch):
+    assert g.leere_tat("Ich habe die Schachregeln gespeichert und integriert.", "Lerne Schach", [])
+    assert not g.leere_tat("Ich habe die Schachregeln gelernt.", "Was hast du gestern gemacht", [])          # er fragt nach Früherem
+    assert not g.leere_tat("Ich habe das Skript erstellt.", "Baue ein Skript", ["skript → fertig"])
+    assert not g.leere_tat("Das nehme ich mir vor.", "Lerne Schach", [])
+    fragen = spricht(monkeypatch, g, "Ich habe die Regeln gespeichert und integriert.")
+    neu = []
+    monkeypatch.setattr(g.kg, "antwort", lambda msgs, **k: neu.append(msgs) or "Gern, das schaue ich mir bis morgen an.")
+    g.dialog(frage("Lerne bis morgen Schach.", kanal=None), {})
+    assert len(fragen) == 1 and len(neu) == 1 and g.gesendet[0]["text"] == "Gern, das schaue ich mir bis morgen an."
+    monkeypatch.setattr(g.kg, "antwort", lambda msgs, **k: "Ich habe alles gelernt.")                        # bleibt er dabei, zählt die Wahrheit
+    assert g.ohne_behauptung([], "x", "Lerne") == "Das nehme ich mir vor."
+
+
+def test_plaudern_ist_keine_fehlende_faehigkeit(g, monkeypatch):
+    monkeypatch.setattr(g.kg, "antwort", lambda *a, **k: "Nein.")
+    assert not g.bitte_abgelehnt("Schlag was vor", "Ich kann nicht klagen, also Schach?")
+    monkeypatch.setattr(g.kg, "antwort", lambda *a, **k: "ja")
+    assert g.bitte_abgelehnt("Spiel mir ein Lied", "Ich kann keine Musik abspielen.")
+
+    def aus(*a, **k):
+        raise g.lifespace.LifespaceError("RATE_LIMITED", "Token-Limit")
+    monkeypatch.setattr(g.kg, "antwort", aus)
+    assert g.bitte_abgelehnt("Spiel mir ein Lied", "Ich kann keine Musik abspielen.")
+
+
+def test_aufgabe_annehmen_legt_ein_ziel_an(g, monkeypatch):
+    """Live: „Ich baue gerade eine Zuglogik auf“ – und niemand baute."""
+    angelegt, ziele, zaehler = [], [], []
+    monkeypatch.setattr(g.kg, "ziel_anlegen", lambda text, art="", quelle="", **k: angelegt.append((text, quelle)) or "ziel:1")
+    monkeypatch.setattr(g.kg, "ziele", lambda n=20: ziele)
+    monkeypatch.setattr(g.lifespace.memory, "erhoehen", lambda *a, **k: zaehler.append(1) or (None if len(zaehler) > 1 else 1))
+    monkeypatch.setitem(g.im_auftrag, "person", "mensch")
+    assert g.werkzeug("aufgabe_annehmen", {"aufgabe": "Lerne die Grundregeln von Schach"}).startswith("Angenommen")
+    assert angelegt == [("Lerne die Grundregeln von Schach", "mensch")] and g.lifespace.memory.get("ziel:1")["fuer"] == "mensch"
+    ziele.append({"text": "Lerne die Grundregeln von Schach", "quelle": "mensch", "status": "in_arbeit", "erstellt": time.time() - 7200})
+    assert "schon" in g.aufgabe_annehmen("Grundregeln von Schach lernen") and len(angelegt) == 1
+    assert g.aufgabe_annehmen("Baue einen Wetterbericht für den Garten").startswith("Fehler")                 # Tagesgrenze
+    monkeypatch.setitem(g.im_auftrag, "person", "erzieher")
+    assert g.aufgabe_annehmen("Lerne etwas völlig Neues").startswith("Fehler")
+
+
+def test_auftrag_gilt_nur_mit_den_worten_des_menschen(g):
+    text = "Moin! Lerne bitte bis morgen Schach."
+    assert g.erteilter_auftrag({"aufgabe": "Schach lernen", "zitat": "lerne bitte bis morgen Schach"}, text) == "Schach lernen"
+    for lerne in ({"aufgabe": "Go lernen", "zitat": "lerne Go"}, {"aufgabe": "Schach lernen"}, {"aufgabe": "", "zitat": "Lerne bitte"},
+                  {"aufgabe": ["x"], "zitat": "Lerne bitte"}, {"aufgabe": "Grüßen", "zitat": "Moin"}):
+        assert g.erteilter_auftrag(lerne, text) == "", lerne
+
+
+def test_notizen_streichen_und_zusammenfassen(g, monkeypatch):
+    b = {"name": "Maria", "notizen": ["spielt Weiß", "mag Tee", "heißt Marta"], "letzte_interaktion": 5}
+    n = g.notizen_pflegen(b, {"notiz": "spielt Schwarz", "streichen": [1, "3", "quatsch"]})
+    assert n["notizen"] == ["mag Tee", "spielt Schwarz"] and n["notizen_alt"] == ["spielt Weiß", "heißt Marta"] and n["letzte_interaktion"] == 5
+    assert g.notizen_pflegen(b, {"notiz": "", "streichen": "alle"})["notizen"] == b["notizen"]
+    viele = {"name": "Maria", "notizen": [f"Notiz {i}" for i in range(20)]}
+    monkeypatch.setattr(g.kg, "frage_json", lambda *a, **k: {"notizen": ["kurz", "Notiz 3"]})
+    n = g.notizen_pflegen(viele, {"notiz": ""})
+    assert n["notizen"] == ["kurz", "Notiz 3"] and len(n["notizen_alt"]) == 19                                # nichts geht verloren
+    monkeypatch.setattr(g.kg, "frage_json", lambda *a, **k: None)                                             # LLM fällt aus: alles bleibt
+    assert g.notizen_pflegen(viele, {"notiz": ""})["notizen"] == viele["notizen"]
+
+
+@pytest.fixture
+def mk(monkeypatch):
+    mk = lade("metakognition_gespraech_test", "examples/metakognition/main.py")
+    mk.gebucht, mk.urteil = [], {"gewissheit": 0.7}
+    monkeypatch.setattr(mk, "brier", lambda p, ok, q, pk=None: mk.gebucht.append((ok, q)))
+    monkeypatch.setattr(mk, "zustand", lambda **k: None)
+    monkeypatch.setattr(mk.kalibrierung, "kalibriert", lambda p, q: p)
+    monkeypatch.setattr(mk.kg, "frage_json", lambda *a, **k: mk.urteil)
+    return mk
+
+
+def test_gesprochene_reaktion_zaehlt(mk):
+    """Bis 0.11.63 zählten nur getippte Reaktionen – und nur, wenn der Absender gleich hieß."""
+    gehoert = {"topic": "mikrofon.transkript", "von": "controller", "data": {"text": "Nein, falsch", "angesprochen": True, "weckwort_noetig": True}}
+    for reaktion, deutung, soll in ((gehoert, "daneben", [(False, "dialog")]), (gehoert, "passt", [(True, "dialog")]), (gehoert, "unklar", []),
+                                    ({**gehoert, "data": {**gehoert["data"], "angesprochen": False}}, "daneben", []),       # Radio
+                                    ({**gehoert, "von": "skript"}, "daneben", []),
+                                    ({"topic": "dialog.eingabe", "von": "admin", "data": {"text": "Danke", "von": "mensch"}}, "passt", [(True, "dialog")]),
+                                    ({"topic": "dialog.eingabe", "von": "x", "data": {"text": "Gut", "von": "erzieher"}}, "passt", [])):
+        mk.gebucht.clear()
+        mk.offen.clear()
+        mk.urteil = {"gewissheit": 0.7}
+        mk.verarbeite({"topic": "dialog.antwort", "data": {"an": "stimme", "auf": "Frage", "text": "Antwort"}})
+        mk.urteil = {"urteil": deutung}
+        mk.verarbeite(reaktion)
+        assert mk.gebucht == soll, (reaktion, deutung)
+
+
+def test_meldungen_und_stoerungen_sind_keine_antworten(mk):
+    for d in ({"auf": ""}, {"auf": "x", "rueckmeldung": True}, {"auf": "x", "stoerung": True}, {"auf": "x", "ansage": True}):
+        mk.verarbeite({"topic": "dialog.antwort", "data": {"an": "mensch", "text": "t", **d}})
+    assert not mk.offen
+
+
+def test_im_gespraech_keine_messwerte_und_keine_pruefgespraeche(monkeypatch):
+    """Live machten Arbeitsbereich, Brier und Prüffragen aus jeder Antwort einen Bericht über Module."""
+    from lifespace import kognition as kg
+    speicher = {"selbst:biografie": "BIOGRAFIE", "selbst:antrieb": {"stimmung": {"valenz": 0.6}}}
+    monkeypatch.setattr(kg.memory, "get", lambda k, d=None, geteilt=False: speicher.get(k, d))
+    monkeypatch.setattr(kg, "innenwelt", lambda: "INNENWELT")
+    monkeypatch.setattr(kg, "vorgaben_block", lambda: "")
+    monkeypatch.setattr(kg, "identitaet_block", lambda: "")
+    monkeypatch.setattr(kg, "ziele", lambda status=None, n=50: [
+        {"status": "offen", "quelle": "mensch", "text": "Schach lernen"}, {"status": "offen", "quelle": "neugier", "text": "Nebensache"},
+        {"status": "in_arbeit", "quelle": "neugier", "text": "Wolken verstehen"}])
+    monkeypatch.setattr(kg, "erinnere", lambda *a, **k: [])
+    monkeypatch.setattr(kg, "einsichten", lambda *a, **k: [])
+    block = kg.kontextblock("Wie wird das Wetter?", gespraech=True)
+    assert "INNENWELT" not in block and "BIOGRAFIE" not in block and "gut" in block
+    assert "Schach lernen" in block and "Wolken verstehen" in block and "Nebensache" not in block
+    assert "INNENWELT" in kg.kontextblock("Wie fühlst du dich?", gespraech=True)
+    assert "INNENWELT" in kg.kontextblock("Wie wird das Wetter?")                                # außerhalb des Gesprächs wie bisher
+    assert not kg.fuer_gespraech({"typ": "gedanke"}) and not kg.fuer_gespraech({"typ": "dialog", "quelle": "pruefstand"})
+    assert kg.fuer_gespraech({"typ": "dialog", "quelle": "mensch"}) and kg.fuer_gespraech({"typ": "handlung", "quelle": "geist"})

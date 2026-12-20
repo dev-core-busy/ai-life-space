@@ -161,6 +161,12 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Passendere Antworten (0.11.64):** Im Gespräch sieht der Geist nur noch das Gespräch mit dem Menschen – Prüf-, Erzieher- und
+  Schulfragen haben eigene Verläufe, dafür gehört dazu, was er von sich aus laut gesagt hat. Er redet in wenigen einfachen Sätzen
+  und spricht über sein Innenleben nur, wenn man danach fragt. Aufträge, die Arbeit brauchen, nimmt er wirklich an (es entsteht ein
+  Ziel, das Ergebnis meldet er); eine behauptete Tat, die es nicht gab, wird vor dem Senden berichtigt. Notizen über Menschen
+  werden gepflegt: Überholtes wird gestrichen (und aufbewahrt), zu viele werden zusammengefasst. Ob eine Antwort gepasst hat,
+  liest er jetzt auch an gesprochenen Reaktionen ab; für die Quote zählen die letzten 30 Bewertungen.
 - **Programmieren in Schritten (0.11.63):** Fähigkeiten und eigene Skripte schreibt der Geist nicht mehr blind in einer einzigen
   Antwort. Er arbeitet in einer **Werkstatt** (`controller/werkstatt.py`): Datei schreiben, ausführen, Fehler lesen, berichtigen,
   bis die Prüfung besteht. Die Werkstatt ist eine eigene Wegwerf-Sandbox, sieht kein anderes Skript, und alles, was nach außen

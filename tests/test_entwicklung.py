@@ -105,6 +105,12 @@ def test_stufen_bewerten():
     assert not s["bezug"]["bestanden"] and not s["perspektive"]["bestanden"]
 
 
+def test_bezug_zaehlt_die_letzten_bewertungen():
+    alt = [{"t": i, "k": 0.5, "ok": 0} for i in range(50)]
+    assert ew.bezug([]) == (0, None) and ew.bezug(alt[:10]) == (10, 0.0)
+    assert ew.bezug(alt + [{"t": 99, "k": 0.5, "ok": 1}] * 24) == (30, 0.8)
+
+
 def test_dialog_proben_sammeln_ohne_doppelte():
     kal = {"proben": [{"q": "dialog", "k": 0.8, "ok": 1, "t": 10}, {"q": "selbstpruefung:x", "k": 0.5, "ok": 0, "t": 11},
                       {"q": "dialog", "k": "viel", "ok": 1, "t": 12}, {"q": "dialog", "k": 0.3, "ok": 0, "t": 13}]}

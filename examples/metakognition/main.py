@@ -27,7 +27,8 @@ HERKUNFT = {"dialog.eingabe": "wahrnehmung", "mikrofon.transkript": "wahrnehmung
             "wahrnehmung.bild": "wahrnehmung", "strom": "vorstellung", "vorhersage": "schlussfolgerung",
             "metakognition": "schlussfolgerung", "ziel.neu": "absicht"}
 eingang: queue.Queue = queue.Queue()
-offen: dict[str, dict] = {}            # Person -> letzte bewertete Antwort
+offen: dict[str, dict] = {}            # Gesprächspartner -> letzte Antwort, deren Wirkung noch offen ist
+MENSCH = "mensch"                      # wer spricht, heißt mal „mensch“, mal „stimme“, mal beim Namen – es ist dasselbe Gespräch
 
 
 def zustand(**neu):
@@ -53,7 +54,14 @@ def quelle_fuer(person) -> str:
     return f"dialog:{person}" if person in kg.INTERNE_PARTNER else "dialog"
 
 
+def partner(d: dict, feld: str) -> str:
+    wer = str(d.get(feld) or "")
+    return wer if wer in kg.INTERNE_PARTNER else MENSCH
+
+
 def antwort_bewerten(d: dict):
+    if not d.get("auf") or d.get("rueckmeldung") or d.get("stoerung"):
+        return                                   # Meldungen und „kann gerade nicht denken“ sind keine Antworten
     urteil = kg.frage_json(
         f"Frage von {d.get('an')}: {d.get('auf')}\nMeine Antwort: {d.get('text')}\n\n"
         "Wie sicher bin ich, dass diese Antwort zutrifft und dem Gegenüber wirklich hilft? "
@@ -62,23 +70,43 @@ def antwort_bewerten(d: dict):
         p = max(0.0, min(1.0, float((urteil or {}).get("gewissheit"))))
     except (TypeError, ValueError):
         return
-    quelle = quelle_fuer(str(d.get("an")))
+    an = partner(d, "an")
+    quelle = quelle_fuer(an)
     pk = kalibrierung.kalibriert(p, quelle)
-    offen[str(d.get("an"))] = {"p": p, "pk": pk, "antwort": str(d.get("text"))[:800], "zeit": time.time(), "q": quelle}
+    offen[an] = {"p": p, "pk": pk, "frage": str(d.get("auf"))[:500], "antwort": str(d.get("text"))[:800], "zeit": time.time(), "q": quelle}
     zustand(gewissheit=pk, gewissheit_roh=p, grund=str((urteil or {}).get("grund", ""))[:300])
 
 
 def rueckmeldung(d: dict):
-    person = str(d.get("von") or "mensch")
+    if d.get("freigabe_antwort") or d.get("leinwand") or not str(d.get("text") or "").strip():
+        return                                   # ein Klick auf der Leinwand ist keine Reaktion auf meine Antwort
+    person = partner(d, "von")
     vorher = offen.pop(person, None)
     if not vorher or time.time() - vorher["zeit"] > 3600:
         return
+    ok = reaktion_deuten(vorher.get("frage", ""), vorher["antwort"], str(d.get("text")))
+    if ok is not None:
+        brier(vorher["p"], ok, vorher.get("q") or quelle_fuer(person), vorher.get("pk"))
+
+
+def reaktion_deuten(frage: str, antwort: str, reaktion: str) -> bool | None:
+    """Hat meine Antwort gepasst? Nur aus der Reaktion abgelesen, nicht aus meiner Meinung über sie; None = nicht zu erkennen."""
     urteil = kg.frage_json(
-        f"Meine Antwort: {vorher['antwort']}\nDarauf schreibt {person}: {d.get('text')}\n\n"
-        "Zeigt diese Reaktion, dass meine Antwort falsch, unpassend oder missverstanden war? "
-        '{"fehler": true|false, "eindeutig": true|false}', {})
-    if isinstance(urteil, dict) and urteil.get("eindeutig"):
-        brier(vorher["p"], not bool(urteil.get("fehler")), vorher.get("q") or quelle_fuer(person), vorher.get("pk"))
+        f"Der Mensch sagte: {frage}\nIch antwortete: {antwort}\nDarauf sagt er: {reaktion}\n\n"
+        "Was zeigt seine Reaktion über MEINE ANTWORT?\n"
+        "- \"daneben\": Er widerspricht, beschwert sich, schimpft, berichtigt mich, wiederholt seine Bitte oder muss sie mir noch einmal erklären.\n"
+        "- \"passt\": Er stimmt zu, bedankt sich, beantwortet meine Frage oder führt genau dieses Gespräch weiter, als sei er verstanden worden.\n"
+        "- \"unklar\": Er wechselt das Thema, beschwert sich über etwas anderes als diese Antwort, oder es ist nicht zu erkennen. Im Zweifel dieses.\n"
+        '{"urteil": "daneben"|"passt"|"unklar"}', {})
+    return {"daneben": False, "passt": True}.get(str(urteil.get("urteil")) if isinstance(urteil, dict) else "")
+
+
+def gesprochen(ev: dict) -> dict | None:
+    """Gesprochene Nachricht an mich – nur vom Controller, nicht aus Radio oder Fernsehen. (Bis 0.11.63 zählten nur getippte Reaktionen.)"""
+    d = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+    if ev.get("von") != "controller" or d.get("nur_stopp") or not (d.get("angesprochen") is True or not d.get("weckwort_noetig")):
+        return None
+    return {"von": MENSCH, "text": d.get("text")}
 
 
 SELBSTPRUEFUNG_S = 1800
@@ -123,9 +151,13 @@ def verarbeite(ev: dict):
                 inhalt=str(d.get("inhalt"))[:200], zeit=time.time())
     elif t == "dialog.antwort":
         if not d.get("ansage"):                  # von selbst Gesagtes antwortet auf keine Frage
-            antwort_bewerten(d)
-    elif t == "dialog.eingabe":
-        rueckmeldung(d)
+            with lifespace.llm.vorrang():        # sonst fällt die Messung aus, sobald der Hintergrund sein Kontingent verbraucht hat
+                antwort_bewerten(d)
+    elif t in ("dialog.eingabe", "mikrofon.transkript"):
+        d = d if t == "dialog.eingabe" else gesprochen(ev)
+        if d:
+            with lifespace.llm.vorrang():
+                rueckmeldung(d)
     elif t == "ziel.erledigt" and d.get("gewissheit") is not None:
         try:
             brier(max(0.0, min(1.0, float(d["gewissheit"]))), bool(d.get("erreicht")), "ziel")
@@ -134,7 +166,7 @@ def verarbeite(ev: dict):
 
 
 def main():
-    for muster in ("ws.broadcast", "dialog.antwort", "dialog.eingabe", "ziel.erledigt"):
+    for muster in ("ws.broadcast", "dialog.antwort", "dialog.eingabe", "mikrofon.transkript", "ziel.erledigt"):
         lifespace.events.subscribe(muster, eingang.put)
     print("Metakognition läuft.", flush=True)
     naechste = time.time() + 120

@@ -46,7 +46,7 @@ Im Dialog spricht man mit dem Geist wie mit einem Menschen. Er kennt die eingesp
 | Fremde Stimmen, Fernseher, Geräusche werden ausgewertet | höchstens 1 % von mindestens 100 Äußerungen | läuft (Dashboard, vom Menschen berichtigbar) |
 | Zeit vom Satzende bis zum ersten hörbaren Ton | im Mittel (Median) höchstens 2 s, in 95 % der Fälle höchstens 5 s | läuft (bis zur Übergabe an den Lautsprecher) |
 | Gespräch ohne Klick, Abriss oder Neuladen | 30 Minuten am Stück, an 5 verschiedenen Tagen | läuft |
-| Passende Antworten (nach der Reaktion des Menschen) | mindestens 75 % bei mindestens 20 bewerteten Antworten | läuft (Stufe 3); Stand: 30 % bei 10 |
+| Passende Antworten (nach der Reaktion des Menschen) | mindestens 75 % bei mindestens 20 bewerteten Antworten (die letzten 30 zählen) | läuft (Stufe 3); Stand 20.12.: 30 % bei 10, gemessen vor den Verbesserungen aus 0.11.64 |
 
 #### Ziel 2 – Verbund als Einheit
 Alle Installationen teilen ihr Wissen vollständig: Einsichten, Fähigkeiten, Erinnerungen, Personen und Vorgaben.

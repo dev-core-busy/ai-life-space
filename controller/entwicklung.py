@@ -34,6 +34,7 @@ ERINNERUNG_ALTER_S = 2 * 86400       # nur Gespräche, die mindestens so alt sin
 ERINNERUNG_MIN, ERINNERUNG_QUOTE = 9, 0.7
 DIALOG_PROBEN_MAX = 300
 BEZUG_MIN, BEZUG_QUOTE = 20, 0.75
+BEZUG_FENSTER = 30               # es zählen die letzten Bewertungen – gefragt ist, ob er JETZT versteht, nicht wie es früher einmal war
 PERSPEKTIVE_MIN = 30
 KONTINGENZ_MIN, KONTINGENZ_QUOTE = 50, 0.6
 WIEDERERKENNEN_TAGE = 3
@@ -64,7 +65,7 @@ STUFEN: tuple[Stufe, ...] = (
     Stufe("bezug", "Gemeinsamer Bezug", "ab etwa einem Jahr: gemeinsame Aufmerksamkeit",
           "Verstehen, worum es meinem Menschen geht, sodass meine Antworten passen.",
           f"mindestens {BEZUG_QUOTE:.0%} passende Antworten (nach seiner Reaktion) bei mindestens {BEZUG_MIN} "
-          "bewerteten Antworten", True),
+          f"bewerteten Antworten (die letzten {BEZUG_FENSTER} zählen)", True),
     Stufe("perspektive", "Perspektive übernehmen", "ab etwa vier Jahren: Theory of Mind",
           "Vorher einschätzen, wie mein Mensch auf meine Antwort reagieren wird.",
           f"die Gewissheit vor einer Antwort sagt seine Reaktion besser voraus als die Grundrate "
@@ -118,6 +119,12 @@ def dialog_proben_sammeln(alt: list, kalibrierung: dict) -> list[dict]:
     return proben[-DIALOG_PROBEN_MAX:]
 
 
+def bezug(proben: list) -> tuple[int, float | None]:
+    """Anzahl und Anteil passender Antworten unter den letzten Bewertungen."""
+    letzte = (proben or [])[-BEZUG_FENSTER:]
+    return len(letzte), (sum(p["ok"] for p in letzte) / len(letzte) if letzte else None)
+
+
 def erinnerung_richtig(original: str, antwort: str) -> bool:
     """Deterministisch: Die Antwort muss Inhaltswörter des damaligen Beitrags nennen (die Frage selbst enthält
     nur Datum, Uhrzeit und Person – Raten aus der Frage geht nicht)."""
@@ -145,10 +152,11 @@ def bewerten(daten: dict) -> list[dict]:
     out.append((tage >= WIEDERERKENNEN_TAGE, f"bestenfalls an {tage} Tagen erkannt", tage))
     # 3 Bezug, 4 Perspektive – aus den Gesprächsproben
     proben = daten.get("dialog_proben") or []
-    n = len(proben)
-    quote = sum(p["ok"] for p in proben) / n if n else None
+    n, quote = bezug(proben)
     out.append((n >= BEZUG_MIN and quote is not None and quote >= BEZUG_QUOTE,
                 f"{quote:.0%} passend bei {n} bewerteten Antworten" if n else "noch keine bewerteten Antworten", quote))
+    n = len(proben)
+    quote = sum(p["ok"] for p in proben) / n if n else None
     brier = sum((p["k"] - p["ok"]) ** 2 for p in proben) / n if n else None
     basis = quote * (1 - quote) if quote is not None else None
     out.append((n >= PERSPEKTIVE_MIN and brier is not None and brier < basis - 0.02,

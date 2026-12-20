@@ -42,7 +42,7 @@ from .updater import RESTART_EXIT_CODE, UpdateError, Updater
 from .werkstatt import Werkstatt, WerkstattFehler
 from .verbund import FAEHIGKEIT_MUSTER, CODE_MAX, Verbund, VerbundFehler, schluessel_erzeugen
 from . import moeglichkeiten as moeglichkeiten_mod
-from .entwicklung import BEZUG_MIN, BEZUG_QUOTE, Entwicklung
+from .entwicklung import BEZUG_MIN, BEZUG_QUOTE, Entwicklung, bezug
 from .messung import Gespraechsmessung
 from .erziehung import Erziehung
 from .oberstufe import Oberstufe
@@ -2132,9 +2132,7 @@ class Controller:
 
     async def _a_gespraech_messung(self, ctx, params):
         """Ziel 1: Stand je Kriterium und die letzten Stimmurteile."""
-        proben = self.entwicklung.daten(self.entwicklung.zustand())["dialog_proben"]
-        n = len(proben)
-        quote = sum(p["ok"] for p in proben) / n if n else 0.0
+        n, quote = bezug(self.entwicklung.daten(self.entwicklung.zustand())["dialog_proben"])
         passend = {"anzahl": n, "stand": f"{quote * 100:.0f} %" if n else "noch nichts gemessen", "mindestens": BEZUG_MIN,
                    "ziel": f"mindestens {BEZUG_QUOTE * 100:.0f} %", "erfuellt": None if n < BEZUG_MIN else quote >= BEZUG_QUOTE}
         b = self.hardware.browser

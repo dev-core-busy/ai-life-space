@@ -256,7 +256,14 @@ def bewertung(eintrag: dict, relevanz: float, stunden_halbwert: float = 24.0) ->
 LANGZEIT_ANTEIL = 3        # jeder dritte Abrufplatz (mind. einer) geht an die relevantesten, egal wie alt
 
 
-def erinnere(anfrage: str, k: int = 6, praefix: str = "ep:", gewichte: dict | None = None) -> list[dict]:
+def fuer_gespraech(e: dict) -> bool:
+    """Gehört eine Erinnerung in ein Gespräch mit dem Menschen? Nicht die eigenen Gedanken (live die Hälfte aller Einträge, voller
+    Fachjargon) und nicht die Fragen von Prüfstand, Erzieher und Schule – der Mensch weiß nichts davon."""
+    return e.get("typ") not in ("gedanke", "reflexion", "selbst", "metrik") and not (
+        e.get("typ") == "dialog" and str(e.get("quelle")) in KEINE_PERSONEN)
+
+
+def erinnere(anfrage: str, k: int = 6, praefix: str = "ep:", gewichte: dict | None = None, passt=None) -> list[dict]:
     """Abruf: Stichwortsuche (nur Schlüssel mit ``praefix``), dann Bewertung nach Aktualität, Wichtigkeit und
     Relevanz. Ein Teil der Plätze (``LANGZEIT_ANTEIL``) geht nach Relevanz und Wichtigkeit allein – sonst verdrängen
     viele neue Erwähnungen eines Themas die alte Erinnerung, die es wirklich erklärt (z. B. wie man zu seinem Namen
@@ -266,9 +273,11 @@ def erinnere(anfrage: str, k: int = 6, praefix: str = "ep:", gewichte: dict | No
     if not treffer:
         return []
     beste = max(t["treffer"] for t in treffer) or 1
-    kandidaten = []
+    kandidaten: list = []
     for t in treffer:
         if not t["key"].startswith(praefix) or not isinstance(t["value"], dict):
+            continue
+        if passt and not passt(t["value"]):
             continue
         if "Prüfreiz-" in str(t["value"].get("text", "")):   # Prüfreize nie aus dem Gedächtnis liefern –
             continue                                         # sonst wäre der Introspektionstest wertlos
@@ -1004,31 +1013,56 @@ def innenwelt() -> str:
 GERADE_EBEN_S = 1800.0
 
 
+# Fragen nach dem Innenleben – nur dann gehören die Messwerte in eine Antwort
+INNEN_FRAGE = re.compile(r"bewusst|gefühl|\bfühl|\binner|gedanke|\bdenkst du\b(?! (?:daran|an|dass|ich|es|das))|träum|zustand|"
+                         r"aufmerksamkeit|arbeitsbereich|gewissheit|wer bist|über dich|persönlichkeit|charakter", re.IGNORECASE)
+
+
+def gerade() -> str:
+    """Mein Stand in einfachen Worten: Stimmung und woran ich arbeite. Die rohen Messwerte (Brier, Arbeitsbereich, Fokus) machten
+    live aus jeder Antwort einen Bericht über Module und Protokolle."""
+    teile = []
+    st = (selbst("antrieb") or {}) if isinstance(selbst("antrieb"), dict) else {}
+    stimmung = st.get("stimmung") if isinstance(st.get("stimmung"), dict) else {}
+    if isinstance(v := stimmung.get("valenz"), (int, float)):
+        teile.append("Deine Stimmung: " + ("gut" if v > 0.25 else "gedrückt" if v < -0.25 else "ausgeglichen") + ".")
+    alle = ziele(n=400)
+    if (auftraege := [z for z in alle if z.get("status") == "offen" and z.get("quelle") in ("mensch", "admin")][-3:]):
+        teile.append("Vom Menschen aufgetragen, kommt als Nächstes dran:\n" + "\n".join(f"- {str(z.get('text'))[:200]}" for z in auftraege))
+    if (offen := [z for z in alle if z.get("status") in ("in_arbeit", "unterbrochen")][-3:]):
+        teile.append("Woran du gerade arbeitest (nur erwähnen, wenn es passt):\n"
+                     + "\n".join(f"- {str(z.get('text'))[:200]}" for z in offen))
+    return "\n".join(teile)
+
+
 def kontextblock(anfrage: str = "", k: int = 5, gespraech: bool = False) -> str:
     """Kernblock für jeden Gesprächsaufruf (MemGPT-Kernblöcke): Werte, Selbstbild, Stimmung,
     relevante Erinnerungen und gelernte Einsichten. ``gespraech``: für eine schnelle Antwort ohne Nachdenken – ohne
-    den Wertekern (steht schon im Systemprompt), ohne Einsichten (zu abstrakt, lenken ab) und ohne die „Erinnerung“
-    an das, was eben erst gesagt wurde und ohnehin im Verlauf steht."""
+    den Wertekern (steht schon im Systemprompt), ohne Einsichten (zu abstrakt, lenken ab), ohne eigene Gedanken und
+    Messwerte (außer er fragt danach) und ohne die „Erinnerung“ an das, was eben erst gesagt wurde und ohnehin im Verlauf steht."""
+    innen = not gespraech or bool(INNEN_FRAGE.search(anfrage))
     teile = [] if gespraech else [KERN]
     if (ib := identitaet_block()):
         teile.append(ib)
     if (vb := vorgaben_block()):
         teile.append(vb)
-    bio = selbst("biografie")
+    bio = selbst("biografie") if innen else None
     if bio:
         teile.append(f"Selbstbild: {str(bio)[:1200]}")
-    st = selbst("antrieb")
+    if not innen and (jetziges := gerade()):
+        teile.append(jetziges)
+    st = selbst("antrieb") if innen else None
     if isinstance(st, dict):
         teile.append(f"Aktueller innerer Zustand (Steuersignal): {json.dumps(st.get('stimmung', {}), ensure_ascii=False)}; "
                      f"stärkstes Bedürfnis: {st.get('dominant', '–')}")
-    iw = innenwelt()
+    iw = innenwelt() if innen else ""
     if iw:
         teile.append("INNENWELT (echte, gemessene Zustände – nur darauf stützen, wenn du über dich sprichst):\n" + iw)
     ins = [] if gespraech else einsichten(8)
     if ins:
         teile.append("Gelernte Einsichten:\n" + "\n".join(f"- {e['text']}" for e in ins))
     if anfrage:
-        er = erinnere(anfrage, k + 5 if gespraech else k)
+        er = erinnere(anfrage, k + 5, passt=fuer_gespraech) if gespraech else erinnere(anfrage, k)
         if gespraech:
             er = [e for e in er if e.get("typ") != "dialog" or jetzt() - float(e.get("erstellt") or 0) > GERADE_EBEN_S][:k]
         if er:
