@@ -167,6 +167,11 @@ class Controller:
             self._tasks.append(asyncio.create_task(self._watch_mount(), name="mount-watch"))
         self._tasks.append(asyncio.create_task(self._scheduler(), name="zeitplan"))
         self._tasks.append(asyncio.create_task(self.lernstaende_aufraeumen(), name="lernstaende-aufraeumen"))
+        try:
+            if n := self.store.ep_zusammenlegen(SHARED):
+                log.info("Gedächtnis: %d gleichlautende Erinnerungen zusammengelegt, die älteren sind im Archiv", n)
+        except Exception:  # noqa: BLE001 – Aufräumen darf den Start nie verhindern
+            log.exception("Gleichlautende Erinnerungen zusammenlegen")
         self._tasks.append(asyncio.create_task(self.updater.loop(), name="aktualisierung"))
         self._tasks.append(asyncio.create_task(self._dauerbetrieb(), name="dauerbetrieb"))
         self._tasks.append(asyncio.create_task(self._messreihen(), name="messreihen"))
@@ -863,7 +868,9 @@ class Controller:
 
     async def _mem_set(self, ctx, params):
         self._mem_schreibschutz(ctx, params)
-        await self._mem_call(self.store.mem_set, self._ns(ctx, params), params.get("key"), params.get("value"))
+        ns, key = self._ns(ctx, params), params.get("key")
+        erinnerung = ns == SHARED and isinstance(key, str) and key.startswith("ep:")
+        await self._mem_call(self.store.ep_set if erinnerung else self.store.mem_set, ns, key, params.get("value"))
         return {"ok": True}
 
     async def _mem_incr(self, ctx, params):

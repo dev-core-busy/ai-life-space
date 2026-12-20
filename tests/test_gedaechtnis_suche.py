@@ -80,3 +80,48 @@ def test_einstellung_namensherkunft(tmp_path):
     geladen = load(cfg.config_path, cfg.secrets_path)
     assert geladen.name == "KYMA" and geladen.name_herkunft == "Selbst gewählt am 12.12."
     assert settings.current(geladen)["system"] == {"name": "KYMA", "name_herkunft": "Selbst gewählt am 12.12."}
+
+
+def test_gleichlautende_erinnerungen_nur_einmal(tmp_path):
+    from controller.store import SHARED, Store
+    st = Store(tmp_path / "m.sqlite")
+
+    def ep(n, text="unsicher", typ="stimmung", **mehr):
+        e = {"text": text, "typ": typ, "quelle": "", "erstellt": 100.0 + n, "wichtigkeit": None, "zugriffe": [], **mehr}
+        return f"ep:{100 + n}:x", e
+    st.ep_set(SHARED, *ep(0, wichtigkeit=2, zugriffe=[101.0]))
+    st.ep_set(SHARED, *ep(1))
+    st.ep_set(SHARED, *ep(2))
+    assert st.mem_keys(SHARED, "ep:") == ["ep:102:x"]                              # nur die neueste, unter ihrem Schlüssel
+    e = st.mem_get(SHARED, "ep:102:x")
+    assert (e["wiederholt"], e["zuerst"], e["erstellt"], e["wichtigkeit"], e["zugriffe"]) == (2, 100.0, 102.0, 2, [101.0])
+    st.ep_set(SHARED, "ep:102:x", {**e, "zugriffe": [101.0, 103.0]})               # Zugriff vermerken ist keine Wiederholung
+    assert st.mem_get(SHARED, "ep:102:x")["wiederholt"] == 2
+    for anderes in (ep(3, typ="gedanke"), ep(4, quelle="geist"), ep(5, text="unsicher?"), ep(6, person="Maria")):
+        st.ep_set(SHARED, *anderes)
+    for i in range(2):                                                            # ohne Text: nie zusammenlegen
+        st.ep_set(SHARED, f"ep:20{i}:x", {"typ": "leer"})
+        st.ep_set(SHARED, f"ep:21{i}:x", "nur Text")
+    assert len(st.mem_keys(SHARED, "ep:")) == 9
+    befehle = []
+    st._db.set_trace_callback(befehle.append)
+    st.ep_set(SHARED, *ep(7))
+    st._db.set_trace_callback(None)
+    suche = next(b for b in befehle if "json_extract" in b and b.startswith("SELECT"))
+    plan = str(st._q("EXPLAIN QUERY PLAN " + suche))
+    assert "ep_text (script=? AND <expr>=?)" in plan                             # sonst hielte jedes Merken das Gespräch auf
+    st.close()
+
+
+def test_vorhandene_wiederholungen_kommen_ins_archiv(tmp_path):
+    from controller.store import SHARED, Store
+    st = Store(tmp_path / "m.sqlite")
+    for i in range(5):
+        st.mem_set(SHARED, f"ep:{100 + i}:x", {"text": "Skript fertig", "typ": "status", "erstellt": 100.0 + i})
+    st.mem_set(SHARED, "ep:200:x", {"text": "Etwas anderes", "typ": "status", "erstellt": 200.0})
+    assert st.ep_zusammenlegen(SHARED) == 4 and st.ep_zusammenlegen(SHARED) == 0
+    assert st.mem_keys(SHARED, "ep:") == ["ep:104:x", "ep:200:x"] and len(st.mem_keys(SHARED, "archiv:ep:")) == 4
+    e = st.mem_get(SHARED, "ep:104:x")
+    assert e["wiederholt"] == 4 and e["zuerst"] == 100.0
+    assert "wiederholt" not in st.mem_get(SHARED, "ep:200:x")
+    st.close()

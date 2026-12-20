@@ -235,7 +235,8 @@ def anteil_geist(antwort: str, eigenes: str, frage: str = "") -> float | None:
 # --------------------------------------------------------------------------- Episodisches Gedächtnis
 def merke(text: str, typ: str = "beobachtung", quelle: str = "", wichtigkeit: int | None = None,
           stichw: list[str] | None = None, extra: dict | None = None) -> str:
-    """Speichert eine Episode. Wichtigkeit 1–10; None = später von der Reflexion bewerten lassen."""
+    """Speichert eine Episode. Wichtigkeit 1–10; None = später von der Reflexion bewerten lassen. Eine gleichlautende
+    ältere (Text, Typ, Quelle) ersetzt der Controller dadurch: ``wiederholt`` zählt mit, ``zuerst`` hält den Beginn fest."""
     key = f"ep:{int(jetzt() * 1000)}:{neue_id()[:4]}"
     memory.set(key, {"text": str(text)[:4000], "typ": typ, "quelle": quelle, "erstellt": jetzt(),
                      "wichtigkeit": wichtigkeit, "stichwoerter": stichw or stichwoerter(text),

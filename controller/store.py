@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS memory (
     updated REAL NOT NULL,
     PRIMARY KEY (script, key)
 );
+CREATE INDEX IF NOT EXISTS ep_text ON memory (script, CASE WHEN json_valid(value) THEN json_extract(value, '$.text') END)
+    WHERE key >= 'ep:' AND key < 'ep;';      -- gleichlautende Erinnerungen finden (ep_set), ohne alle zu lesen
 CREATE TABLE IF NOT EXISTS zeitreihe (
     ts REAL NOT NULL,
     name TEXT NOT NULL,
@@ -205,6 +207,71 @@ class Store:
         self._q("INSERT INTO memory (script, key, value, updated) VALUES (?,?,?,?) "
                 "ON CONFLICT(script, key) DO UPDATE SET value=excluded.value, updated=excluded.updated",
                 (ns, self._key(key), raw, time.time()))
+
+    # Erinnerungen (ep:…): gleichlautende nur einmal. Live bestand mehr als ein Drittel des Gedächtnisses aus vier
+    # Meldungen, die Skripte hundertfach gleich ablegten – sie verdrängen beim Erinnern alles andere.
+    @staticmethod
+    def _ep_gleich(e) -> tuple | None:
+        """Woran zwei Erinnerungen als dieselbe gelten; None = nicht vergleichbar."""
+        if not isinstance(e, dict) or not isinstance(e.get("text"), str) or not e["text"].strip():
+            return None
+        return e["text"], str(e.get("typ") or ""), str(e.get("quelle") or ""), str(e.get("person") or "")
+
+    @staticmethod
+    def _ep_vereint(neu: dict, alte: list[dict]) -> dict:
+        """Die neueste Fassung, mit allem, was an den älteren noch zählt: wie oft, seit wann, Bewertung, Zugriffe."""
+        def zahl(x):
+            return x if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+        zeiten = [z for e in [neu, *alte] for z in (zahl(e.get("zuerst")), zahl(e.get("erstellt"))) if z]
+        zugriffe = sorted(z for e in [neu, *alte] for z in (e["zugriffe"] if isinstance(e.get("zugriffe"), list) else []) if zahl(z))
+        out = {**neu, "wiederholt": sum(int(zahl(e.get("wiederholt")) or 0) for e in [neu, *alte]) + len(alte),
+               "zugriffe": zugriffe[-10:]}
+        if zeiten:
+            out["zuerst"] = min(zeiten)
+        if out.get("wichtigkeit") is None:          # schon einmal bewertet: nicht noch einmal das LLM fragen
+            out["wichtigkeit"] = next((e["wichtigkeit"] for e in alte if zahl(e.get("wichtigkeit")) is not None), None)
+        return out
+
+    def ep_set(self, ns: str, key: str, value) -> None:
+        """Erinnerung speichern. Gibt es dieselbe schon, tritt die neue an ihre Stelle (``wiederholt`` zählt mit)."""
+        gleich = self._ep_gleich(value)
+        with self._lock:
+            alte = []
+            if gleich and not self._q("SELECT 1 FROM memory WHERE script=? AND key=?", (ns, self._key(key))):
+                for k, raw in self._q("SELECT key, value FROM memory INDEXED BY ep_text WHERE script=? AND key>='ep:' AND key<'ep;' AND "
+                                      "CASE WHEN json_valid(value) THEN json_extract(value, '$.text') END = ?", (ns, gleich[0])):
+                    if self._ep_gleich(e := json.loads(raw)) == gleich:
+                        alte.append((k, e))
+            self.mem_set(ns, key, self._ep_vereint(value, [e for _, e in reversed(alte)]) if alte else value)
+            for k, _ in alte:
+                self.mem_delete(ns, k)
+
+    def ep_zusammenlegen(self, ns: str) -> int:
+        """Schon vorhandene Wiederholungen: Die neueste bleibt, die älteren kommen ins Archiv. Rückgabe: Anzahl."""
+        with self._lock:
+            gruppen: dict[tuple, list] = {}
+            for k, raw in self._q("SELECT key, value FROM memory WHERE script=? AND key>='ep:' AND key<'ep;' ORDER BY key", (ns,)):
+                try:
+                    e = json.loads(raw)
+                except ValueError:
+                    continue
+                if gleich := self._ep_gleich(e):
+                    gruppen.setdefault(gleich, []).append((k, e))
+            doppelt = [g for g in gruppen.values() if len(g) > 1]
+            if not doppelt:
+                return 0
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                for *alte, (key, neu) in doppelt:
+                    self.mem_set(ns, key, self._ep_vereint(neu, [e for _, e in reversed(alte)]))
+                    for k, e in alte:
+                        self.mem_set(ns, f"archiv:{k}", e)
+                        self.mem_delete(ns, k)
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+            return sum(len(g) - 1 for g in doppelt)
 
     def mem_incr(self, ns: str, key: str, n: int = 1, maximum: int | None = None) -> int | None:
         """Zähler atomar erhöhen; None, wenn ``maximum`` dadurch überschritten würde (dann unverändert)."""

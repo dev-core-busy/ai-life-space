@@ -161,6 +161,9 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Jede Erinnerung nur einmal (0.11.61):** Legt ein Skript dieselbe Erinnerung noch einmal ab (gleicher Text, Typ und Quelle),
+  ersetzt sie die ältere und zählt mit, wie oft und seit wann sie vorkommt. Schon vorhandene Wiederholungen legt der
+  Controller beim Start zusammen; die älteren kommen ins Archiv, gelöscht wird nichts.
 - **Skripte starten per Ereignis (0.11.60):** Neue Skripte des Geistes bekommen bevorzugt einen `ausloeser` statt Dauerlauf:
   Das Ereignis startet sie, sie erledigen ihre Aufgabe und enden. Kommt währenddessen das nächste, wird es danach
   zugestellt. Dauerläufer, die sich dreimal gleich wieder beenden, startet der Controller nicht mehr alle 5 Minuten neu,
