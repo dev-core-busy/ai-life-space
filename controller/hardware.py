@@ -1619,6 +1619,12 @@ class HardwareHub:
             finally:
                 self._stimme_nachziehen()
 
+    async def stimme_vom_verbund(self, profile: list[dict]):
+        if await self.sprecher.vom_verbund(profile):
+            self._stimme_nachziehen()
+            if self.nur_meine() and self.mikrofon.running:
+                _im_hintergrund(self.sprecher.vorwaermen())
+
     def stimme_loeschen(self):
         self.sprecher.loeschen()
         self._stimme_nachziehen()

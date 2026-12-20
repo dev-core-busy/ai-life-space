@@ -8,15 +8,18 @@ import base64
 import json
 import time
 import logging
+import os
 import shutil
 import signal
 import sqlite3
+import stat
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from lifespace import kognition, protocol
 
 from . import HOME, ROOT, __version__, netz, settings
+from .abgleich import GELOESCHT, GESICHT, Abgleich
 from .anmeldung import Anmeldung
 from .approvals import ApprovalManager
 from .audit import Audit
@@ -37,9 +40,11 @@ from .mount import MountError, NetworkMount
 from .optimizer import Optimizer, OptimizerError
 from .packages import PackageError, Packages
 from .sandbox import SandboxError, SandboxManager
-from .store import SHARED, Store, StoreError
+from .store import SHARED, SPIEGEL, Store, StoreError
 from .updater import RESTART_EXIT_CODE, UpdateError, Updater
+from .privat import Privatschutz
 from .werkstatt import Werkstatt, WerkstattFehler
+from .verbundpruefung import Verbundpruefung
 from .verbund import FAEHIGKEIT_MUSTER, CODE_MAX, Verbund, VerbundFehler, schluessel_erzeugen
 from . import moeglichkeiten as moeglichkeiten_mod
 from .entwicklung import BEZUG_MIN, BEZUG_QUOTE, Entwicklung, bezug
@@ -141,8 +146,15 @@ class Controller:
         self.admin = RpcServer(cfg.admin_socket, self.admin_methods, mode=0o600,
                                audit=lambda *a: self.audit.ipc("admin", *a[1:]))
         self.anmeldung = Anmeldung(cfg.data_dir)
+        self.abgleich = Abgleich(self.store, self._faehigkeiten_mit_code, self.messung.notieren, self.hardware.sprecher.eigenes)
+        self.internet.privat = Privatschutz(self._bekannte_menschen, lambda: settings.geheime_werte(self.cfg),
+                                            lambda: (self.store.mem_stand(("person:", "gesicht:")), self.cfg.name, tuple(self.cfg.verbund.partner)))
         self.verbund = Verbund(cfg, self.store, lambda t, d: self.events.publish(t, d, von="controller"),
-                               wissen=self._verbund_wissen, ist_pausiert=lambda: bool(self.pause), version=__version__)
+                               wissen=self._verbund_wissen, ist_pausiert=lambda: bool(self.pause), version=__version__,
+                               abgleich=self.abgleich, nach_abgleich=self._nach_abgleich)
+        self.verbundpruefung = Verbundpruefung(
+            self.store, self.abgleich, self.internet.privat, lambda t, d: self.events.publish(t, d, von="controller"), self.llm,
+            grund_dagegen=self._keine_verbundpruefung, gesperrt=self.internet.persoenlich_gesperrt)
         self.web_enabled = web
         self._web_server = None
         self._tasks: list[asyncio.Task] = []
@@ -188,7 +200,9 @@ class Controller:
         self._tasks.append(asyncio.create_task(self.schule.schleife(), name="schule"))
         self._tasks.append(asyncio.create_task(self.oberstufe.schleife(), name="oberstufe"))
         self._tasks.append(asyncio.create_task(self.einbettung.schleife(), name="einbettung"))
+        self._tasks.append(asyncio.create_task(self._nach_abgleich(), name="stimme-vom-verbund"))      # aus der Kopie, auch ohne Partner
         self._tasks.append(asyncio.create_task(self.verbund.pruefschleife(), name="verbund"))
+        self._tasks.append(asyncio.create_task(self.verbundpruefung.schleife(), name="verbundpruefung"))
         self._tasks.append(asyncio.create_task(self.lebenszyklus.schleife(), name="lebenszyklus"))
         self.internet.load_lists()
         if not self.pause:
@@ -333,6 +347,7 @@ class Controller:
             self.entwicklung.antwort_empfangen(event)
             self.erziehung.antwort_empfangen(event)
             self.schule.antwort_empfangen(event)
+            self.verbundpruefung.antwort_empfangen(event)
         if event["topic"] == "dialog.eingabe" and event.get("von") == "admin" and not d.get("freigabe_antwort"):
             self.vorgaben.nachricht_merken(str(d.get("text") or ""))     # Chat der Oberfläche bzw. alsctl
         if event["topic"] in ("person.kommt", "person.da") and (event.get("von") or "").split("@")[0] == "anwesenheit":
@@ -423,6 +438,10 @@ class Controller:
                 log.info("Lernstände älter als 30 Tage gelöscht: %s", ", ".join(geloescht))
         except Exception:  # noqa: BLE001
             log.exception("Lernstände aufräumen")
+        try:
+            await asyncio.to_thread(self.store.spiegel_aufraeumen)
+        except Exception:  # noqa: BLE001
+            log.exception("Archiv der Partnerkopien aufräumen")
 
     # -- Globale Pause --------------------------------------------------------
     def _lade_pause(self) -> dict | None:
@@ -662,6 +681,7 @@ class Controller:
             "verbund.status": self._vb_status,
             "verbund.senden": self._vb_senden,
             "verbund.wissen": self._vb_wissen,
+            "verbund.gemeinsam": self._vb_gemeinsam,
         }
 
     def _werkstatt(self, f):
@@ -882,12 +902,17 @@ class Controller:
         if self._ns(ctx, params) == SHARED and str(params.get("key") or "").startswith(
                 ("schule:", "archiv:schule:", "oberstufe:", "archiv:oberstufe:")):
             raise RpcError(protocol.CONTROLLER_ERROR, "Lernaufträge vergibt nur der Mensch, Prüfungen führt der Controller")
+        if self._ns(ctx, params) == SHARED and str(params.get("key") or "").startswith(GELOESCHT):
+            raise RpcError(protocol.CONTROLLER_ERROR, "Gesichter löscht nur der Mensch im ganzen Verbund")
         if self._ns(ctx, params) == SHARED and str(params.get("key") or "") in self.CONTROLLER_SCHLUESSEL:
             raise RpcError(protocol.CONTROLLER_ERROR, f"{params.get('key')} misst und schreibt nur der Controller")
 
     async def _mem_set(self, ctx, params):
         self._mem_schreibschutz(ctx, params)
         ns, key = self._ns(ctx, params), params.get("key")
+        if ns == SHARED and isinstance(key, str) and key.startswith("gesicht:") and self.store.mem_get(
+                SHARED, GELOESCHT + key.partition(":")[2]) is not None:
+            return {"ok": False, "grund": "im Verbund gelöscht"}      # Das Skript hat noch den Stand von vor dem Löschen
         erinnerung = ns == SHARED and isinstance(key, str) and key.startswith("ep:")
         await self._mem_call(self.store.ep_set if erinnerung else self.store.mem_set, ns, key, params.get("value"))
         return {"ok": True}
@@ -916,12 +941,34 @@ class Controller:
         """Stichwortsuche (BM25); mit ``semantisch`` zusätzlich nach Bedeutung (Einbettungen, ``einbettung.py``)."""
         ns, query = self._ns(ctx, params), str(params.get("query") or "")
         limit, praefix = int(params.get("limit") or 10), str(params.get("praefix") or "")
+        if params.get("verbund") and ns == SHARED and praefix in ("ep:", "einsicht:") and (andere := self.abgleich.namen()):
+            return await self._mem_search_verbund(query, limit, praefix, bool(params.get("semantisch")), andere)
         bm25 = await asyncio.to_thread(self.store.mem_search, ns, query, max(limit, 30), praefix)
         if params.get("semantisch"):
             gemischt = await self.einbettung.suchen(ns, query, limit, praefix, bm25)
             if gemischt is not None:
                 return gemischt
         return bm25[:limit]
+
+    async def _mem_search_verbund(self, query: str, limit: int, praefix: str, semantisch: bool, andere: dict[str, str]) -> list[dict]:
+        """Eigenes und Wissen der Partner gemeinsam bewertet; Fremdes trägt ``von``. Was ich selbst auch weiß (übernommene
+        Einsichten, gemeinsame Gespräche), erscheint nur einmal – als Eigenes; die laufenden Gedanken und Selbstbeobachtungen eines anderen sind hier ohne Wert."""
+        bereiche, mehr = [SHARED, *andere], limit * 2 + 30
+        treffer = await asyncio.to_thread(self.store.mem_search, bereiche, query, mehr, praefix)
+        if semantisch and (gemischt := await self.einbettung.suchen(bereiche, query, mehr, praefix, treffer)) is not None:
+            treffer = gemischt
+        text = lambda t: " ".join(str(t["value"].get("text") or "").lower().split()) if isinstance(t["value"], dict) else ""   # noqa: E731
+        eigene, ich, out = {text(t) for t in treffer if t["ns"] == SHARED}, self.cfg.name.lower(), []
+        for t in treffer:
+            ns = t.pop("ns")
+            if ns != SHARED:
+                w = t["value"] if isinstance(t["value"], dict) else {}
+                if not kognition.fuer_gespraech(w) or text(t) in eigene or ich and ich in (str(w.get("herkunft") or "").lower(),
+                                                        str(w.get("quelle") or "").lower() if w.get("typ") == "verbund" else ""):
+                    continue
+                t["von"] = andere[ns]
+            out.append(t)
+        return out[:limit]
 
     # Ereignisse
     async def _ev_publish(self, ctx, params):
@@ -1094,33 +1141,96 @@ class Controller:
         except VerbundFehler as exc:
             raise self._vb_fehler(exc) from exc
 
+    async def _vb_gemeinsam(self, ctx, params):
+        """Personen, Vorgaben, Einsichten oder Gesichter aller Partner auf einmal (aus den Kopien, ohne Eintrag im Verlauf)."""
+        art = str(params.get("art") or "")
+        if art == "gesichter":
+            return {"liste": await asyncio.to_thread(self.abgleich.gesichter)}
+        if art not in ("personen", "vorgaben", "einsichten"):
+            raise RpcError(protocol.INVALID_PARAMS, "art muss personen, vorgaben, einsichten oder gesichter sein")
+        return await asyncio.to_thread(lambda: {"liste": [
+            {**e, "von": name} for name in self.abgleich.namen().values() for e in self._verbund_wissen(art, {"von": name})["liste"]]})
+
+    async def _nach_abgleich(self):
+        await self.hardware.stimme_vom_verbund(await asyncio.to_thread(self.abgleich.stimmen))
+
+    def _bekannte_menschen(self) -> list[tuple[str, list[str]]]:
+        """Alle Menschen, die dieser oder ein verbundener Geist kennt, mit den Notizen über sie (für ``privat.py``)."""
+        geister = {n.lower() for n in (self.cfg.name, *self.cfg.verbund.partner)}
+        out = []
+        for ns in (SHARED, *self.abgleich.bereiche()):
+            for k in self.store.mem_keys(ns, "person:") + self.store.mem_keys(ns, "gesicht:"):
+                e = self.store.mem_get(ns, k)
+                if not isinstance(e, dict):
+                    continue
+                name = str(e.get("name") or (k.partition(":")[2] if k.startswith("person:") else ""))
+                out.append(("" if name.lower() in geister else name,
+                            [str(n) for f in ("notizen", "notizen_alt") if isinstance(e.get(f), list) for n in e[f]]))
+        return out
+
+    def _faehigkeiten_mit_code(self) -> dict[str, dict]:
+        """Eigene Fähigkeiten samt Quelltext. Den Ordner können Skripte beschreiben: Verweise werden nie verfolgt – sonst
+        ließe sich darüber jede Datei des Controllers lesen und an die Partner schicken."""
+        liste = self.store.mem_get(SHARED, "selbst:faehigkeiten", [])
+        ordner = self.cfg.life_space_dir / "faehigkeiten" / "skills"
+        if not isinstance(liste, list) or os.path.realpath(ordner) != os.path.join(
+                os.path.realpath(self.cfg.life_space_dir), "faehigkeiten", "skills"):
+            return {}
+        out = {}
+        for f in liste:
+            name = f.get("name") if isinstance(f, dict) else None
+            if not isinstance(name, str) or not FAEHIGKEIT_MUSTER.match(name):
+                continue
+            try:
+                fd = os.open(ordner / f"{name}.py", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, "rb") as fh:
+                    st = os.fstat(fh.fileno())
+                    if not stat.S_ISREG(st.st_mode) or st.st_size > CODE_MAX:
+                        continue
+                    code = fh.read(CODE_MAX + 1).decode(errors="replace")
+            except OSError:
+                continue
+            out[name] = {"name": name, "beschreibung": str(f.get("beschreibung") or "")[:500], "code": code}
+        return out
+
     def _verbund_wissen(self, art: str, daten: dict) -> dict:
-        """Antwort auf eine Wissensabfrage eines Partners – nur Einsichten und Fähigkeiten, nichts über Menschen."""
-        suche = [w for w in str(daten.get("suche") or "").lower().split() if len(w) > 2]
+        """Antwort auf eine Wissensabfrage: ohne ``von`` das eigene Wissen (für einen Partner), mit ``von`` dessen Wissen
+        aus der Kopie hier. Im Verbund gibt es keine Geheimnisse – nach außen schützt ``privat.py``."""
+        von = str(daten.get("von") or "")
+        ns = SPIEGEL + von.lower() if von else SHARED
+        suche, text = [w for w in str(daten.get("suche") or "").lower().split() if len(w) > 2], str(daten.get("suche") or "").strip()
+
+        def eintraege(praefix):
+            return [e for k in self.store.mem_keys(ns, praefix) if isinstance(e := self.store.mem_get(ns, k), dict)]
+
+        def passt(*teile):
+            return not suche or any(w in " ".join(map(str, teile)).lower() for w in suche)
         if art == "einsichten":
-            liste = []
-            for k in self.store.mem_keys(SHARED, "einsicht:"):
-                e = self.store.mem_get(SHARED, k)
-                if not isinstance(e, dict) or not isinstance(e.get("text"), str) or not isinstance(e.get("stimmen", 1), int):
-                    continue
-                if e.get("stimmen", 1) <= 0 or (suche and not any(w in e["text"].lower() for w in suche)):
-                    continue
-                liste.append({"text": e["text"][:600], "stimmen": e.get("stimmen", 1)})
-            liste.sort(key=lambda e: -e["stimmen"])
+            liste = [{"text": e["text"][:600], "stimmen": e.get("stimmen", 1)} for e in eintraege("einsicht:")
+                     if isinstance(e.get("text"), str) and isinstance(e.get("stimmen", 1), int) and e.get("stimmen", 1) > 0
+                     and passt(e["text"])]
+            return {"liste": sorted(liste, key=lambda e: -e["stimmen"])[:20]}
+        if art == "vorgaben":
+            liste = [{"text": e["text"][:500], "erstellt": e.get("erstellt") or 0} for e in eintraege("vorgabe:")
+                     if isinstance(e.get("text"), str) and e["text"].strip() and e.get("aktiv") is not False and passt(e["text"])]
+            return {"liste": sorted(liste, key=lambda e: e["erstellt"])[-40:]}
+        if art == "personen":
+            liste = [{"name": str(e.get("name") or "")[:80], "notizen": n[-30:]} for e in eintraege("person:")
+                     if (n := [str(x)[:300] for x in e.get("notizen") or [] if isinstance(x, str)]) and passt(e.get("name"), *n)]
             return {"liste": liste[:20]}
-        faehigkeiten = self.store.mem_get(SHARED, "selbst:faehigkeiten", [])
-        faehigkeiten = [f for f in faehigkeiten if isinstance(f, dict) and isinstance(f.get("name"), str)] \
-            if isinstance(faehigkeiten, list) else []
+        if art == "erinnerungen":
+            treffer = self.store.mem_search(ns, text, 12, "ep:") if text else \
+                [{"value": self.store.mem_get(ns, k)} for k in self.store.mem_keys(ns, "ep:")[-12:]]
+            return {"liste": [{"text": e["text"][:800], "typ": str(e.get("typ") or ""), "erstellt": e.get("erstellt") or 0}
+                              for t in treffer if isinstance(e := t["value"], dict) and isinstance(e.get("text"), str)]}
+        faehigkeiten = {k.partition(":")[2]: self.store.mem_get(ns, k) for k in self.store.mem_keys(ns, "faehigkeit:")} if von \
+            else self._faehigkeiten_mit_code()
         if art == "faehigkeiten":
-            treffer = [{"name": f["name"][:41], "beschreibung": str(f.get("beschreibung") or "")[:200]} for f in faehigkeiten
-                       if not suche or any(w in (f["name"] + " " + str(f.get("beschreibung") or "")).lower() for w in suche)]
-            return {"liste": treffer[:50]}
+            return {"liste": [{"name": n[:41], "beschreibung": str(f.get("beschreibung") or "")[:200]}
+                              for n, f in faehigkeiten.items() if passt(n, f.get("beschreibung"))][:50]}
         name = str(daten.get("name") or "")
-        datei = self.cfg.life_space_dir / "faehigkeiten" / "skills" / f"{name}.py"
-        if not FAEHIGKEIT_MUSTER.match(name) or not datei.is_file() or datei.stat().st_size > CODE_MAX:
-            return {"name": name, "code": ""}
-        beschreibung = next((str(f.get("beschreibung") or "") for f in faehigkeiten if f["name"] == name), "")
-        return {"name": name, "beschreibung": beschreibung[:200], "code": datei.read_text(errors="replace")}
+        f = faehigkeiten.get(name)
+        return {"name": name, "beschreibung": str(f.get("beschreibung") or "")[:200], "code": f["code"]} if f else {"name": name, "code": ""}
 
     async def _self_retire(self, ctx, params):
         try:
@@ -1155,7 +1265,7 @@ class Controller:
         kennung = (ctx.conn, ctx.request_id)
         lauf = asyncio.ensure_future(self.llm.chat(
             params.get("messages"), params.get("tools"), params.get("max_tokens"), on_delta if stream else None,
-            vorrang=vorrang, wer=ctx.script, denken=denken, sofort=sofort,
+            vorrang=vorrang, wer=ctx.script, denken=denken, sofort=sofort, genau=params.get("genau") is True,
             anteil=self.werkstatt.llm_anteil(ctx.script)))
         self._llm_laufend[kennung] = lauf
         try:
@@ -1269,6 +1379,8 @@ class Controller:
             "dialog.verlauf": self._a_dialog_verlauf,
             "dialog.loeschen": self._a_dialog_loeschen,
             "gespraech.messung": self._a_gespraech_messung,
+            "verbund.messung": self._a_vb_messung,
+            "verbund.wissen_pruefen": self._a_vb_wissen_pruefen,
             "gespraech.berichtigen": self._a_gespraech_berichtigen,
             "leinwand.laden": self._a_lw_laden,
             "leinwand.nachrichten": self._a_lw_nachrichten,
@@ -1323,6 +1435,39 @@ class Controller:
     async def _a_vb_pruefen(self, ctx, params):
         namen = [str(params["name"])] if params.get("name") else list(self.cfg.verbund.partner)
         return [await self.verbund.pruefen(n) for n in namen]
+
+    def _keine_verbundpruefung(self) -> str | None:
+        if self.pause:
+            return "Das System ist pausiert"
+        if not self.llm.cfg.aktiv:
+            return "Das LLM ist abgeschaltet"
+        if self.erziehung.laeuft or self.schule.laeuft:
+            return "Der Geist wird gerade unterrichtet oder geprüft"
+        if self.approvals.anwesend():
+            return "Ein Mensch ist da – er hat Vorrang"
+        return None if self.erziehung.budget_frei() else "Das LLM-Kontingent dieser Stunde ist zur Hälfte verbraucht"
+
+    async def _a_vb_messung(self, ctx, params):
+        """Ziel 2: Stand je Kriterium und die letzten Prüffragen."""
+        return await asyncio.to_thread(self.verbundpruefung.stand)
+
+    async def _a_vb_wissen_pruefen(self, ctx, params):
+        """Von Hand: dem Geist jetzt einige Fragen stellen, deren Antwort nur ein Partner kennt (läuft im Hintergrund)."""
+        if self.verbundpruefung.laeuft:
+            raise RpcError(protocol.CONTROLLER_ERROR, "Es läuft schon eine Prüfung")
+        if self.pause or not self.llm.cfg.aktiv:
+            raise RpcError(protocol.CONTROLLER_ERROR, self._keine_verbundpruefung() or "")
+        if not self.abgleich.namen():
+            raise RpcError(protocol.CONTROLLER_ERROR, "Es gibt noch kein abgeglichenes Wissen eines Partners")
+
+        async def lauf():
+            try:
+                await self.verbundpruefung.pruefen()
+                self.verbundpruefung.fehler = ""
+            except Exception as exc:  # noqa: BLE001 – steht in der Anzeige
+                self.verbundpruefung.fehler = str(exc)[:300]
+        self._verbundlauf = asyncio.create_task(lauf(), name="verbundpruefung-von-hand")
+        return {"gestartet": True}
 
     async def _a_vb_schluessel(self, ctx, params):
         """Neuer zufälliger Schlüssel (64 Hex-Zeichen) – auf beiden Seiten beim jeweiligen Partner eintragen."""
@@ -1519,15 +1664,15 @@ class Controller:
         self._tasks.append(asyncio.create_task(laden(), name=f"modell-{name}"))
         return {"gestartet": name}
 
-    # Personen: Gesichtsdaten des Skripts „anwesenheit“ im geteilten Gedächtnis (gesicht:<id>)
+    # Personen: Gesichtsdaten des Skripts „anwesenheit“ im geteilten Gedächtnis (gesicht:<id>), dazu die der Partner
     async def _a_personen(self, ctx, params):
-        out = []
-        for k in self.store.mem_keys(SHARED, "gesicht:"):
-            p = self.store.mem_get(SHARED, k)
+        out, hier = [], self.store.mem_keys(SHARED, "gesicht:")
+        fremd = {k: p for p in self.abgleich.gesichter() if (k := f"gesicht:{p['id']}") not in hier}
+        for k, p in [*((k, self.store.mem_get(SHARED, k)) for k in hier), *fremd.items()]:
             if not isinstance(p, dict):
                 continue
             merkmale = p.get("merkmale")
-            out.append({"id": k.split(":", 1)[1], "name": str(p.get("name") or ""),
+            out.append({"id": k.split(":", 1)[1], "von": p.get("von", "") if k in fremd else "", "name": str(p.get("name") or ""),
                         "bild": p.get("bild") if isinstance(p.get("bild"), str) else "",
                         "erstellt": p.get("erstellt"), "zuletzt": p.get("zuletzt"),
                         "gesehen": p.get("gesehen") if isinstance(p.get("gesehen"), int) else 0,
@@ -1546,15 +1691,18 @@ class Controller:
     async def _a_person_benennen(self, ctx, params):
         key, p = self._gesicht(params)
         p["name"] = str(params.get("name") or "").strip()[:80]
-        p["benannt_von"] = "mensch"
+        p["benannt_von"], p["benannt"] = "mensch", time.time()
         self.store.mem_set(SHARED, key, p)
         return {"id": key.split(":", 1)[1], "name": p["name"]}
 
     async def _a_person_loeschen(self, ctx, params):
-        """Gesichtsdaten wirklich löschen (biometrische Daten – kein Archiv)."""
-        key, _ = self._gesicht(params)
-        self.store.mem_delete(SHARED, key)
-        return {"geloescht": key.split(":", 1)[1]}
+        """Gesichtsdaten wirklich löschen (biometrische Daten – kein Archiv), hier und bei allen Partnern."""
+        pid = str(params.get("id") or "")
+        if not GESICHT.match(f"gesicht:{pid}") or all(self.store.mem_get(ns, f"gesicht:{pid}") is None
+                                                     for ns in (SHARED, *self.abgleich.bereiche())):
+            raise RpcError(protocol.INVALID_PARAMS, f"Unbekannte Person: {pid}")
+        self.abgleich.gesicht_loeschen(pid)
+        return {"geloescht": pid}
 
     WEB_ABFRAGEN = frozenset({"controller.status", "events.recent", "script.logs", "geist.zustand", "geist.vorgaben", "dashboard.daten",
                               "dialog.verlauf", "freigabe.offen", "update.status", "audit.tail", "llm.verbrauch",
@@ -2306,7 +2454,7 @@ class Controller:
             self.sandbox._spawn(spaeter_schliessen())
         self.cfg.llm = new_llm
         self.cfg.llm_fallback = new_fb
-        self.internet.llm = self.erziehung.llm = self.schule.llm = self.llm   # nie den alten Dienst behalten
+        self.internet.llm = self.erziehung.llm = self.schule.llm = self.verbundpruefung.llm = self.llm   # nie den alten Dienst behalten
         listen_neu = list(new_inet.blocklisten) != list(self.cfg.internet.blocklisten)
         eingeschaltet = new_inet.aktiv and not self.cfg.internet.aktiv
         self.cfg.internet = new_inet

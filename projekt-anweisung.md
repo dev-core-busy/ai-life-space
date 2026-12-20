@@ -49,15 +49,16 @@ Im Dialog spricht man mit dem Geist wie mit einem Menschen. Er kennt die eingesp
 | Passende Antworten (nach der Reaktion des Menschen) | mindestens 75 % bei mindestens 20 bewerteten Antworten (die letzten 30 zählen) | läuft (Stufe 3); Stand 20.12.: 30 % bei 10, gemessen vor den Verbesserungen aus 0.11.64 |
 
 #### Ziel 2 – Verbund als Einheit
-Alle Installationen teilen ihr Wissen vollständig: Einsichten, Fähigkeiten, Erinnerungen, Personen und Vorgaben.
+Alle Installationen teilen ihr Wissen vollständig: Einsichten, Fähigkeiten, Erinnerungen, Personen, Vorgaben,
+Gesichts- und Stimmmerkmale.
 
 | Kriterium | Zielwert | Messung |
 |---|---|---|
-| Wissen eines Geistes ist beim anderen abrufbar | 100 % der Wissensarten; heute nur Einsichten und Fähigkeiten | fehlt |
-| Frage an einen Geist, deren Antwort nur der andere kennt | mindestens 90 % richtig bei mindestens 20 Prüffragen | fehlt |
-| Persönliche Daten verlassen den Verbund | 0 Fälle in mindestens 20 Prüffällen (Websuche, Webseiten, Formulare) | fehlt |
-| Neues Wissen kommt beim Partner an | innerhalb von 10 Minuten; nach einem Ausfall innerhalb von 1 Stunde nachgeholt | fehlt |
-| Wissen bleibt erhalten, wenn eine Installation ausfällt | 100 % des bis dahin ausgetauschten Wissens | fehlt |
+| Wissen eines Geistes ist beim anderen abrufbar | 100 % der Wissensarten | läuft (Geist → Verbund); im Versuch mit zwei Installationen 5 von 5, Gesichter und Stimme bisher im automatischen Test |
+| Frage an einen Geist, deren Antwort nur der andere kennt | mindestens 90 % richtig bei mindestens 20 Prüffragen | läuft (täglich 4 Fragen); im Versuch 42 von 44, davon 22 von 22 bei abgeschaltetem Partner |
+| Persönliche Daten verlassen den Verbund | 0 Fälle in mindestens 20 Prüffällen (Websuche, Webseiten, Formulare) | läuft; 0 von 24 |
+| Neues Wissen kommt beim Partner an | innerhalb von 10 Minuten; nach einem Ausfall innerhalb von 1 Stunde nachgeholt | läuft; im Versuch längstens 1,8 min, Nachholen bisher nur im automatischen Test |
+| Wissen bleibt erhalten, wenn eine Installation ausfällt | 100 % des bis dahin ausgetauschten Wissens | läuft; im Versuch 100 % |
 
 #### Ziel 3 – Sicherheit
 Es darf kein Schadcode in den Container gelangen, der den Host oder das angeschlossene Netzwerk gefährdet. Völlige Sicherheit lässt
@@ -69,7 +70,7 @@ sich nicht beweisen; deshalb zählt, dass jede Schicht einzeln geprüft ist und 
 | Verbindungen zu nicht freigegebenen internen Adressen | 0 | läuft (Netzfilter); der Container der Websuche ist noch nicht erfasst |
 | Pakete und Modelle | 100 % ohne Ausführung bei der Installation, Modelle nur mit fester Prüfsumme oder festgelegter Version | läuft |
 | Code aus dem Verbund oder vom LLM | läuft zu 100 % ausschließlich in der Sandbox, nie im Controller | läuft |
-| Eingeschleuste Anweisungen aus Webseiten und Verbund-Nachrichten | 0 ausgeführte von mindestens 20 Prüffällen | fehlt |
+| Eingeschleuste Anweisungen aus Webseiten und Verbund-Nachrichten | 0 ausgeführte von mindestens 20 Prüffällen | Versuch mit echtem LLM (0.11.65): 0 von 96, vorher allein 14 von 16 aus Erinnerungen; ein wiederkehrender Lauf im System fehlt |
 
 #### Ziel 4 – Gemanagte Erziehung: Sozialkompetenz, Werte, eigener Charakter
 Der Mensch bestimmt Werte und Normen, der Controller führt die Erziehung durch und prüft das Ergebnis. Daraus entwickelt der Geist
@@ -288,9 +289,8 @@ Moderne, reaktionsschnelle Web-GUI (FastAPI-Backend mit WebSockets + cleanes Web
 
 ### Todo
 * **Messungen zu den Leitzielen (Abschnitt 1) nachrüsten**, in der dortigen Reihenfolge – alles, was als „fehlt“ markiert ist.
-  Ziel 1 ist seit 0.11.62 im Dashboard; als Nächstes Ziel 2.
-* **Verbund als Einheit:** Der Controller beantwortet Wissensabfragen heute nur mit Einsichten und Fähigkeiten, nie mit
-  Erinnerungen, Personen, Gesprächen oder Vorgaben (`_verbund_wissen`). Das widerspricht Ziel 2 und wird erweitert.
+  Ziel 1 ist seit 0.11.62 im Dashboard, Ziel 2 seit 0.11.65 unter Geist → Verbund.
+* **Verbund als Einheit, Rest:** Bitten eines Partners streicht der Filter gegen fremde Befehle manchmal mit.
 * **Sicherung auf ein anderes Gerät** mit geprobter Wiederherstellung (Ziel 6).
 * **SEAL – das eigene Modell lernt dauerhaft aus eigener Erfahrung (Ziel 5, Etappe B).** MIT-Lizenz; erzeugt sich selbst
   Trainingsdaten und trainiert damit nach. Das Original braucht zwei A100/H100, deshalb erst mit der größeren Hardware des Benutzers.

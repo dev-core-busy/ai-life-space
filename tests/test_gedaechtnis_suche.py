@@ -53,7 +53,7 @@ def test_erinnere_haelt_platz_fuer_alte_relevante(monkeypatch):
                                                                "erstellt": jetzt - 4 * 86400, "wichtigkeit": 5}})
     gesucht = {}
 
-    def suche(anfrage, limit=10, geteilt=False, praefix="", semantisch=False):
+    def suche(anfrage, limit=10, geteilt=False, praefix="", semantisch=False, verbund=False):
         gesucht["praefix"] = praefix
         return treffer
     monkeypatch.setattr(kg.memory, "search", suche)

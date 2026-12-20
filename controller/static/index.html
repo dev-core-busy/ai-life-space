@@ -468,7 +468,8 @@
     <div class="panel" id="p-personen" data-menue="Personen">
       <h2>Personen (Kamera)</h2>
       <div class="muted">Gesichter, die das Skript <span class="mono">anwesenheit</span> ohne LLM erkannt hat. Namen vergibst du hier
-        oder der Geist im Gespräch („Ich bin …“). Löschen entfernt die Gesichtsdaten endgültig.</div>
+        oder der Geist im Gespräch („Ich bin …“). Gesichter verbundener Geister erscheinen mit deren Namen; sie werden hier ebenso erkannt.
+        Löschen entfernt die Gesichtsdaten endgültig, auch bei den verbundenen Geistern.</div>
       <div id="g-anwesend" style="margin-top:8px"></div>
       <div id="g-personen" style="display:flex;flex-wrap:wrap;gap:12px;margin-top:10px"></div>
     </div>
@@ -599,6 +600,12 @@
       <div class="muted">Gespräche und Wissensabfragen mit verbundenen Installationen. Die Geister schreiben sich selbst; je
         Gesprächsfaden und Stunde gelten Grenzen (Konfiguration → Verbund). Einschalten und Ausschalten über das Symbol in der Kopfzeile.</div>
       <div id="vb-partner-stand" style="margin-top:8px"></div>
+      <details class="eintrag" id="vb-messung" style="margin-top:10px"><summary>Ziel 2: Der Verbund als Einheit <span class="muted" id="vb-messung-kurz"></span></summary>
+        <table style="margin-top:6px"><thead><tr><th>Kriterium</th><th>Stand</th><th>Ziel</th><th>Messungen</th><th></th></tr></thead><tbody id="vbm-kriterien"></tbody></table>
+        <div class="muted" id="vbm-hinweis" style="margin-top:8px"></div>
+        <table style="margin-top:10px"><thead><tr><th>Wissen hier</th><th>Erinnerungen</th><th>Einsichten</th><th>Personen</th><th>Vorgaben</th><th>Fähigkeiten</th><th>Gesichter</th><th>Stimme</th><th>Stand</th></tr></thead><tbody id="vbm-arten"></tbody></table>
+        <div class="row" style="margin-top:10px"><button class="btn" id="vbm-fragen" title="Der Controller wählt Erinnerungen eines anderen Geistes, die es hier nicht gibt, und fragt den Geist danach. Dauert einige Minuten und kostet LLM-Tokens.">Jetzt 4 Fragen stellen</button></div>
+        <details class="eintrag" style="margin-top:8px"><summary>Letzte Prüffragen</summary><table><tbody id="vbm-liste"></tbody></table></details></details>
       <div class="row" style="margin-top:8px"><label class="row" style="gap:6px">Partner
         <select id="vb-filter"><option value="">alle</option></select></label>
         <label class="row" style="gap:6px;cursor:pointer"><input type="checkbox" id="vb-wissen"> auch Wissensabfragen außerhalb von Gesprächen</label></div>
@@ -1083,7 +1090,7 @@ let state = null, logName = null;
 const ANMELDUNG = fetch("/api/anmeldung").then(r => r.json()).catch(() => ({}));
 let NUR_LESEN = false;
 const SCHREIB_KNOEPFE = ["g-entw-pruefen", "g-erz-start", "ob-kritik", "g-vorgaben-pruefen", "in-check", "in-update",
-  "nl-mount", "nl-umount", "up-check", "vb-schluessel", "ger-trennen", "hw-ton", "hw-ton-stopp", "hw-stt-cert",
+  "nl-mount", "nl-umount", "up-check", "vb-schluessel", "vbm-fragen", "ger-trennen", "hw-ton", "hw-ton-stopp", "hw-stt-cert",
   "hw-tts-test", "hw-vision-test"];
 ANMELDUNG.then(a => {
   if (a.rolle !== "gast") return gastStand(a);
@@ -1833,10 +1840,7 @@ async function loadDashboard() {
 async function loadGespraechMessung() {
   const m = await rpc("gespraech.messung").catch(() => null);
   if (!m) return;
-  const urteil = k => k.erfuellt === true ? '<b style="color:var(--st-gut)">✓ erreicht</b>'
-    : k.erfuellt === false ? '<b style="color:var(--st-krit)">✗ nicht erreicht</b>' : '<span class="muted">noch offen</span>';
-  $("#gm-kriterien").innerHTML = m.kriterien.map(k => `<tr><td>${esc(k.name)}</td><td><b>${esc(k.stand)}</b></td><td class="muted">${esc(k.ziel)}</td>
-    <td class="muted">${esc(k.anzahl)}${k.anzahl < k.mindestens ? ` von ${esc(k.mindestens)}` : ""}</td><td>${urteil(k)}</td></tr>`).join("");
+  $("#gm-kriterien").innerHTML = messZeilen(m.kriterien);
   $("#gm-luecken").textContent = m.luecken ? `Verbindung ${m.luecken}-mal abgerissen und überbrückt, längste Lücke ${zahl(m.luecke_laengste_s)} s.` : "Kein Verbindungsabriss während eines Gesprächs.";
   $("#gm-stimmen").innerHTML = m.stimmen.map(s => {
     const ich = s.wahr ?? s.ich;
@@ -2144,7 +2148,7 @@ const HINWEISE = {
     min_sprache_ms: "Kürzere Geräusche werden verworfen, bevor die Spracherkennung läuft. Länger = Klopfen und Husten werden ignoriert, kurze Antworten wie „ja“ aber eher auch.",
     max_aeusserung_s: "Danach wird eine Äußerung auch ohne Pause beendet und erkannt. Das schützt vor Dauergeräuschen wie Radio oder Lüfter, die nie als Stille gelten.",
     weckwort_aehnlichkeit: "Wie ähnlich ein gehörtes Wort dem Weckwort klingen muss, damit es zählt. Niedriger = das Weckwort wird auch undeutlich erkannt, aber ähnlich klingende Wörter lösen eher aus.",
-    "#st-lernen": "Du liest einmal einen kurzen Text vor, etwa 25 Sekunden. Gespeichert wird nur ein Zahlenprofil deiner Stimme auf diesem Rechner, nicht die Aufnahme.",
+    "#st-lernen": "Du liest einmal einen kurzen Text vor, etwa 25 Sekunden. Gespeichert wird nur ein Zahlenprofil deiner Stimme, nicht die Aufnahme. Verbundene Geister bekommen es ebenfalls und erkennen dich dann auch.",
     "#st-test": "Zeigt zu jeder Äußerung, ob sie als deine Stimme zählt und wie ähnlich sie ist. Der Geist antwortet während des Tests nicht.",
     "#ww-test": "Hört einmal zu und zeigt, ob und wie ähnlich das gesprochene Weckwort erkannt wurde. Der Geist antwortet während des Tests nicht, damit nichts doppelt ausgelöst wird.",
     gespraech_nachlauf_s: "So lange nach einer gesprochenen Antwort des Geistes darfst du ohne Weckwort weitersprechen. Läuft Radio im Hintergrund, kann es in dieser Zeit als Folgefrage durchrutschen.",
@@ -2821,9 +2825,10 @@ async function loadPersonen() {
     : '<span class="badge">niemand da</span>';
   $("#g-personen").innerHTML = (r.personen || []).map(p => `<div style="width:150px;border:1px solid var(--line);border-radius:8px;padding:8px">
       ${p.bild ? `<img src="data:image/jpeg;base64,${esc(p.bild)}" alt="" style="width:100%;border-radius:6px;display:block">` : ""}
-      <input data-person="${esc(p.id)}" value="${esc(p.name)}" placeholder="Name …" style="width:100%;margin-top:6px">
-      <div class="muted" style="font-size:11px;margin-top:4px">${esc(p.id)} · ${esc(p.gesehen)}× gesehen · ${esc(p.proben)} Proben<br>zuletzt ${fmtTime(p.zuletzt)}</div>
-      <div class="row" style="margin-top:4px"><button class="btn" data-person-speichern="${esc(p.id)}">Speichern</button>
+      <input data-person="${esc(p.id)}" value="${esc(p.name)}" placeholder="Name …" style="width:100%;margin-top:6px"${p.von ? " readonly" : ""}>
+      <div class="muted" style="font-size:11px;margin-top:4px">${esc(p.id)} · ${p.von ? `von ${esc(p.von)} · ${esc(p.proben)} Proben<br>hier noch nicht gesehen`
+        : `${esc(p.gesehen)}× gesehen · ${esc(p.proben)} Proben<br>zuletzt ${fmtTime(p.zuletzt)}`}</div>
+      <div class="row" style="margin-top:4px">${p.von ? "" : `<button class="btn" data-person-speichern="${esc(p.id)}">Speichern</button>`}
         <button class="btn" data-person-loeschen="${esc(p.id)}" title="Gesichtsdaten endgültig löschen">Löschen</button></div></div>`).join("")
     || '<span class="muted">Noch keine Gesichter gespeichert.</span>';
 }
@@ -2832,7 +2837,7 @@ $("#g-personen").addEventListener("click", async ev => {
   if (s) {
     const id = s.dataset.personSpeichern, name = $(`input[data-person="${CSS.escape(id)}"]`).value.trim();
     if (await act(() => rpc("personen.benennen", {id, name}), "Name gespeichert")) loadPersonen();
-  } else if (l && confirm("Gesichtsdaten dieser Person endgültig löschen?")) {
+  } else if (l && confirm("Gesichtsdaten dieser Person endgültig löschen? Sie verschwinden auch bei den verbundenen Geistern.")) {
     if (await act(() => rpc("personen.loeschen", {id: l.dataset.personLoeschen}), "Gelöscht")) loadPersonen();
   }
 });
@@ -2858,11 +2863,35 @@ function vbThema(text) {                              // erster Satz der Eröffn
   const satz = t.match(/^.{12,}?[.!?](\s|$)/);
   return (satz ? satz[0] : t).trim();
 }
+const messUrteil = k => k.erfuellt === true ? '<b style="color:var(--st-gut)">✓ erreicht</b>'
+  : k.erfuellt === false ? '<b style="color:var(--st-krit)">✗ nicht erreicht</b>' : '<span class="muted">noch offen</span>';
+const messZeilen = liste => liste.map(k => `<tr><td>${esc(k.name)}</td><td><b>${esc(k.stand)}</b></td><td class="muted">${esc(k.ziel)}</td>
+    <td class="muted">${esc(k.anzahl)}${k.anzahl < k.mindestens ? ` von ${esc(k.mindestens)}` : ""}</td><td>${messUrteil(k)}</td></tr>`).join("");
+async function loadVerbundMessung(partner) {
+  const m = await rpc("verbund.messung").catch(() => null);
+  if (!m) return;
+  $("#vb-messung-kurz").textContent = `– ${m.kriterien.filter(k => k.erfuellt === true).length} von ${m.kriterien.length} Kriterien erreicht`;
+  $("#vbm-kriterien").innerHTML = messZeilen(m.kriterien);
+  $("#vbm-hinweis").textContent = [m.gesperrt ? `${m.gesperrt} ${m.gesperrt === 1 ? "Abruf" : "Abrufe"} mit Persönlichem in 30 Tagen gesperrt.` : "Bisher wollte kein Abruf Persönliches mitnehmen.",
+    m.durchgelassen.length ? `Durchgelassen: ${m.durchgelassen.join(", ")}.` : "", m.laeuft ? "Prüffragen laufen gerade …" : "", m.fehler].filter(Boolean).join(" ");
+  $("#vbm-arten").innerHTML = partner.filter(p => p.abgleich).map(p => {
+    const a = p.abgleich, z = x => `<td>${esc(x.da)}${x.da < x.gesamt ? ` <span class="muted">von ${esc(x.gesamt)}</span>` : ""}</td>`;
+    const stand = a.fehler ? `<span class="badge err" title="${esc(a.fehler)}">Fehler</span>` : a.abgeglichen ? fmtTime(a.abgeglichen) : "läuft zum ersten Mal";
+    const er = a.partner_fehlt == null ? "" : a.partner_fehlt ? ` · ${esc(p.name)} fehlen ${esc(a.partner_fehlt)} von hier` : ` · ${esc(p.name)} hat alles von hier`;
+    return `<tr><td>${esc(p.name)}</td>${["erinnerungen", "einsichten", "personen", "vorgaben", "faehigkeiten", "gesichter", "stimme"].map(x => z(a.arten[x])).join("")}<td class="muted">${stand}${er}</td></tr>`; }).join("")
+    || '<tr><td colspan="9" class="muted">Noch nichts abgeglichen – das beginnt von selbst, sobald ein Partner mit derselben Version erreichbar ist.</td></tr>';
+  $("#vbm-liste").innerHTML = m.fragen.map(f => `<tr><td style="white-space:nowrap">${fmtTime(f.ts)}</td><td class="umbruch"><b>${esc(f.frage)}</b><br>
+      <span class="muted">Weiß ${esc(f.partner)}: ${esc(f.erwartet)}</span><br>${esc(f.antwort)}</td><td>${f.richtig ? "✓" : "✗"}</td></tr>`).join("")
+    || '<tr><td class="muted">Noch keine – der Controller fragt einmal am Tag, wenn niemand da ist.</td></tr>';
+}
+$("#vbm-fragen").onclick = async () => { if (await act(() => rpc("verbund.wissen_pruefen"), "Prüffragen gestartet – das dauert einige Minuten")) loadVerbund(); };
+$("#vb-messung").addEventListener("toggle", ev => { if (ev.target.id === "vb-messung" && ev.target.open) loadVerbundMessung((state?.verbund || {}).partner || []); });
 async function loadVerbund() {
   const suche = $("#g-suche").value.trim();
   const [st, verlauf] = await Promise.all([act(() => rpc("verbund.status")),
                                            act(() => rpc("verbund.verlauf", {limit: suche ? 2000 : 300}))]);
   if (!st || !verlauf || suche !== $("#g-suche").value.trim()) return;
+  loadVerbundMessung(st.partner || []);
   const sel = $("#vb-filter"), gewaehlt = sel.value;
   const namen = [...new Set([...(st.partner || []).map(p => p.name), ...verlauf.map(e => e.partner)])];
   const optionen = `<option value="">alle</option>` + namen.map(n => `<option>${esc(n)}</option>`).join("");
@@ -3419,7 +3448,7 @@ function stZeigen() {
   $("#st-test").hidden = $("#st-weg").hidden = !s.eingerichtet;
   $("#st-lernen").textContent = s.eingerichtet ? "Neu einsprechen" : "Stimme einsprechen";
   if (!stLaeuft) $("#st-status").textContent = s.fehler ? s.fehler : s.eingerichtet
-    ? `Eingesprochen am ${new Date(s.angelegt * 1000).toLocaleString("de-DE", {dateStyle: "short", timeStyle: "short"})}${s.wirkt ? " – es zählt nur diese Stimme" : " – zurzeit ausgeschaltet"}`
+    ? `Eingesprochen${s.von ? ` bei ${s.von}` : ""} am ${new Date(s.angelegt * 1000).toLocaleString("de-DE", {dateStyle: "short", timeStyle: "short"})}${s.wirkt ? " – es zählt nur diese Stimme" : " – zurzeit ausgeschaltet"}`
     : "Noch nicht eingesprochen – das Mikrofon hört auf alle Stimmen.";
 }
 $("#st-lernen").onclick = async () => {
@@ -3461,7 +3490,7 @@ $("#st-test").onclick = async () => {
   stLaeuft = false; $("#st-lernen").disabled = false; $("#st-test").textContent = "Live testen"; stZeigen();
 };
 $("#st-weg").onclick = async () => {
-  if (!confirm("Stimmprofil löschen? Danach hört das Mikrofon wieder auf alle Stimmen.")) return;
+  if (!confirm("Stimmprofil löschen? Danach hört das Mikrofon hier wieder auf alle Stimmen. Ein bei einem anderen Geist eingesprochenes Profil löschst du dort.")) return;
   await act(() => rpc("stimme.loeschen"), "Stimmprofil gelöscht");
   if (state) state.hardware = await rpc("hardware.status").catch(() => state.hardware);
   $("#st-ergebnis").textContent = ""; stZeigen();

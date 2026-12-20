@@ -157,7 +157,50 @@ def test_profil_anlegen_pruefen_loeschen(hub, tmp_path):
         datei.write_text(datei.read_text().replace(KATALOG[MODELL][0].sha256, "anderes-modell"))
         assert not Sprecher(hub.modelle, datei).eingerichtet             # Profil eines anderen Modells passt nicht
         hub.stimme_loeschen()
-        assert not datei.exists() and not hub.nur_meine() and hub.mikrofon.ist_meine is None
+        assert set(json.loads(datei.read_text())) == {"geloescht"} and not hub.nur_meine() and hub.mikrofon.ist_meine is None
+        assert not Sprecher(hub.modelle, datei).eingerichtet
+    asyncio.run(go())
+
+
+def test_stimme_vom_partner_gilt_nur_ohne_eigene(hub, monkeypatch):
+    def profil(von, angelegt, **k):
+        return {"vektor": [1.0] * 192, "modell": KATALOG[MODELL][0].sha256, "angelegt": angelegt, "sprache_s": 12.0, "von": von, **k}
+
+    async def go():
+        geladen = []
+
+        async def sicherstellen(name):
+            geladen.append(name)
+            if len(geladen) == 1:
+                raise OSError("kein Netz")
+        monkeypatch.setattr(hub.modelle, "sicherstellen", sicherstellen)
+        s = hub.sprecher
+        await hub.stimme_vom_verbund([profil("ARIS", 100.0, modell="anderes")])
+        assert not s.eingerichtet and not geladen                       # Profil eines anderen Modells
+        await hub.stimme_vom_verbund([profil("ARIS", 100.0)])
+        assert not s.eingerichtet and hub.mikrofon.ist_meine is None    # ohne Modell würde nichts mehr durchgelassen
+        await hub.stimme_vom_verbund([profil("ARIS", 100.0)])
+        assert hub.nur_meine() and hub.mikrofon.ist_meine and s.status()["von"] == "ARIS"
+        assert s.eigenes() is None and not s.datei.exists()             # geht nicht als eigenes zurück
+        await hub._utterance(ton(FREMD, 3))
+        assert not hub.gehoert
+        await hub._utterance(ton(ICH, 2))
+        assert transkripte(hub) == ["Wie spät ist es?"]
+        # Hier gelöscht: kommt nicht wieder, erst ein neu eingesprochenes
+        hub.stimme_loeschen()
+        await hub.stimme_vom_verbund([profil("ARIS", 100.0)])
+        assert not hub.nur_meine()
+        neu = Sprecher(hub.modelle, s.datei)
+        neu.__class__ = FakeSprecher
+        assert not await neu.vom_verbund([profil("ARIS", 100.0)]) and await neu.vom_verbund([profil("ARIS", 9e12)])
+        await hub.stimme_vom_verbund([profil("ARIS", 9e12)])
+        assert hub.nur_meine()
+        await hub.stimme_vom_verbund([])                                # beim Partner gelöscht
+        assert not hub.nur_meine() and hub.mikrofon.ist_meine is None
+        # Selbst eingesprochen geht vor
+        await einsprechen(hub)
+        await hub.stimme_vom_verbund([profil("ARIS", 9e12)])
+        assert s.eigenes() and s.status()["von"] == ""
     asyncio.run(go())
 
 

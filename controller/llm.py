@@ -22,6 +22,7 @@ import re
 import ssl
 import time
 from collections import deque
+from contextvars import ContextVar
 from typing import Awaitable, Callable
 
 import httpx
@@ -29,6 +30,9 @@ import httpx
 from . import netz
 from .config import TEMPERATURE_AUTO, LLMConfig, LLMLimits
 from .nutzung import Nutzung
+
+# Dieser Aufruf ist ein Urteil, keine Formulierung: Temperatur 0 statt der eingestellten (gilt je Aufruf, nicht für das Modell)
+GENAU: ContextVar[bool] = ContextVar("llm_genau", default=False)
 
 log = logging.getLogger(__name__)
 
@@ -543,8 +547,8 @@ class LLMBackend:
         extras = {}
         if (effort := "off" if denken is False else self.cfg.reasoning_effort):
             extras["output_config"] = {"effort": _ANTHROPIC_EFFORT[effort]}
-        if self.cfg.temperature != TEMPERATURE_AUTO:
-            extras["temperature"] = self.cfg.temperature
+        if (temperatur := self._temperatur()) is not None:
+            extras["temperature"] = temperatur
 
         async def run(extra: dict):
             body = {"extra_body": extra} if extra else {}
@@ -579,6 +583,9 @@ class LLMBackend:
         return from_anthropic(final)
 
     # -- OpenAI-kompatibel (auch OpenRouter, Gemini) ------------------------
+    def _temperatur(self) -> float | None:
+        return 0.0 if GENAU.get() else None if self.cfg.temperature == TEMPERATURE_AUTO else self.cfg.temperature
+
     def _apply_reasoning(self, body: dict, denken: bool | None = None):
         """Denktiefe der Konfiguration; ``denken=False`` schaltet das Denken für diesen Aufruf ab.
 
@@ -604,8 +611,8 @@ class LLMBackend:
             omsgs, otools = to_openai(messages, tools, self.cfg.system_prompt)
         body = {"model": self.model, "messages": omsgs, "max_tokens": max_tokens,
                 "stream": True, "stream_options": {"include_usage": True}}
-        if self.cfg.temperature != TEMPERATURE_AUTO:
-            body["temperature"] = self.cfg.temperature
+        if (temperatur := self._temperatur()) is not None:
+            body["temperature"] = temperatur
         self._apply_reasoning(body, denken)
         if otools:
             body["tools"] = otools
@@ -763,19 +770,23 @@ class LLMService:
 
     async def chat(self, messages, tools=None, max_tokens=None, on_delta: OnDelta = None, *,
                    vorrang: bool = False, wer: str | None = None, denken: bool | None = None,
-                   sofort: bool = False, anteil: float | None = None) -> dict:
+                   sofort: bool = False, anteil: float | None = None, genau: bool = False) -> dict:
         """``vorrang``: ein Mensch wartet auf das Ergebnis – darf die für Gespräche reservierten Limits nutzen.
         ``wer``: Aufrufer für die Anzeige in der Kopfzeile. ``denken=False``: ohne stilles Nachdenken antworten
         (Gespräch: erster Satz nach 0,2 statt 4 s). ``sofort``: Ein Mensch wartet JETZT – Hintergrundarbeit tritt
         zurück (beginnt später, auf einem belegten Server wird sie angehalten und danach wiederholt). ``anteil``: so viel
-        der Limits darf dieser Hintergrundaufruf nutzen (Standard ``HINTERGRUND_ANTEIL``)."""
+        der Limits darf dieser Hintergrundaufruf nutzen (Standard ``HINTERGRUND_ANTEIL``). ``genau``: Temperatur 0."""
         if not self.cfg.aktiv:
             raise LLMError("Das LLM ist abgeschaltet (Schalter in der Kopfzeile der Oberfläche)")
         messages = validate_messages(messages)
         tools = validate_tools(tools)
         with self.nutzung.lauf(wer, "im Gespräch" if vorrang else ""):
             args = (messages, tools, max_tokens, on_delta, vorrang, denken, anteil)
-            return await (self._mit_vortritt(*args) if sofort else self._im_hintergrund(*args))
+            marke = GENAU.set(genau)
+            try:
+                return await (self._mit_vortritt(*args) if sofort else self._im_hintergrund(*args))
+            finally:
+                GENAU.reset(marke)
 
     async def _mit_vortritt(self, *args) -> dict:
         state = {"streamed": False}

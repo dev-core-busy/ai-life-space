@@ -56,7 +56,7 @@ def reflektiere(anlass: str):
         return
     belege = []
     for f in fragen[:3]:
-        for e in kg.erinnere(str(f), 4):
+        for e in kg.erinnere(str(f), 4, verbund=False):      # Einsichten entstehen aus Eigenem
             belege.append(f"[{e['key']}] {e['text'][:250]}")
     vorhandene = kg.einsichten(15)
     ops = kg.frage_json(

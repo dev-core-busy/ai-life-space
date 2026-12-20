@@ -12,6 +12,9 @@
 * Methoden der Gegenseite: ``hallo`` (Erreichbarkeit), ``nachricht`` (Gespräch der Geister, wird als
   ``verbund.nachricht`` vom Controller veröffentlicht), ``wissen`` (Einsichten, Fähigkeiten, Code einer
   Fähigkeit – beantwortet der Controller aus dem geteilten Gedächtnis, ohne den Geist zu stören).
+* ``abgleich`` (``abgleich.py``): alle zwei Minuten holt jede Seite, was die andere neu weiß – alles, auch Persönliches. Die
+  Verbundenen sind eine Einheit; nach außen geht Persönliches nie (``privat.py``). Wissensabfragen beantwortet danach die
+  eigene Kopie, auch wenn der Partner gerade aus ist.
 * Schutz vor Rückkopplung zweier LLMs: Gesprächsfäden haben höchstens ``runden_max`` Nachrichten, je Partner
   und Richtung gelten ``nachrichten_pro_stunde`` bzw. ``abfragen_pro_stunde``. Fäden und Runden setzt der
   Controller (über ``antwort_auf``), nicht das Skript.
@@ -37,6 +40,7 @@ from lifespace.kognition import lesbar
 
 from . import netz
 from .nutzung import kurz
+from .store import StoreError
 
 log = logging.getLogger("verbund")
 
@@ -51,7 +55,10 @@ PRUEF_ABSTAND_S = 60
 GENUTZT_S = 4                  # so lange zeigt die Oberfläche eine Übertragung (Live-Status alle 2 s)
 GESPRAECH_S = 180              # so lange gilt ein offener Faden ohne neue Nachricht als laufendes Gespräch
 TIMEOUT_S = 30.0
-WISSEN_ARTEN = ("einsichten", "faehigkeiten", "faehigkeit")
+WISSEN_ARTEN = ("einsichten", "faehigkeiten", "faehigkeit", "erinnerungen", "personen", "vorgaben")
+WISSEN_NAMEN = {"einsichten": "Einsichten", "faehigkeiten": "Fähigkeiten", "erinnerungen": "Erinnerungen", "personen": "Personen",
+                "vorgaben": "Vorgaben"}
+ABGLEICHE_PRO_STUNDE = 1500    # Anfragen je Partner: alle zwei Minuten eine, beim ersten Mal oder nach einem Ausfall viele
 FAEHIGKEIT_MUSTER = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
 CODE_MAX = 64 * 1024
 PFAD = "/api/verbund"
@@ -169,13 +176,16 @@ class Verbund:
 
     def __init__(self, cfg, store, publish: Callable[[str, dict], Awaitable], *,
                  wissen: Callable[[str, dict], dict] | None = None, ist_pausiert: Callable[[], bool] = lambda: False,
-                 version: str = "", transport: httpx.AsyncBaseTransport | None = None):
+                 version: str = "", transport: httpx.AsyncBaseTransport | None = None, abgleich=None,
+                 nach_abgleich: Callable[[], Awaitable] | None = None):
         self.cfg = cfg
         self.store = store
         self.publish = publish
         self.wissen = wissen or (lambda art, daten: {})
         self.ist_pausiert = ist_pausiert
         self.version = version
+        self.abgleich = abgleich                 # Abgleich (abgleich.py) oder None
+        self.nach_abgleich = nach_abgleich
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
         self._einmal: dict[str, float] = {}
@@ -224,6 +234,7 @@ class Verbund:
                             "erreichbar": st.get("erreichbar"), "fehler": st.get("fehler", ""),
                             "geprueft": st.get("geprueft"), "kontakt": st.get("kontakt"),
                             "gegenstelle": st.get("gegenstelle"),
+                            "abgleich": self.abgleich.status(n) if self.abgleich else None,
                             "nachrichten_stunde": {"aus": self._grenze.stand((n.lower(), "nachricht", "aus")),
                                                    "ein": self._grenze.stand((n.lower(), "nachricht", "ein"))}})
         return {"aktiv": self.vc.aktiv, "name": self.name, "genutzt": jetzt < self.genutzt_bis,
@@ -324,7 +335,8 @@ class Verbund:
         except VerbundFehler as exc:
             return {"name": an, "erreichbar": False, "fehler": str(exc)}
         n = self.partner(an)[0]
-        gegenstelle = {"name": str(erg.get("name") or "")[:40], "version": str(erg.get("version") or "")[:40]}
+        gegenstelle = {"name": str(erg.get("name") or "")[:40], "version": str(erg.get("version") or "")[:40],
+                       "abgleich": erg.get("abgleich") is True}
         self._merke(n, gegenstelle=gegenstelle)
         return {"name": n, "erreichbar": True, "fehler": "", "gegenstelle": gegenstelle}
 
@@ -335,10 +347,26 @@ class Verbund:
                 if self.vc.aktiv and self.name and not self.ist_pausiert():
                     for n, p in list(self.vc.partner.items()):
                         if p.erlaubt and p.url and p.schluessel:
-                            await self.pruefen(n)
+                            erg = await self.pruefen(n)
+                            if self.abgleich:
+                                self.abgleich.erreichbar(n, erg["erreichbar"])
+                                if (erg.get("gegenstelle") or {}).get("abgleich") and self.abgleich.faellig(n):
+                                    await self.abgleichen(n)
+                                    if self.nach_abgleich:
+                                        await self.nach_abgleich()
             except Exception:  # noqa: BLE001 – die Prüfung darf nie enden
                 log.exception("Verbund-Prüfung")
             await asyncio.sleep(PRUEF_ABSTAND_S)
+
+    async def abgleichen(self, an: str) -> dict:
+        """Alles Neue eines Partners holen. Ein Fehler steht danach in dessen Stand, der nächste Versuch folgt von selbst."""
+        name, _ = self._bereit(an)
+        try:
+            return await self.abgleich.holen(name, lambda daten: self.anfrage(name, "abgleich", daten))
+        except (VerbundFehler, ValueError, StoreError) as exc:
+            self.abgleich.stand[name.lower()]["fehler"] = str(exc)[:300]
+            log.warning("Abgleich mit %s: %s", name, exc)
+            return dict(self.abgleich.stand[name.lower()])
 
     async def senden(self, an: str, text, antwort_auf: str | None = None, ende: bool = False, von: str = "") -> dict:
         """Nachricht an einen anderen Geist. Mit ``antwort_auf`` (ID einer empfangenen Nachricht) gehört sie zu deren
@@ -381,10 +409,13 @@ class Verbund:
         faden = _faden_id(faden)
         if art not in WISSEN_ARTEN:
             raise VerbundFehler(f"Unbekannte Art {art!r} (erlaubt: {', '.join(WISSEN_ARTEN)})")
-        self._grenze_pruefen(partner, "wissen", "aus")
-        self._benutzt(f"Wissensabfrage an {partner}")
-        erg = await self.anfrage(partner, "wissen", {"art": art, "suche": str(suche or "")[:200], "name": str(name or "")[:41],
-                                                     **({"faden": faden} if faden else {})})
+        daten = {"art": art, "suche": str(suche or "")[:200], "name": str(name or "")[:41], **({"faden": faden} if faden else {})}
+        if self.abgleich and (self.store.zeiger(partner) or {}).get("abgeglichen"):
+            erg = await asyncio.to_thread(self.wissen, art, {**daten, "von": partner})        # aus der eigenen Kopie
+        else:
+            self._grenze_pruefen(partner, "wissen", "aus")
+            self._benutzt(f"Wissensabfrage an {partner}")
+            erg = await self.anfrage(partner, "wissen", daten)
         self.store.verbund_add({"id": neue_id(), "ts": time.time(), "richtung": "aus", "partner": partner, "art": "wissen",
                                 "text": _wissen_text(art, suche, name, erg), "faden": faden})
         return erg
@@ -433,7 +464,14 @@ class Verbund:
         self._merke(name, erreichbar=True, kontakt=jetzt)
         try:
             if methode == "hallo":
-                ergebnis = {"name": self.name, "version": self.version, "runden_max": self.vc.runden_max}
+                ergebnis = {"name": self.name, "version": self.version, "runden_max": self.vc.runden_max,
+                            "abgleich": self.abgleich is not None}
+            elif methode == "abgleich" and self.abgleich:
+                schluessel = (name.lower(), "abgleich", "ein")
+                if not self._grenze.frei(schluessel, ABGLEICHE_PRO_STUNDE):
+                    raise VerbundFehler("zu viele Abgleiche", 429)
+                self._grenze.zaehlen(schluessel)
+                ergebnis = await self.abgleich.paket(name, daten)
             elif methode == "nachricht":
                 ergebnis = await self._nachricht_ein(name, daten)
             elif methode == "wissen":
@@ -487,7 +525,7 @@ class Verbund:
             raise VerbundFehler(f"Unbekannte Art {art!r}")
         self._grenze_pruefen(partner, "wissen", "ein")
         self._benutzt(f"Wissensabfrage von {partner}")
-        erg = self.wissen(art, {"suche": str(d.get("suche") or "")[:200], "name": str(d.get("name") or "")[:41]})
+        erg = await asyncio.to_thread(self.wissen, art, {"suche": str(d.get("suche") or "")[:200], "name": str(d.get("name") or "")[:41]})
         self.store.verbund_add({"id": neue_id(), "ts": time.time(), "richtung": "ein", "partner": partner, "art": "wissen",
                                 "text": _wissen_text(art, d.get("suche"), d.get("name"), erg),
                                 "faden": _faden_id(d.get("faden"))})
@@ -504,5 +542,4 @@ def _wissen_text(art: str, suche, name, erg: dict) -> str:
     if art == "faehigkeit":
         return f"Fähigkeit „{name}“ abgefragt" + ("" if erg.get("code") else " (nicht vorhanden)")
     anzahl = len(erg.get("liste") or []) if isinstance(erg.get("liste"), list) else 0
-    was = "Einsichten" if art == "einsichten" else "Fähigkeiten"
-    return f"{was} abgefragt" + (f" (Suche „{str(suche)[:80]}“)" if suche else "") + f": {anzahl} Treffer"
+    return f"{WISSEN_NAMEN.get(art, art)} abgefragt" + (f" (Suche „{str(suche)[:80]}“)" if suche else "") + f": {anzahl} Treffer"

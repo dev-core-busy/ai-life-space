@@ -4,7 +4,8 @@ Das Mikrofon hört auch Fernseher, Videos und Gespräche anderer. Ob überhaupt 
 deshalb nicht: Bevor aus Ton Text wird, vergleicht sherpa-onnx ihn mit der einmal eingesprochenen Stimme. Was nicht
 passt, wird verworfen, ohne dass die Spracherkennung es je bekommt; aus gemischten Aufnahmen bleiben nur die eigenen
 Stellen. Das Stimmprofil ist ein Zahlenvektor in ``data/stimmprofil.json`` (nur für den Dienst lesbar); die Aufnahme
-selbst wird nicht gespeichert, und beides verlässt den Rechner nie.
+selbst wird nicht gespeichert. Das Profil geht an die verbundenen Installationen (``abgleich.py``) und sonst nirgendwohin:
+Wer bei einem Geist eingesprochen hat, wird auch vom anderen erkannt. Ein hier eingesprochenes Profil geht immer vor.
 """
 
 from __future__ import annotations
@@ -75,12 +76,14 @@ class Sprecher:
                              timeout_s=30, name="Stimmvergleich")
         self.fehler = ""
         self.fremd_zeit = 0.0                  # monotonic: zuletzt eine andere Stimme überhört
-        self.profil: dict | None = None
+        self.profil: dict | None = None        # mit ``von``: vom Partner übernommen (steht nur in dessen Kopie, nicht in der Datei)
+        self.geloescht = 0.0                   # so alte Profile der Partner will der Mensch hier nicht
         try:
             p = json.loads(datei.read_text())
+            self.geloescht = float(p.get("geloescht") or 0)
             if p.get("modell") == KATALOG[MODELL][0].sha256 and len(p["vektor"]) > 10:
                 self.profil = p
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
 
     @staticmethod
@@ -91,9 +94,36 @@ class Sprecher:
     def eingerichtet(self) -> bool:
         return self.profil is not None
 
+    def eigenes(self) -> dict | None:
+        """Das hier eingesprochene Profil (für die Partner)."""
+        return self.profil if self.profil and not self.profil.get("von") else None
+
+    async def vom_verbund(self, profile: list[dict]) -> bool:
+        """Ohne eigenes Profil das neueste eines Partners benutzen; ist keines mehr da, gilt auch hier keines mehr. Erst wenn das
+        Modell wirklich da ist – ein Vergleich, der nicht läuft, ließe nichts mehr durch. Rückgabe: geändert?"""
+        if self.eigenes():
+            return False
+        neu = next((p for p in profile if p["modell"] == KATALOG[MODELL][0].sha256 and p["angelegt"] > self.geloescht), None)
+        if neu == self.profil:
+            return False
+        if neu:
+            if not self.verfuegbar():
+                return False
+            try:
+                await self.modelle.sicherstellen(MODELL)
+            except Exception as exc:  # noqa: BLE001 – Download; der nächste Abgleich versucht es wieder
+                log.warning("Stimmprofil von %s noch nicht übernommen: %s", neu["von"], exc)
+                return False
+            if self.eigenes():                 # inzwischen hier eingesprochen
+                return False
+            log.info("Stimmprofil von %s übernommen", neu["von"])
+        self.profil, self.fehler = neu, ""
+        return True
+
     def status(self) -> dict:
         fremd = time.monotonic() - self.fremd_zeit if self.fremd_zeit else None
-        return {"eingerichtet": self.eingerichtet, "angelegt": (self.profil or {}).get("angelegt"), "installiert": self.verfuegbar(),
+        return {"eingerichtet": self.eingerichtet, "angelegt": (self.profil or {}).get("angelegt"),
+                "von": (self.profil or {}).get("von") or "", "installiert": self.verfuegbar(),
                 "fehler": self.fehler, "fremd_vor_s": round(fremd, 1) if fremd is not None and fremd < 60 else None}
 
     async def _fragen(self, daten: dict) -> dict:
@@ -146,17 +176,22 @@ class Sprecher:
         if r["gleich"] < EINHEITLICH_MIN:
             raise SprecherFehler("In der Aufnahme waren verschiedene Stimmen zu hören. Bitte Ton im Hintergrund ausschalten und noch einmal.")
         profil = {"vektor": r["profil"], "modell": KATALOG[MODELL][0].sha256, "angelegt": time.time(), "sprache_s": round(dauer, 1)}
+        self._schreiben(profil)
+        self.profil, self.fehler = profil, ""
+        return {"sprache_s": profil["sprache_s"], "gleich": r["gleich"]}
+
+    def _schreiben(self, daten: dict):
         self.datei.parent.mkdir(parents=True, exist_ok=True)
         neu = self.datei.with_suffix(".neu")
         neu.unlink(missing_ok=True)
         with os.fdopen(os.open(neu, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as fh:
-            json.dump(profil, fh)
+            json.dump(daten, fh)
         neu.replace(self.datei)
-        self.profil, self.fehler = profil, ""
-        return {"sprache_s": profil["sprache_s"], "gleich": r["gleich"]}
 
     def loeschen(self):
-        self.datei.unlink(missing_ok=True)
+        """Danach hört das Mikrofon auf alle – auch das Profil eines Partners kommt nicht zurück, außer er wird neu eingesprochen."""
+        self.geloescht = time.time()
+        self._schreiben({"geloescht": self.geloescht})
         self.profil, self.fehler = None, ""
 
     async def stop(self):

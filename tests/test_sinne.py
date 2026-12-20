@@ -537,6 +537,49 @@ def test_echt_bildanalyse_leeres_bild(tmp_path):
     assert r["personen"] == [] and r["gesichter"] == [] and r["breite"] == 640
 
 
+def test_anwesenheit_uebernimmt_gesichter_des_partners_ueber_ipc(ctl):
+    """Der ganze Weg im Skript: Kopie des Partners → IPC → Zuordnung → eigener Eintrag; danach im ganzen Verbund gelöscht."""
+    import random
+    from controller.store import SPIEGEL
+    rc, anw = ctl(), lade("anwesenheit_ipc_test", "examples/anwesenheit/main.py")
+    store, rng, n = rc.controller.store, random.Random(5), time.time_ns() % 10**9
+    proben = [[rng.gauss(0, 0.09) for _ in range(128)] for _ in range(30)]
+    ids = [f"v{n}x{i}" for i in range(40)]                          # zusammen mehrere MB
+    z = {"feed": "f", "nr": 1, "abgeglichen": time.time(), "gesamt": {}}
+    admin = Client(str(rc.cfg.admin_socket))
+    try:
+        store.spiegel_schreiben("ARIS", [(f"gesicht:{i}", {"name": f"Mensch {i}", "merkmale": proben, "bild": "QUJD", "erstellt": 1.0}) for i in ids], z)
+        fremde = anw.vom_verbund()
+        assert set(ids) <= set(fremde) and fremde[ids[0]]["von"] == "ARIS"
+        g = proben[0]
+        laenge = math.sqrt(sum(x * x for x in g))
+        zu = anw.Zuordnung()
+        zu.uebernehmen({ids[0]: {**fremde[ids[0]], "merkmale": [[x / laenge for x in g]]}})
+        assert zu.zuordnen([gesicht([x / laenge for x in g])], time.time()) == ([ids[0]], [])
+        gespeichert = {}
+        anw.speichern(zu, gespeichert, time.time())
+        assert lifespace.memory.get(f"gesicht:{ids[0]}", geteilt=True)["name"] == f"Mensch {ids[0]}"
+        admin.call("personen.loeschen", {"id": ids[0]})
+        # Die Person steht weiter vor der Kamera, und das Skript kennt das Löschen noch nicht: Nichts davon kommt zurück
+        jetzt, blick = time.time() + 100, gesicht([x / laenge for x in g])
+        zu.zuordnen([blick], jetzt)
+        anw.speichern(zu, gespeichert, jetzt)
+        assert ids[0] not in zu.personen and ids[0] not in zu.fremde
+        frisch = anw.Zuordnung()
+        frisch.uebernehmen({ids[0]: {**fremde[ids[0]], "merkmale": [blick["merkmale"]]}})
+        assert frisch.zuordnen([blick], jetzt)[0] == [ids[0]]
+        anw.speichern(frisch, {}, jetzt)
+        assert lifespace.memory.get(f"gesicht:{ids[0]}", None, geteilt=True) is None
+        anw.abgleichen(frisch, jetzt)
+        assert ids[0] not in frisch.personen and ids[0] not in frisch.fremde
+        with pytest.raises(LifespaceError, match="nur der Mensch"):
+            lifespace.memory.set(f"geloescht:gesicht:{ids[1]}", {"zeit": 1}, geteilt=True)
+    finally:
+        admin.close()
+        store._q("DELETE FROM memory WHERE script=? OR key LIKE ?", (SPIEGEL + "aris", f"%gesicht:v{n}%"))
+        store._q("DELETE FROM verbund_zeiger WHERE partner='aris'")
+
+
 # --------------------------------------------------------------------------- Skript „anwesenheit“
 @pytest.fixture
 def anw():
@@ -569,6 +612,44 @@ def test_zuordnung_legt_erst_nach_mehreren_funden_an_und_erkennt_wieder(anw):
     # Zwei Gesichter im selben Bild bekommen nie dieselbe Kennung
     erkannt, _ = zu.zuordnen([gesicht(a), gesicht(vektor(1, 0.12))], 114)
     assert erkannt == [pid]
+
+
+def test_gesichter_der_verbundenen_geister_werden_erkannt(anw):
+    def fremd(name, *m, **k):
+        return {"name": name, "merkmale": list(m), "bild": "QUJD", "von": "ARIS", **k}
+    # Ein anderer kennt Maria: hier genügt ein Blick, ein eigener Eintrag entsteht erst jetzt
+    zu = anw.Zuordnung()
+    assert zu.uebernehmen({"pa": fremd("Maria", vektor(1, 0.1))}) == {} and not zu.personen
+    assert zu.zuordnen([gesicht(vektor(0, 0, 1))], 1) == ([], [])            # jemand anderes ist nicht Maria
+    assert zu.zuordnen([gesicht(vektor(1, 0.2))], 2) == (["pa"], [])
+    p = zu.personen["pa"]
+    assert p["name"] == "Maria" and p["gesehen"] == 1 and p["benannt_von"] == "ARIS" and len(p["tage"]) == 1 and "pa" in zu.geaendert
+    # Hier schon bekannt, aber ohne Namen: bekommt ihn, kein zweiter Eintrag
+    zu = anw.Zuordnung({"p1": {"name": "", "merkmale": [vektor(1, 0)]}})
+    fremde = {"pa": fremd("Maria", vektor(1, 0.1), vektor(0, 1), benannt=5)}
+    assert zu.uebernehmen(fremde) == {"p1": {"name": "Maria", "benannt_von": "ARIS", "benannt": 5.0}}
+    assert zu.uebernehmen(fremde) == {}
+    assert zu.zuordnen([gesicht(vektor(0, 1, 0.1))], 3) == (["p1"], [])       # erkannt an einer Probe, die nur ARIS hat …
+    assert len(zu.personen) == 1 and len(zu.personen["p1"]["merkmale"]) == 2  # … und selbst gelernt
+    # Gleicher Name, anderes Gesicht: zwei Menschen. Anderer Name, gleiches Gesicht: der hier vergebene Name bleibt
+    zu = anw.Zuordnung({"p1": {"name": "Maria", "merkmale": [vektor(1, 0)]}})
+    assert zu.uebernehmen({"pa": fremd("Maria", vektor(0, 1)), "pb": fremd("Marie", vektor(1, 0.1))}) == {}
+    assert zu.gehoert_zu == {"pb": "p1"} and zu.personen["p1"]["name"] == "Maria"
+    assert sorted(zu.zuordnen([gesicht(vektor(1, 0)), gesicht(vektor(0, 1))], 4)[0]) == ["p1", "pa"]
+    # Dieselbe Kennung: der zuletzt vergebene Name gilt
+    zu = anw.Zuordnung({"pa": {"name": "Maria", "merkmale": [vektor(1, 0)], "benannt": 5}})
+    assert zu.uebernehmen({"pa": fremd("Marie", vektor(1, 0), benannt=4)}) == {}
+    assert zu.uebernehmen({"pa": fremd("Marie", vektor(1, 0), benannt=6)})["pa"]["name"] == "Marie"
+    # Das eigene Gegenstück verschwindet zwischen zwei Abgleichen: kein Absturz, der andere kennt sie weiter
+    zu = anw.Zuordnung({"p1": {"name": "Maria", "merkmale": [vektor(1, 0)]}})
+    zu.uebernehmen({"pa": fremd("Maria", vektor(1, 0.1))})
+    del zu.personen["p1"]
+    assert zu.zuordnen([gesicht(vektor(1, 0))], 5) == (["pa"], [])
+    # Beim anderen gelöscht: wird nicht mehr erkannt
+    zu = anw.Zuordnung()
+    zu.uebernehmen({"pa": fremd("Maria", vektor(1, 0))})
+    zu.uebernehmen({})
+    assert zu.zuordnen([gesicht(vektor(1, 0))], 5) == ([], [])
 
 
 def test_zuordnung_mehrdeutiges_wird_nicht_angelegt(anw):
@@ -837,7 +918,7 @@ def test_gesprochene_frage_wird_beantwortet_und_gesprochen_nur_einmal(geist, mon
     gesagt, gesendet = [], []
     monkeypatch.setattr(g.lifespace.lautsprecher, "sagen", lambda text, **k: gesagt.append(text) or {"gesprochen": True})
     monkeypatch.setattr(g, "antwort_senden", lambda d: gesendet.append(d))
-    monkeypatch.setattr(g, "bilder_im_text", lambda t: "")
+    monkeypatch.setattr(g, "links_im_text", lambda t: ("", ""))
     monkeypatch.setattr(g.kg, "kontextblock", lambda *a, **k: "")
     monkeypatch.setattr(g.lifespace.web, "search", lambda b, anzahl=5: [{"titel": "Wetter", "url": "u", "auszug": "20 Grad"}])
     aufrufe = spricht(monkeypatch, g, "Es ist zehn Uhr.", {"name": "suchen", "arguments": {"begriff": "Wetter"}},
@@ -907,7 +988,7 @@ def test_chat_antwort_mit_erfundener_tonausgabe_wird_korrigiert(geist, monkeypat
     g = geist
     gesendet = []
     monkeypatch.setattr(g, "antwort_senden", lambda d: gesendet.append(d))
-    monkeypatch.setattr(g, "bilder_im_text", lambda t: "")
+    monkeypatch.setattr(g, "links_im_text", lambda t: ("", ""))
     monkeypatch.setattr(g.kg, "kontextblock", lambda *a, **k: "")
     spricht(monkeypatch, g, "ich bin Kyma.\n(Audioausgabe über Lautsprecher aktiviert.)")
     monkeypatch.setattr(g.kg, "antwort", lambda msgs, **k: "Ich habe es noch nicht laut gesagt – soll ich?")
@@ -927,7 +1008,7 @@ def test_personen_merken_unter_einem_namen_pruefstand_nie(geist, monkeypatch):
     gesendet, lernen = [], []
     monkeypatch.setattr(g, "antwort_senden", lambda d: gesendet.append(d))
     monkeypatch.setattr(g, "handeln", lambda *a, **k: [])
-    monkeypatch.setattr(g, "bilder_im_text", lambda t: "")
+    monkeypatch.setattr(g, "links_im_text", lambda t: ("", ""))
     monkeypatch.setattr(g, "hinweis_aufnehmen", lambda *a: None)
     monkeypatch.setattr(g.kg, "kontextblock", lambda *a, **k: "")
     spricht(monkeypatch, g, "Gern.")

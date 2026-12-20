@@ -8,7 +8,9 @@ import hashlib
 import json
 import math
 import re
+import secrets
 import sqlite3
+import sys
 import threading
 import time
 from pathlib import Path
@@ -106,6 +108,22 @@ CREATE TABLE IF NOT EXISTS verbund (
     daten TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS verbund_id ON verbund (id);
+CREATE TABLE IF NOT EXISTS verbund_feed (      -- Änderungsliste des eigenen Wissens für die Partner (abgleich.py)
+    nr INTEGER PRIMARY KEY AUTOINCREMENT,         -- jede Änderung bekommt eine neue, höhere Nummer
+    key TEXT NOT NULL UNIQUE,
+    summe TEXT NOT NULL,                          -- Prüfsumme des Inhalts ohne Zähler (Zugriffe ändern nur „updated“)
+    updated REAL NOT NULL,
+    geaendert REAL NOT NULL,
+    weg INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS verbund_zeiger (    -- je Partner: bis wohin sein Wissen schon hier ist
+    partner TEXT PRIMARY KEY,                     -- klein geschrieben; '' = Kennung der eigenen Änderungsliste
+    name TEXT NOT NULL,
+    feed TEXT NOT NULL,
+    nr INTEGER NOT NULL DEFAULT 0,
+    abgeglichen REAL,                             -- zuletzt vollständig auf dem Stand des Partners
+    gesamt TEXT NOT NULL DEFAULT '{}'             -- Anzahl je Wissensart beim Partner
+);
 CREATE TABLE IF NOT EXISTS erziehung (
     nr INTEGER PRIMARY KEY,
     sitzung TEXT NOT NULL,
@@ -133,6 +151,9 @@ CREATE TABLE IF NOT EXISTS messung (
 CREATE INDEX IF NOT EXISTS messung_art_ts ON messung (art, ts);
 """
 SHARED = "_geteilt"
+SPIEGEL = "_verbund:"          # + Partnername (klein): Kopie seines Wissens. Kein Skript kann so heißen, keines schreibt dort
+BIOMETRISCH = ("gesicht:", "stimme:")      # gelöscht heißt gelöscht, auch in der Kopie eines Partners
+_EIGEN = f"substr(script, 1, {len(SPIEGEL)}) != '{SPIEGEL}'"      # Lernstände enthalten nur das eigene Gedächtnis
 MAX_VALUE = 1024 * 1024
 _KEY = re.compile(r"^[^\x00-\x1f]{1,200}$")
 
@@ -304,21 +325,30 @@ class Store:
         rows = self._q("SELECT key FROM memory WHERE script=? ORDER BY key", (ns,))
         return [r[0] for r in rows if r[0].startswith(prefix or "")]
 
-    def mem_search(self, ns: str, query: str, limit: int = 10, praefix: str = "") -> list[dict]:
+    def mem_stand(self, praefixe: tuple[str, ...]) -> tuple:
+        """Anzahl und letzte Änderung der Einträge mit diesen Präfixen, eigene und die der Partner."""
+        wo = " OR ".join("key >= ? AND key < ?" for _ in praefixe)
+        return tuple(self._q(f"SELECT COUNT(*), MAX(updated) FROM memory WHERE (script = '{SHARED}' OR NOT ({_EIGEN})) AND ({wo})",
+                             tuple(x for p in praefixe for x in (p, p[:-1] + chr(ord(p[-1]) + 1))))[0])
+
+    def mem_search(self, ns: str | list[str], query: str, limit: int = 10, praefix: str = "") -> list[dict]:
         """Stichwortsuche über Schlüssel und Werte mit BM25: seltene Wörter zählen viel, Füllwörter fast nichts,
         lange Einträge haben keinen Vorteil. Wörter werden grob auf ihren Stamm gebracht (``suchwoerter``).
         ``praefix`` beschränkt die Suche auf Schlüssel mit diesem Anfang (z. B. ``ep:`` = nur Erinnerungen) –
         sonst verdrängen große Sammeleinträge die passenden Erinnerungen aus den ersten Treffern.
 
         Früher wurde jedes Suchwort als Teilzeichenkette gezählt („er“ steckt in fast jedem Wort): eine Erinnerung,
-        die genau die Frage beantwortete, stand auf Rang 487 und wurde nie abgerufen."""
+        die genau die Frage beantwortete, stand auf Rang 487 und wurde nie abgerufen.
+
+        Mehrere Bereiche (Liste) werden gemeinsam bewertet, jeder Treffer nennt dann seinen ``ns``."""
+        mehrere, bereiche = not isinstance(ns, str), [ns] if isinstance(ns, str) else list(ns)
         woerter = set(suchwoerter(query))
         if not woerter:
             return []
         with self._lock:
-            zeilen = self._db.execute("SELECT key, updated FROM memory WHERE script=?", (ns,)).fetchall()
+            zeilen = [(b, k, u) for b in bereiche for k, u in self._db.execute("SELECT key, updated FROM memory WHERE script=?", (b,))]
             docs = []
-            for key, updated in zeilen:
+            for ns, key, updated in zeilen:
                 if praefix and not key.startswith(praefix):
                     continue
                 eintrag = self._such_cache.get((ns, key))
@@ -326,13 +356,13 @@ class Store:
                     (wert,) = self._db.execute("SELECT value FROM memory WHERE script=? AND key=?", (ns, key)).fetchone()
                     stamm = suchwoerter(" ".join([key, *_texte(json.loads(wert))]))
                     zaehler: dict[str, int] = {}
-                    for w in stamm:
+                    for w in map(sys.intern, stamm):          # dasselbe Wort liegt nur einmal im Arbeitsspeicher
                         zaehler[w] = zaehler.get(w, 0) + 1
                     eintrag = (updated, zaehler, max(1, len(stamm)))
                     self._such_cache[(ns, key)] = eintrag
-                docs.append((key, eintrag))
-            lebend = {(ns, k) for k, _ in zeilen}
-            for alt in [k for k in self._such_cache if k[0] == ns and k not in lebend]:
+                docs.append(((ns, key), eintrag))
+            lebend = {(b, k) for b, k, _ in zeilen}
+            for alt in [k for k in self._such_cache if k[0] in bereiche and k not in lebend]:
                 self._such_cache.pop(alt, None)
         n = len(docs)
         if not n:
@@ -344,20 +374,20 @@ class Store:
         laenge_mittel = sum(e[2] for _, e in docs) / n
         k1, b = 1.2, 0.75
         bewertet = []
-        for key, (updated, z, laenge) in docs:
+        for ort, (updated, z, laenge) in docs:
             s = 0.0
             for w, gewicht in idf.items():
                 tf = z.get(w)
                 if tf:
                     s += gewicht * tf * (k1 + 1) / (tf + k1 * (1 - b + b * laenge / laenge_mittel))
             if s > 0:
-                bewertet.append((s, updated, key))
+                bewertet.append((s, updated, ort))
         bewertet.sort(key=lambda x: (-x[0], -x[1]))
         out = []
-        for s, _, key in bewertet[:max(1, int(limit))]:
+        for s, _, (ns, key) in bewertet[:max(1, int(limit))]:
             row = self._q("SELECT value FROM memory WHERE script=? AND key=?", (ns, key))
             if row:
-                out.append({"key": key, "value": json.loads(row[0][0]), "treffer": round(s, 4)})
+                out.append({"key": key, "value": json.loads(row[0][0]), "treffer": round(s, 4), **({"ns": ns} if mehrere else {})})
         return out
 
     # ------------------------------------------------------------------ Einbettungen (semantische Suche)
@@ -446,15 +476,15 @@ class Store:
         return out
 
     def mem_kennung(self) -> dict:
-        """Kurzer Fingerabdruck des Gedächtnisses (Anzahl, letzte Änderung) zum Erkennen von Änderungen."""
-        n, zuletzt = self._q("SELECT COUNT(*), MAX(updated) FROM memory")[0]
+        """Kurzer Fingerabdruck des eigenen Gedächtnisses (Anzahl, letzte Änderung) zum Erkennen von Änderungen."""
+        n, zuletzt = self._q(f"SELECT COUNT(*), MAX(updated) FROM memory WHERE {_EIGEN}")[0]
         return {"eintraege": n, "zuletzt": zuletzt}
 
     def mem_exportieren(self, ziel: Path) -> dict:
-        """Kopiert die Tabelle ``memory`` vollständig in eine eigene SQLite-Datei (Lernstand)."""
+        """Kopiert das eigene Gedächtnis (ohne die Kopien der Partner) in eine eigene SQLite-Datei (Lernstand)."""
         ziel.unlink(missing_ok=True)
         with self._lock:                   # ein konsistenter Stand: Lesen und Kennung unter einer Sperre
-            zeilen = self._db.execute("SELECT script, key, value, updated FROM memory").fetchall()
+            zeilen = self._db.execute(f"SELECT script, key, value, updated FROM memory WHERE {_EIGEN}").fetchall()
             kennung = self.mem_kennung()
         db = sqlite3.connect(ziel)
         try:
@@ -467,22 +497,126 @@ class Store:
         return kennung
 
     def mem_importieren(self, quelle: Path) -> int:
-        """Ersetzt das gesamte Gedächtnis atomar durch einen Lernstand; liefert die Anzahl Einträge."""
+        """Ersetzt das eigene Gedächtnis atomar durch einen Lernstand; liefert die Anzahl Einträge."""
         db = sqlite3.connect(f"file:{quelle}?mode=ro", uri=True)
         try:
-            zeilen = db.execute("SELECT script, key, value, updated FROM memory").fetchall()
+            zeilen = db.execute(f"SELECT script, key, value, updated FROM memory WHERE {_EIGEN}").fetchall()
         finally:
             db.close()
         with self._lock:
             try:
                 self._db.execute("BEGIN IMMEDIATE")
-                self._db.execute("DELETE FROM memory")
+                self._db.execute(f"DELETE FROM memory WHERE {_EIGEN}")
                 self._db.executemany("INSERT INTO memory (script, key, value, updated) VALUES (?,?,?,?)", zeilen)
                 self._db.execute("COMMIT")
             except BaseException:
                 self._db.execute("ROLLBACK")
                 raise
         return len(zeilen)
+
+    # -- Verbund: Änderungsliste des eigenen Wissens und Kopien der Partner (abgleich.py) ------------
+    def feed_kennung(self) -> str:
+        """Kennung der eigenen Änderungsliste: Nach einem Verlust der Datenbank beginnt die Zählung neu, und die Partner merken es."""
+        with self._lock:
+            zeile = self._q("SELECT feed FROM verbund_zeiger WHERE partner=''")
+            if not zeile:
+                self._q("INSERT INTO verbund_zeiger (partner, name, feed) VALUES ('', '', ?)", (secrets.token_hex(8),))
+                zeile = self._q("SELECT feed FROM verbund_zeiger WHERE partner=''")
+            return zeile[0][0]
+
+    def feed_erfassen(self, praefixe: tuple[str, ...], summe, zusatz: dict[str, object]) -> int:
+        """Bringt die Änderungsliste auf den Stand des geteilten Gedächtnisses (Schlüssel mit ``praefixe``) und von ``zusatz``
+        (Wissen außerhalb des Gedächtnisses, Schlüssel → Wert). ``summe(wert)`` = Prüfsumme des Inhalts. Rückgabe: Änderungen."""
+        def eintragen(key, s, updated, weg=0):
+            self._db.execute("DELETE FROM verbund_feed WHERE key=?", (key,))
+            self._db.execute("INSERT INTO verbund_feed (key, summe, updated, geaendert, weg) VALUES (?,?,?,?,?)",
+                             (key, s, updated, updated if not weg else time.time(), weg))
+        n = 0
+        with self._lock:
+            liste = {k: (s, u, w) for k, s, u, w in self._db.execute("SELECT key, summe, updated, weg FROM verbund_feed")}
+            da = {k: u for p in praefixe for k, u in self._db.execute(
+                "SELECT key, updated FROM memory WHERE script=? AND key>=? AND key<?", (SHARED, p, p[:-1] + chr(ord(p[-1]) + 1)))}
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                for key, updated in sorted(da.items(), key=lambda x: x[1]):
+                    alt = liste.get(key)
+                    if alt and not alt[2] and alt[1] == updated:
+                        continue
+                    (roh,) = self._db.execute("SELECT value FROM memory WHERE script=? AND key=?", (SHARED, key)).fetchone()
+                    s = summe(json.loads(roh))
+                    if alt and not alt[2] and alt[0] == s:
+                        self._db.execute("UPDATE verbund_feed SET updated=? WHERE key=?", (updated, key))
+                        continue
+                    eintragen(key, s, updated)
+                    n += 1
+                for key, wert in zusatz.items():
+                    s, alt = summe(wert), liste.get(key)
+                    if not alt or alt[2] or alt[0] != s:
+                        eintragen(key, s, time.time())
+                        n += 1
+                for key, (_, _, weg) in liste.items():
+                    if not weg and key not in da and key not in zusatz:
+                        eintragen(key, "", time.time(), 1)
+                        n += 1
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+        return n
+
+    def feed_ab(self, nr: int, limit: int = 500) -> list[tuple[int, str, float, bool]]:
+        """Änderungen nach ``nr``, älteste zuerst: (nr, key, geaendert, weg)."""
+        return [(n, k, g, bool(w)) for n, k, g, w in self._q(
+            "SELECT nr, key, geaendert, weg FROM verbund_feed WHERE nr > ? ORDER BY nr LIMIT ?", (nr, limit))]
+
+    def feed_anzahl(self) -> dict[str, int]:
+        """Vorhandene Einträge je Präfix (``ep`` …)."""
+        return dict(self._q("SELECT substr(key, 1, instr(key, ':') - 1), COUNT(*) FROM verbund_feed WHERE weg=0 GROUP BY 1"))
+
+    def feed_offen(self, nr: int) -> int:
+        return self._q("SELECT COUNT(*) FROM verbund_feed WHERE nr > ?", (nr,))[0][0]
+
+    def zeiger(self, partner: str) -> dict | None:
+        z = self._q("SELECT name, feed, nr, abgeglichen, gesamt FROM verbund_zeiger WHERE partner=?", (partner.lower(),)) if partner else []
+        return {"name": z[0][0], "feed": z[0][1], "nr": z[0][2], "abgeglichen": z[0][3], "gesamt": json.loads(z[0][4])} if z else None
+
+    def zeiger_alle(self) -> list[dict]:
+        return [self.zeiger(p) for (p,) in self._q("SELECT partner FROM verbund_zeiger WHERE partner != '' ORDER BY partner")]
+
+    def spiegel_schreiben(self, partner: str, eintraege: list[tuple[str, object]], zeiger: dict):
+        """Änderungen eines Partners (Wert None = dort nicht mehr vorhanden → hier ins Archiv) zusammen mit dem neuen Stand –
+        beides oder nichts, damit nach einem Abbruch nichts fehlt."""
+        ns = SPIEGEL + partner.lower()
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                for key, wert in eintraege:
+                    if wert is None:
+                        alt = self.mem_get(ns, key)
+                        if alt is not None and not key.startswith(BIOMETRISCH):
+                            self.mem_set(ns, f"archiv:{key}"[:200], alt)
+                        self.mem_delete(ns, key)
+                    else:
+                        self.mem_set(ns, key, wert)
+                self._db.execute("INSERT OR REPLACE INTO verbund_zeiger (partner, name, feed, nr, abgeglichen, gesamt) VALUES (?,?,?,?,?,?)",
+                                 (partner.lower(), partner, zeiger["feed"], zeiger["nr"], zeiger["abgeglichen"],
+                                  json.dumps(zeiger["gesamt"])))
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+
+    def spiegel_aufraeumen(self, max_alter_s: float = 30 * 86400) -> int:
+        """Beim Partner Weggefallenes bleibt hier noch eine Weile im Archiv (Lernstände werden ebenso lange aufbewahrt)."""
+        wo = f"NOT ({_EIGEN}) AND key >= 'archiv:' AND key < 'archiv;' AND updated < ?"
+        with self._lock:
+            n = self._q(f"SELECT COUNT(*) FROM memory WHERE {wo}", (time.time() - max_alter_s,))[0][0]
+            self._q(f"DELETE FROM memory WHERE {wo}", (time.time() - max_alter_s,))
+        return n
+
+    def spiegel_anzahl(self, partner: str) -> dict[str, int]:
+        return dict(self._q("SELECT substr(key, 1, instr(key, ':') - 1), COUNT(*) FROM memory WHERE script=? GROUP BY 1",
+                            (SPIEGEL + partner.lower(),)))
 
     def mem_overview(self) -> list[dict]:
         rows = self._q("SELECT script, COUNT(*), MAX(updated) FROM memory GROUP BY script ORDER BY script")

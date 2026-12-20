@@ -35,9 +35,10 @@ def keys(prefix: str = "", *, geteilt: bool = False) -> list[str]:
 
 
 def search(query: str, limit: int = 10, *, geteilt: bool = False, praefix: str = "",
-           semantisch: bool = False) -> list[dict]:
+           semantisch: bool = False, verbund: bool = False) -> list[dict]:
     """Stichwortsuche über Schlüssel und Werte: ``[{"key", "value", "treffer"}, …]``, beste zuerst.
     ``praefix`` sucht nur in Schlüsseln mit diesem Anfang (z. B. ``"ep:"``). ``semantisch`` sucht im geteilten
-    Gedächtnis (``ep:``, ``einsicht:``) zusätzlich nach Bedeutung – sonst bzw. ohne Modell nur nach Stichworten."""
+    Gedächtnis (``ep:``, ``einsicht:``) zusätzlich nach Bedeutung – sonst bzw. ohne Modell nur nach Stichworten.
+    ``verbund`` sucht dort auch im Wissen der verbundenen Geister; solche Treffer tragen ``von`` (dessen Name)."""
     return default_client().call("memory.search", {"query": query, "limit": limit, "geteilt": geteilt,
-                                                   "praefix": praefix, "semantisch": semantisch})
+                                                   "praefix": praefix, "semantisch": semantisch, "verbund": verbund})

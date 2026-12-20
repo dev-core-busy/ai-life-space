@@ -28,7 +28,13 @@ def senden(an: str, text: str, antwort_auf: str | None = None, ende: bool = Fals
 
 
 def wissen(von: str, art: str = "einsichten", suche: str = "", name: str = "", faden: str | None = None) -> dict:
-    """art: ``einsichten`` | ``faehigkeiten`` | ``faehigkeit`` (mit ``name``: Quelltext). ``faden``: Gespräch, zu dem
+    """art: ``einsichten`` | ``erinnerungen`` | ``personen`` | ``vorgaben`` | ``faehigkeiten`` | ``faehigkeit`` (mit ``name``:
+    Quelltext). Beantwortet aus der laufend abgeglichenen Kopie, auch wenn der Partner gerade aus ist. ``faden``: Gespräch, zu dem
     die Abfrage gehört (erscheint dann im Verlauf in diesem Gespräch)."""
     return default_client().call("verbund.wissen", {"von": von, "art": art, "suche": suche, "name": name,
                                                     **({"faden": faden} if faden else {})}, 60)
+
+
+def gemeinsam(art: str) -> list[dict]:
+    """``personen``, ``vorgaben``, ``einsichten`` oder ``gesichter`` (mit Merkmalen) aller Partner, jeder Eintrag mit ``von`` (Name des Geistes)."""
+    return default_client().call("verbund.gemeinsam", {"art": art})["liste"]

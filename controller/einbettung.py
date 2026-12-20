@@ -21,7 +21,7 @@ from typing import Callable
 import numpy as np
 
 from .modelle import Modelle
-from .store import SHARED, Store
+from .store import SHARED, SPIEGEL, Store
 from .worker import Worker, WorkerFehler
 
 log = logging.getLogger(__name__)
@@ -38,18 +38,20 @@ RRF_K = 60
 
 def mischen(bm25: list[dict], vektor: list[tuple[str, float]], werte: Callable[[str], object],
             limit: int) -> list[dict]:
-    """Reciprocal Rank Fusion: ``treffer`` = Σ 1/(RRF_K + Rang) über beide Listen."""
-    punkte: dict[str, float] = {}
-    eintrag: dict[str, dict] = {}
+    """Reciprocal Rank Fusion: ``treffer`` = Σ 1/(RRF_K + Rang) über beide Listen. Bei einer Suche über mehrere Bereiche
+    (BM25-Treffer mit ``ns``) sind die Schlüssel der Vektorliste Paare (ns, key)."""
+    punkte: dict = {}
+    eintrag: dict = {}
     for rang, t in enumerate(bm25, 1):
-        punkte[t["key"]] = punkte.get(t["key"], 0.0) + 1 / (RRF_K + rang)
-        eintrag[t["key"]] = {"key": t["key"], "value": t["value"], "bm25": t["treffer"]}
+        ort = (t["ns"], t["key"]) if "ns" in t else t["key"]
+        punkte[ort] = punkte.get(ort, 0.0) + 1 / (RRF_K + rang)
+        eintrag[ort] = {"key": t["key"], "value": t["value"], "bm25": t["treffer"], **({"ns": t["ns"]} if "ns" in t else {})}
     for rang, (key, aehnlich) in enumerate(vektor, 1):
         if key not in eintrag:
             wert = werte(key)
             if wert is None:
                 continue
-            eintrag[key] = {"key": key, "value": wert}
+            eintrag[key] = {"key": key[1], "ns": key[0], "value": wert} if isinstance(key, tuple) else {"key": key, "value": wert}
         punkte[key] = punkte.get(key, 0.0) + 1 / (RRF_K + rang)
         eintrag[key]["aehnlichkeit"] = round(aehnlich, 4)
     beste = sorted(punkte, key=lambda k: -punkte[k])[:max(1, int(limit))]
@@ -92,25 +94,31 @@ class Einbettung:
             self.fehler = f"Suchanfrage nicht eingebettet: {exc}"[:300]
             return None
 
-    async def suchen(self, ns: str, query: str, limit: int, praefix: str, bm25: list[dict]) -> list[dict] | None:
-        """Gemischte Trefferliste – ``None``, wenn nur BM25 möglich ist."""
-        if ns != SHARED or not (praefix or "").startswith(EINBETTEN):
+    async def suchen(self, ns: str | list[str], query: str, limit: int, praefix: str, bm25: list[dict]) -> list[dict] | None:
+        """Gemischte Trefferliste – ``None``, wenn nur BM25 möglich ist. ``ns`` als Liste: gemeinsam bewertet (mit ``mem_search``)."""
+        if (ns if isinstance(ns, str) else ns[0]) != SHARED or not (praefix or "").startswith(EINBETTEN):
             return None                       # Vektoren gibt es nur für Erinnerungen und Einsichten
         frage = await self.anfrage(query)
         if frage is None:
             return None
+        if not isinstance(ns, str):
+            vektor = sorted((((b, k), a) for b in ns for k, a in self.store.emb_suche(b, praefix, MODELL, frage, max(30, limit))),
+                            key=lambda x: -x[1])[:max(30, limit)]
+            return mischen(bm25, vektor, lambda o: self.store.mem_get(*o), limit)
         vektor = self.store.emb_suche(ns, praefix, MODELL, frage, max(30, limit))
         return mischen(bm25, vektor, lambda k: self.store.mem_get(ns, k), limit)
 
     async def runde(self) -> int:
         """Ein Durchlauf: fehlende Vektoren berechnen (höchstens ``JE_RUNDE``). Gibt die Anzahl zurück."""
         fertig = 0
-        while fertig < JE_RUNDE:
-            offen = await asyncio.to_thread(self.store.emb_offen, SHARED, EINBETTEN, MODELL, STAPEL)
+        bereiche = [SHARED, *(SPIEGEL + z["name"].lower() for z in self.store.zeiger_alle())]   # eigenes zuerst, dann das der Partner
+        while fertig < JE_RUNDE and bereiche:
+            offen = await asyncio.to_thread(self.store.emb_offen, bereiche[0], EINBETTEN, MODELL, STAPEL)
             if not offen:
-                break
+                bereiche.pop(0)
+                continue
             v = await self.vektoren([text for _, text, _ in offen], "passage")
-            await asyncio.to_thread(self.store.emb_setzen, SHARED, MODELL,
+            await asyncio.to_thread(self.store.emb_setzen, bereiche[0], MODELL,
                                     [(key, summe, v[i]) for i, (key, _, summe) in enumerate(offen)])
             fertig += len(offen)
             self.eingebettet += len(offen)

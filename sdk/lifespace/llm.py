@@ -54,7 +54,7 @@ def mit_vorrang(f):
     return huelle
 
 
-def _params(messages, tools, max_tokens, stream, denken=None):
+def _params(messages, tools, max_tokens, stream, denken=None, genau=False):
     params: dict = {"messages": messages, "stream": stream}
     if getattr(_lokal, "an", False):
         params["vorrang"] = True
@@ -66,16 +66,20 @@ def _params(messages, tools, max_tokens, stream, denken=None):
         params["max_tokens"] = max_tokens
     if denken is not None:
         params["denken"] = bool(denken)
+    if genau:
+        params["genau"] = True
     return params
 
 
 def chat(messages: list[dict], tools: list[dict] | None = None,
-         max_tokens: int | None = None, timeout: float | None = None, denken: bool | None = None) -> dict:
+         max_tokens: int | None = None, timeout: float | None = None, denken: bool | None = None,
+         genau: bool = False) -> dict:
     """Schickt eine Unterhaltung an das LLM und liefert die vollständige Antwort.
 
     ``denken=False``: Das Modell antwortet sofort, ohne vorher still nachzudenken – viel schneller und sparsamer,
-    für schwierige Aufgaben aber schlechter. ``None`` = Einstellung des Controllers."""
-    return default_client().call("llm.chat", _params(messages, tools, max_tokens, False, denken), timeout)
+    für schwierige Aufgaben aber schlechter. ``None`` = Einstellung des Controllers. ``genau``: Temperatur 0 – für
+    Urteile und Zuordnungen, die bei gleichem Text gleich ausfallen sollen."""
+    return default_client().call("llm.chat", _params(messages, tools, max_tokens, False, denken, genau), timeout)
 
 
 def ask(prompt: str, timeout: float | None = None) -> str:

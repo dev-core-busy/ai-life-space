@@ -225,6 +225,7 @@ class InternetProxy:
         self._judging: dict[str, asyncio.Task] = {}
         self.nutzung = Nutzung()
         self.verbindungsfehler = 0           # in Folge, über alle Domains
+        self.privat = None                   # Privatschutz (privat.py): Persönliches geht nie hinaus
         self._freigaben: dict[str, asyncio.Task] = {}
         self._listen_lock = asyncio.Lock()
         self.listen_geaendert = asyncio.Event()
@@ -460,6 +461,14 @@ class InternetProxy:
                 (time.time(), script, url[:2000], domain, status, quelle, (begr or "")[:1000], http_status, size,
                  int((time.monotonic() - started) * 1000) if started else None))
 
+    def _persoenlich(self, script, url: str, grund: str, started: float):
+        self._log(script, url, None, "BLOCKIERT", "persoenlich", f"enthält {grund}", started=started)
+        raise Blocked("persönliche Daten", "Schutz nach außen", f"Die Anfrage enthält {grund}. Persönliches verlässt den Verbund nie – "
+                      "formuliere sie ohne diese Angabe neu oder sag deinem Menschen, dass du das nicht im Internet suchen darfst")
+
+    def persoenlich_gesperrt(self, seit: float) -> int:
+        return self._q("SELECT COUNT(*) FROM internet_log WHERE quelle='persoenlich' AND ts >= ?", (seit,))[0][0]
+
     def abgerufen(self, script: str, url: str, seit: float = 0) -> bool:
         """Hat ``script`` diese Adresse seit ``seit`` erfolgreich über den Proxy abgerufen? (Belege der Facharbeit)"""
         varianten = {url, url.rstrip("/"), url.rstrip("/") + "/"}
@@ -477,6 +486,8 @@ class InternetProxy:
         if method not in ("GET", "POST", "HEAD", "PUT", "DELETE", "PATCH"):
             raise InternetError(f"Methode {method} nicht unterstützt")
         started = time.monotonic()
+        if self.privat and (grund := await asyncio.to_thread(self.privat.pruefen_abruf, url, headers, data, json_body)):
+            self._persoenlich(script, url, grund, started)
         current = url
         for _hop in range(MAX_REDIRECTS + 1):
             try:
@@ -538,6 +549,8 @@ class InternetProxy:
                 await resp.aclose()
             self._log(script, current, domain, "ERLAUBT", v["quelle"], v["begruendung"], resp.status_code,
                       len(body), started)
+            if self.privat and len(body) <= 2_000_000 and any(t in resp.headers.get("content-type", "") for t in ("html", "json", "xml")):
+                await asyncio.to_thread(self.privat.seite_gelesen, current, bytes(body).decode("utf-8", "replace"))
             return self._result(url, current, resp, bytes(body), mode, v)
         raise InternetError(f"Mehr als {MAX_REDIRECTS} Weiterleitungen")
 
@@ -574,6 +587,8 @@ class InternetProxy:
         anzahl = max(1, min(int(anzahl or 10), 30))
         p = self.cfg.suche_anbieter
         started = time.monotonic()
+        if self.privat and (grund := await asyncio.to_thread(self.privat.pruefen, query)):
+            self._persoenlich(script, f"suche:{p}:{query}", grund, started)
         try:
             if p == "brave":
                 if not self.cfg.suche_key:
@@ -614,6 +629,8 @@ class InternetProxy:
             self._log(script, f"suche:{p}:{query}", None, "FEHLER", "suche", str(exc), started=started)
             raise
         items = items[:anzahl]
+        if self.privat:
+            self.privat.merken(str(t["url"]) for t in items if t.get("url"))
         self._log(script, f"suche:{p}:{query}", None, "ERLAUBT", "suche", f"{len(items)} Treffer", 200, None, started)
         return items
 

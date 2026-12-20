@@ -6,8 +6,10 @@ verändert hat, und die teure Personensuche nur, wenn kein Gesicht zu sehen ist 
 legt Unbekannte an, sobald sie mehrfach stabil zu sehen sind, und hält den Zustand aktuell.
 
 Geteiltes Gedächtnis:
-  gesicht:<id>   {name, merkmale: [Proben], bild (Gesicht, JPEG base64), erstellt, zuletzt, gesehen, tage}
+  gesicht:<id>   {name, merkmale: [Proben], bild (Gesicht, JPEG base64), erstellt, zuletzt, gesehen, tage, benannt}
                  Namen vergibt der Mensch (Oberfläche) oder der Geist im Gespräch – hier nie.
+                 Gesichter der verbundenen Geister zählen mit: Wen ein anderer kennt, den erkennt auch dieser. Ein eigener
+                 Eintrag entsteht erst, wenn die Person hier wirklich zu sehen ist (unter derselben Kennung).
   anwesenheit    {anwesend, seit, koerper, gesichter, personen: [{id, name, seit, zuletzt}], aktualisiert}
   metrik:anwesenheit  Zähler (Analysen, Gesichter, zugeordnet, mehrdeutig, neu)
 
@@ -41,7 +43,12 @@ TAKT_RUHIG_S = 3.0
 SPAETESTENS_S = 15              # so oft wird auch ein unverändertes Bild analysiert
 KOERPER_S = 10                  # Gesicht zu sehen: Personensuche (etwa zehnmal so teuer) nur so oft
 DA_MELDUNG_S = 60
+GLEICHES_GESICHT = 0.60         # so ähnliche Proben zweier Geister zeigen denselben Menschen, auch bei anderem Namen
 UNBENANNT_VERGESSEN_TAGE = 30   # nie benannte, lange nicht gesehene Gesichter löschen (Datensparsamkeit)
+
+
+def zahl(x) -> float:
+    return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else 0.0
 
 
 class Zuordnung:
@@ -49,12 +56,51 @@ class Zuordnung:
 
     def __init__(self, personen: dict | None = None):
         self.personen: dict[str, dict] = personen or {}
+        self.fremde: dict[str, dict] = {}         # benannte Gesichter der verbundenen Geister: Kennung → Eintrag mit „von“
+        self.gehoert_zu: dict[str, str] = {}      # Kennung eines fremden Gesichts → derselbe Mensch hier
+        self._verknuepft = None
         self.kandidaten: list[dict] = []          # Unbekannte, die noch nicht angelegt sind
         self.geaendert: set[str] = set()
         self.zaehler = {"gesichter": 0, "brauchbar": 0, "zugeordnet": 0, "mehrdeutig": 0, "neu": 0}
 
     def _aehnlichkeit(self, merkmale: list, pid: str) -> float:
         return max((aehnlichkeit(merkmale, p) for p in self.personen[pid].get("merkmale") or []), default=-1.0)
+
+    def uebernehmen(self, fremde: dict[str, dict]) -> dict[str, dict]:
+        """Gesichter der verbundenen Geister aufnehmen. Rückgabe: Namen, die dort vergeben wurden und hier fehlen oder älter
+        sind: ``{Kennung hier: {name, benannt_von, benannt}}``."""
+        stand = (sorted((k, p.get("von"), p.get("name"), p.get("benannt"), len(p["merkmale"])) for k, p in fremde.items()),
+                 sorted((k, p.get("name"), len(p.get("merkmale") or [])) for k, p in self.personen.items()))
+        if stand == self._verknuepft:
+            return {}
+        self.fremde, self.gehoert_zu, namen = fremde, {}, {}
+        for fid, f in fremde.items():
+            name, benannt = str(f.get("name") or ""), zahl(f.get("benannt"))
+            pid = fid if fid in self.personen else None
+            if pid is None:
+                naehe = {p: max((self._aehnlichkeit(m, p) for m in f["merkmale"]), default=-1.0) for p in self.personen}
+                gleich = [p for p, s in naehe.items() if s >= SCHWELLE and self.personen[p].get("name")
+                          and str(self.personen[p]["name"]).casefold() == name.casefold()]
+                pid = max(gleich or [p for p, s in naehe.items() if s >= GLEICHES_GESICHT], key=naehe.get, default=None)
+            if pid is None:
+                continue
+            self.gehoert_zu[fid] = pid
+            eigen = self.personen[pid]
+            if name and name != eigen.get("name") and (not eigen.get("name") or (pid == fid and benannt > zahl(eigen.get("benannt")))):
+                namen[pid] = {"name": name, "benannt_von": str(f.get("von") or ""), "benannt": benannt}
+                eigen.update(namen[pid])
+        self._verknuepft = stand
+        return namen
+
+    def _kennenlernen(self, fid: str, jetzt: float) -> str:
+        """Jemand, den bisher nur ein anderer Geist kannte, ist hier zu sehen."""
+        f = self.fremde[fid]
+        self.personen[fid] = {"name": str(f.get("name") or ""), "merkmale": [list(m) for m in f["merkmale"]], "bild": f.get("bild") or "",
+                              "bild_guete": zahl(f.get("bild_guete")), "benannt": zahl(f.get("benannt")),
+                              "benannt_von": str(f.get("von") or ""), "erstellt": jetzt, "zuletzt": jetzt, "gesehen": 0}
+        self.gehoert_zu[fid] = fid
+        self.geaendert.add(fid)
+        return fid
 
     @staticmethod
     def brauchbar(g: dict) -> bool:
@@ -66,7 +112,14 @@ class Zuordnung:
         self.zaehler["gesichter"] += len(gesichter)
         gut = [g for g in gesichter if self.brauchbar(g)]
         self.zaehler["brauchbar"] += len(gut)
-        werte = {(i, pid): self._aehnlichkeit(g["merkmale"], pid) for i, g in enumerate(gut) for pid in self.personen}
+        eigene = {(i, pid): self._aehnlichkeit(g["merkmale"], pid) for i, g in enumerate(gut) for pid in self.personen}
+        werte = dict(eigene)
+        for i, g in enumerate(gut):
+            for fid, f in self.fremde.items():
+                pid = self.gehoert_zu.get(fid, fid)
+                if pid not in self.personen:          # das eigene Gegenstück wurde eben gelöscht
+                    pid = fid
+                werte[i, pid] = max(werte.get((i, pid), -1.0), max((aehnlichkeit(g["merkmale"], m) for m in f["merkmale"]), default=-1.0))
         vergeben_g, vergeben_p, erkannt = set(), set(), []
         for (i, pid), s in sorted(werte.items(), key=lambda kv: -kv[1]):
             if s < SCHWELLE:
@@ -76,14 +129,16 @@ class Zuordnung:
             vergeben_g.add(i)
             vergeben_p.add(pid)
             erkannt.append(pid)
-            self._lernen(pid, gut[i], s, jetzt)
+            if pid not in self.personen:
+                self._kennenlernen(pid, jetzt)
+            self._lernen(pid, gut[i], eigene.get((i, pid), s), jetzt)
         neu = []
         self.kandidaten = [k for k in self.kandidaten if jetzt - k["letzte"] <= KANDIDAT_FENSTER_S]
         for i, g in enumerate(gut):
             if i in vergeben_g:
                 continue
             naechste = max((werte[(i, pid)] if (i, pid) in werte else self._aehnlichkeit(g["merkmale"], pid)
-                            for pid in self.personen), default=-1.0)
+                            for pid in {*self.personen, *(p for j, p in werte if j == i)}), default=-1.0)
             if naechste >= UNBEKANNT_UNTER:
                 self.zaehler["mehrdeutig"] += 1
                 continue
@@ -211,6 +266,15 @@ def laden() -> dict[str, dict]:
     return out
 
 
+def vom_verbund() -> dict[str, dict]:
+    """Benannte Gesichter der verbundenen Geister (der Controller hat sie geprüft). Unbenannte helfen hier nicht weiter."""
+    try:
+        liste = lifespace.verbund.gemeinsam("gesichter")
+    except lifespace.LifespaceError:
+        return {}
+    return {str(p["id"]): p for p in liste if p.get("name") and p.get("merkmale")}
+
+
 def abgleichen(zu: Zuordnung, jetzt: float):
     """Namen und Löschungen von außen (Oberfläche, Geist) übernehmen, Neue von außen aufnehmen."""
     gespeichert = laden()
@@ -219,14 +283,24 @@ def abgleichen(zu: Zuordnung, jetzt: float):
             del zu.personen[pid]                       # von außen gelöscht
     for pid, p in gespeichert.items():
         if pid in zu.personen:
-            zu.personen[pid]["name"] = str(p.get("name") or "")
+            name_uebernehmen(zu.personen[pid], p)
         else:
             zu.personen[pid] = p
+    for pid, name in zu.uebernehmen(vom_verbund()).items():
+        if pid in gespeichert:
+            lifespace.memory.set(f"gesicht:{pid}", {**gespeichert[pid], **name}, geteilt=True)
     grenze = jetzt - UNBENANNT_VERGESSEN_TAGE * 86400
     for pid, p in list(zu.personen.items()):
         if not p.get("name") and float(p.get("zuletzt") or 0) < grenze:
             lifespace.memory.delete(f"gesicht:{pid}", geteilt=True)
             del zu.personen[pid]
+
+
+def name_uebernehmen(p: dict, von: dict):
+    p["name"] = str(von.get("name") or "")
+    for feld in ("benannt", "benannt_von"):
+        if feld in von:
+            p[feld] = von[feld]
 
 
 def speichern(zu: Zuordnung, gespeichert: dict[str, float], jetzt: float):
@@ -238,12 +312,13 @@ def speichern(zu: Zuordnung, gespeichert: dict[str, float], jetzt: float):
             continue
         key = f"gesicht:{pid}"
         vorhanden = lifespace.memory.get(key, None, geteilt=True)
-        if vorhanden is None and pid in gespeichert:
+        if vorhanden is None and pid in gespeichert:         # eine von einem anderen Geist übernommene Kennung ist hier noch neu
             del zu.personen[pid]                       # inzwischen gelöscht
+            zu.fremde.pop(pid, None)
             zu.geaendert.discard(pid)
             continue
         if isinstance(vorhanden, dict):
-            p["name"] = str(vorhanden.get("name") or "")
+            name_uebernehmen(p, vorhanden)
         lifespace.memory.set(key, p, geteilt=True)
         gespeichert[pid] = jetzt
         zu.geaendert.discard(pid)

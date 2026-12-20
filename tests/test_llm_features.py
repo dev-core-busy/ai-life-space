@@ -89,6 +89,14 @@ def test_auto_temperature_and_effort_mapping():
     assert body["reasoning_effort"] == "minimal"         # off -> minimal (wie jarvis)
 
 
+def test_genau_nur_fuer_diesen_aufruf():
+    server = FakeServer(*[(200, sse(text_chunk("ok", "stop")))] * 2)
+    svc = service(server, temperature=0.7)
+    run(svc.chat([{"role": "user", "content": "x"}], genau=True))
+    run(svc.chat([{"role": "user", "content": "x"}]))
+    assert [r["temperature"] for r in server.requests] == [0.0, 0.7]
+
+
 def test_openrouter_reasoning_object():
     server = FakeServer((200, sse(text_chunk("ok", "stop"))))
     svc = service(server, provider="openrouter", reasoning_effort="off", temperature=0.2)

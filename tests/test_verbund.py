@@ -21,6 +21,13 @@ ROOT = Path(__file__).resolve().parent.parent
 SCHLUESSEL = "a" * 64
 
 
+@pytest.fixture(autouse=True)
+def ohne_pruefendes_llm(monkeypatch):
+    """Das Entfernen von Aufforderungen braucht ein LLM – geprüft in ``test_einschleusung.py``."""
+    from lifespace import kognition
+    monkeypatch.setattr(kognition, "entschaerfen", lambda texte, alles=False: list(texte))
+
+
 class Installation:
     """Ein Controller-Ausschnitt mit echtem Verbund, Store und Weboberfläche (ohne Skripte)."""
 
@@ -246,7 +253,7 @@ def test_wissen_austauschen(paar):
     erg = lauf(_mit(kyma, kyma.verbund.wissen_holen("ARIS", "faehigkeit", name="tage_zwischen")))
     assert erg["code"].startswith("BESCHREIBUNG")
     with pytest.raises(VerbundFehler, match="Unbekannte Art"):
-        lauf(_mit(kyma, kyma.verbund.wissen_holen("ARIS", "personen")))
+        lauf(_mit(kyma, kyma.verbund.wissen_holen("ARIS", "geheimnisse")))
     arten = [e["text"] for e in aris.store.verbund_verlauf() if e["art"] == "wissen"]
     assert arten == ["Einsichten abgefragt (Suche „Bilder“): 1 Treffer", "Fähigkeit „tage_zwischen“ abgefragt"]
     assert aris.nachrichten() == []                  # Wissensabfragen stören den Geist nicht
@@ -369,7 +376,8 @@ def test_geist_fragen_wartet_auf_antwort(monkeypatch):
                "data": {"id": "d" * 16, "von": "ARIS", "text": "42", "antwort_auf": "e" * 16, "faden": "f" * 16}})
         return {"id": "e" * 16, "faden": "f" * 16, "runde": 1, "an": "ARIS"}
     monkeypatch.setattr(mod.lifespace.verbund, "senden", senden)
-    assert mod.werkzeug("geist_fragen", {"an": "ARIS", "text": "Was ist die Antwort?"}) == "ARIS antwortet: 42"
+    erg = mod.werkzeug("geist_fragen", {"an": "ARIS", "text": "Was ist die Antwort?"})
+    assert "\nARIS antwortet: 42\n" in erg and erg.startswith(mod.kg.FREMD_ANFANG) and erg.endswith(mod.kg.FREMD_ENDE)
     assert "d" * 16 in mod.abgeholt and handler == []
     # Die abgeholte Antwort wird im Zyklus nicht noch einmal beantwortet
     monkeypatch.setattr(mod.kg, "frage_json", lambda *a, **k: pytest.fail("keine zweite Antwort"))
@@ -507,7 +515,7 @@ def test_gleichzeitige_fragen_blockieren_nicht(monkeypatch):
             h(ev)
         return {"id": "e" * 16 if antwort_auf is None else "j" * 16, "faden": "f" * 16, "runde": 1, "an": "ARIS"}
     monkeypatch.setattr(mod.lifespace.verbund, "senden", senden)
-    assert mod.werkzeug("geist_fragen", {"an": "ARIS", "text": "Woran arbeitest du?"}) == "ARIS antwortet: Ich lerne Schach."
+    assert "\nARIS antwortet: Ich lerne Schach.\n" in mod.werkzeug("geist_fragen", {"an": "ARIS", "text": "Woran arbeitest du?"})
     assert gesendet[1] == ("Ich arbeite an Go.", "g" * 16) and "g" * 16 in mod.abgeholt and handler == []
 
 

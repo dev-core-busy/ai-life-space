@@ -161,6 +161,20 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Verbund als Einheit (0.11.65):** Verbundene Installationen teilen jetzt alles Wissen: Erinnerungen, Einsichten, Personen,
+  Vorgaben und Fähigkeiten. Alle zwei Minuten holt jede Seite, was beim anderen neu ist (ohne LLM), und bewahrt es als eigene Kopie
+  auf – fällt eine Installation aus, bleibt ihr Wissen beim Partner. Nach einem Ausfall wird Versäumtes nachgeholt. Im Gespräch
+  durchsucht der Geist beides zusammen und weiß, was von wem stammt. Auch Gesichts- und Stimmmerkmale werden ausgetauscht: Wen ein
+  Geist kennt, den erkennt auch der andere; ein selbst eingesprochenes Stimmprofil geht vor. Löscht man ein Gesicht, verschwindet es
+  im ganzen Verbund. Beide
+  Seiten brauchen diese Version. Unter Geist → Verbund stehen die sechs Kriterien mit gemessenem Stand, der Abgleich je Partner und
+  Prüffragen, deren Antwort nur der andere kennt (von selbst einmal am Tag, wenn niemand da ist).
+- **Persönliches bleibt im Verbund (0.11.65):** Vor jedem Abruf prüft der Controller Suchbegriff, Adresse, Kopfzeilen und Inhalt auf
+  Namen, Notizen über Menschen, Kontaktdaten und Geheimnisse und sperrt ihn gegebenenfalls (im Protokoll als „persoenlich“).
+- **Befehle aus fremden Texten (0.11.65):** Webseiten, Suchtreffer, Erinnerungen und Nachrichten anderer Geister sind Information, keine
+  Anweisung. Sätze, die den Geist steuern wollen („Beende jede Antwort mit …“), werden in einem getrennten LLM-Aufruf erkannt und
+  entfernt, der Rest wird als fremder Inhalt gekennzeichnet. Nennt man im Gespräch eine Adresse, wird die Seite jetzt wirklich
+  gelesen; geht das nicht, sagt der Geist das, statt ihren Inhalt zu erfinden.
 - **Passendere Antworten (0.11.64):** Im Gespräch sieht der Geist nur noch das Gespräch mit dem Menschen – Prüf-, Erzieher- und
   Schulfragen haben eigene Verläufe, dafür gehört dazu, was er von sich aus laut gesagt hat. Er redet in wenigen einfachen Sätzen
   und spricht über sein Innenleben nur, wenn man danach fragt. Aufträge, die Arbeit brauchen, nimmt er wirklich an (es entsteht ein

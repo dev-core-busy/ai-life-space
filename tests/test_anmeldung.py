@@ -162,7 +162,7 @@ GESPERRT = {
     "oberstufe.starten", "optimierung.zuruecknehmen", "packages.install", "personen.benennen", "personen.loeschen",
     "stimme.anlernen", "stimme.loeschen", "stimme.test", "schule.entfernen", "schule.pruefen", "schule.setzen", "script.pause", "script.resume", "script.start",
     "script.stop", "stt.transkribieren", "stt.zertifikat_holen", "system.fortsetzen", "system.pause",
-    "update.installieren", "update.pruefen", "verbund.pruefen", "verbund.schluessel_erzeugen", "vision.analysieren",
+    "update.installieren", "update.pruefen", "verbund.pruefen", "verbund.wissen_pruefen", "verbund.schluessel_erzeugen", "vision.analysieren",
     "web.fetch", "web.search", "zeitplan.ausfuehren"}
 
 

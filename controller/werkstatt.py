@@ -48,7 +48,7 @@ LIMITS = {"ram_mb": 1024, "cpu_s": BEFEHL_MAX_S, "dateigroesse_mb": 50}
 # In der Werkstatt echt: Lesen, Denken, Nachschlagen, Pakete. Gedächtnis und der Rest: siehe ``_trocken``.
 ECHT = frozenset({"ping", "whoami", "llm.chat", "llm.abbrechen", "llm.verbrauch", "packages.install", "packages.list",
                   "memory.search", "events.subscribe", "events.unsubscribe", "process.list", "geist.grenzen",
-                  "web.search", "verbund.status"})
+                  "web.search", "verbund.status", "verbund.gemeinsam"})
 # Wirkt nach außen: nur aufschreiben, mit einer unauffälligen Antwort
 TROCKEN = {"events.publish": {"zugestellt": 0}, "lautsprecher.sagen": {"gesprochen": True, "dauer_s": 0.0},
            "lautsprecher.abspielen": {"dauer_s": 0.0}, "lautsprecher.ausgesprochen": {}, "dialog.teil": {},
