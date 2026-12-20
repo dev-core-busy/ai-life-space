@@ -9,6 +9,7 @@ Herkunft und Lizenzen:
   MIT bzw. Apache 2.0.  Stimmen „thorsten“ und „kerstin“ – Piper-Stimmen, Datensätze CC0.  faster-whisper – MIT.
   Stimme „caro“ – Pocket TTS von Kyutai: Programm MIT, Modell CC BY 4.0 (Namensnennung: Kyutai),
   Stimmvorlage „caro_davy“ aus Voice-Zero (LibriVox), CC0.
+  Stimmvergleich: CAM++ (3D-Speaker, Apache 2.0), gerechnet mit sherpa-onnx (Apache 2.0).
   Einbettungen: multilingual-e5-small (intfloat, MIT), int8-ONNX-Fassung von Xenova, feste Revision.
 """
 
@@ -70,6 +71,12 @@ KATALOG: dict[str, tuple[Datei, ...]] = {
               "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539", 7_031_645),
         Datei("innensicht/tokenizer_config.json", f"{QWEN05}/tokenizer_config.json",
               "5b5d4f65d0acd3b2d56a35b56d374a36cbc1c8fa5cf3b3febbbfabf22f359583", 7_305),
+    ),
+    # Wer spricht? CAM++ aus 3D-Speaker (Apache-2.0), veröffentlicht vom Projekt sherpa-onnx
+    "sprecher": (
+        Datei("sprecher/campplus_zh_en_16k.onnx", "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/"
+              "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+              "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b", 28_281_165),
     ),
     "einbettung": (
         Datei("einbettung/model_quantized.onnx", f"{E5}/onnx/model_quantized.onnx",

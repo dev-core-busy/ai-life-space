@@ -20,6 +20,7 @@ Eintrag im Audit-Log. Was der Gast bekommt, wird zusätzlich geschwärzt (``sett
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -98,9 +99,17 @@ def _gleicher_ursprung(headers) -> bool:
     return urlsplit(origin).netloc == headers.get("host", "")
 
 
+def oberflaeche() -> tuple[str, str]:
+    """Die Oberfläche und ihr Stand (Prüfsumme), den sie beim Live-Kanal nennt."""
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    stand = hashlib.sha256(html.encode()).hexdigest()[:12]
+    return html.replace("__OBERFLAECHE__", stand), stand
+
+
 def create_app(controller) -> FastAPI:
     app = FastAPI(title="ai-life-space Controller", docs_url=None, redoc_url=None, openapi_url=None)
     anm = controller.anmeldung
+    _, app.state.stand = oberflaeche()
 
     def rolle(conn) -> str | None:
         return anm.rolle(conn.cookies.get(COOKIE))
@@ -134,8 +143,10 @@ def create_app(controller) -> FastAPI:
 
     @app.get("/")
     async def index(request: Request):
-        seite = "index.html" if angemeldet(request) else "anmeldung.html"
-        return FileResponse(STATIC / seite, headers={"Cache-Control": "no-store"})
+        if angemeldet(request):
+            html, app.state.stand = oberflaeche()
+            return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+        return FileResponse(STATIC / "anmeldung.html", headers={"Cache-Control": "no-store"})
 
     @app.get("/auge.js")
     async def auge():
@@ -306,7 +317,14 @@ def create_app(controller) -> FastAPI:
             await ws.close(code=4401)
             return
         await ws.accept()
+        if ws.query_params.get("stand") != app.state.stand:
+            # Offene Seite von vor einer Aktualisierung: Auf 4401 lädt sie sich neu (auch jede ältere Fassung). Live: Nach dem
+            # Update lief im offenen Tab die alte Oberfläche weiter – samt altem Mikrofonknopf.
+            await ws.close(code=4401)
+            return
         gast = rolle(ws) == GAST
+        if not gast and (zone := ws.query_params.get("zone", "")):
+            controller.zeitzone_merken(zone[:64])
         wecker, uhr = asyncio.Event(), asyncio.get_running_loop().time
         controller.live_wecker.add(wecker)
         naechster, gesendet = 0.0, controller.dialog_nr
@@ -343,7 +361,7 @@ def create_app(controller) -> FastAPI:
             return
         await ws.accept()
         browser = controller.hardware.browser
-        verbindung = _WsVerbindung(ws)
+        verbindung, absicht = _WsVerbindung(ws), False
         try:
             hallo = await asyncio.wait_for(ws.receive_json(), HALLO_TIMEOUT_S)
             if not isinstance(hallo, dict) or hallo.get("typ") != "hallo" or not isinstance(hallo.get("geraete"), list):
@@ -354,6 +372,7 @@ def create_app(controller) -> FastAPI:
             while True:
                 m = await ws.receive()
                 if m["type"] == "websocket.disconnect":
+                    absicht = m.get("code") in (1000, 1005)        # ausgeschaltet; 1001/1006: Seite lädt neu, Netz weg
                     break
                 if m.get("bytes"):
                     browser.empfangen(verbindung, m["bytes"])
@@ -369,7 +388,7 @@ def create_app(controller) -> FastAPI:
         except (WebSocketDisconnect, RuntimeError, asyncio.TimeoutError, ValueError, HardwareError):
             pass
         finally:
-            await browser.trennen(verbindung)
+            await browser.trennen(verbindung, absicht)
 
     return app
 

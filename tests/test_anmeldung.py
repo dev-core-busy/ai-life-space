@@ -1,5 +1,6 @@
 """Anmeldung an der Weboberfläche (controller/anmeldung.py, controller/web.py)."""
 
+import re
 import time
 from types import SimpleNamespace
 
@@ -10,7 +11,9 @@ from starlette.websockets import WebSocketDisconnect
 from controller import anmeldung as anm_mod
 from controller.anmeldung import Anmeldung
 from controller.config import Config
-from controller.web import COOKIE, create_app
+from controller.web import COOKIE, create_app, oberflaeche
+
+LIVE = "/api/live?stand=" + oberflaeche()[1]
 
 
 @pytest.fixture
@@ -41,7 +44,7 @@ def test_ohne_sitzung_gesperrt(web):
     assert web.get("/api/dialog-bild/" + "0" * 20 + ".jpg").status_code == 401
     assert web.aufrufe == []
     with pytest.raises(Exception):
-        with web.websocket_connect("/api/live") as ws:
+        with web.websocket_connect(LIVE) as ws:
             ws.receive_json()
 
 
@@ -72,10 +75,26 @@ def test_anmelden_rpc_live_abmelden(web):
     assert web.post("/api/rpc", json={"method": "anmeldung.passwort_setzen",
                                       "params": {"passwort": "x" * 10}}).status_code == 404
     # Der TestClient reicht seine Cookies nicht an WebSockets weiter – wie ein Browser von Hand setzen
-    with web.websocket_connect("/api/live", headers={"Cookie": f"{COOKIE}={web.cookies[COOKIE]}"}) as ws:
+    with web.websocket_connect(LIVE, headers={"Cookie": f"{COOKIE}={web.cookies[COOKIE]}"}) as ws:
         assert ws.receive_json() == {"version": "x"}
     web.post("/api/abmelden")
     assert web.post("/api/rpc", json={"method": "script.list"}).status_code == 401
+
+
+def test_offene_seite_laedt_sich_nach_einer_aktualisierung_neu(web):
+    """Live: Nach dem Update lief im offenen Tab die alte Oberfläche weiter – samt altem Mikrofonknopf."""
+    web.ctrl.anmeldung.setze_passwort("geheim-123")
+    web.post("/api/anmelden", json={"benutzer": "admin", "passwort": "geheim-123"})
+    keks = {"Cookie": f"{COOKIE}={web.cookies[COOKIE]}"}
+    for alt in ("/api/live", "/api/live?stand=vorher"):                   # jede ältere Fassung nennt gar keinen Stand
+        with pytest.raises(WebSocketDisconnect) as aus:
+            with web.websocket_connect(alt, headers=keks) as ws:
+                ws.receive_json()
+        assert aus.value.code == 4401                                     # darauf lädt die Seite neu
+    seite = web.get("/").text
+    stand = re.search(r'const OBERFLAECHE = "([0-9a-f]{12})"', seite).group(1)
+    with web.websocket_connect(f"/api/live?stand={stand}", headers=keks) as ws:
+        assert ws.receive_json() == {"version": "x"}
 
 
 def test_fremder_ursprung_abgewiesen(web):
@@ -86,7 +105,7 @@ def test_fremder_ursprung_abgewiesen(web):
     assert web.post("/api/rpc", json={"method": "script.list"},
                     headers={"Origin": "http://als.test"}).status_code == 200
     with pytest.raises(Exception):
-        with web.websocket_connect("/api/live", headers={"Origin": "http://boese.example",
+        with web.websocket_connect(LIVE, headers={"Origin": "http://boese.example",
                                                          "Cookie": f"{COOKIE}={web.cookies[COOKIE]}"}) as ws:
             ws.receive_json()
 
@@ -141,7 +160,7 @@ GESPERRT = {
     "leinwand.zustand", "llm.test", "mikrofon.test", "mikrofon.weckwort_pruefen", "mikrofon.weckwort_test",
     "modelle.laden", "mount.mount", "mount.umount", "netzfilter.ziele_setzen", "oberstufe.facharbeit_entfernen", "oberstufe.facharbeit_setzen",
     "oberstufe.starten", "optimierung.zuruecknehmen", "packages.install", "personen.benennen", "personen.loeschen",
-    "schule.entfernen", "schule.pruefen", "schule.setzen", "script.pause", "script.resume", "script.start",
+    "stimme.anlernen", "stimme.loeschen", "stimme.test", "schule.entfernen", "schule.pruefen", "schule.setzen", "script.pause", "script.resume", "script.start",
     "script.stop", "stt.transkribieren", "stt.zertifikat_holen", "system.fortsetzen", "system.pause",
     "update.installieren", "update.pruefen", "verbund.pruefen", "verbund.schluessel_erzeugen", "vision.analysieren",
     "web.fetch", "web.search", "zeitplan.ausfuehren"}
@@ -203,7 +222,7 @@ def test_gast_darf_nur_ansehen(web):
     assert web.post("/api/passwort", json={"alt": "geheim-123", "neu": "uebernommen-1"}).status_code == 403
     assert anm.pruefe_passwort("geheim-123")
     keks = {"Cookie": f"{COOKIE}={web.cookies[COOKIE]}"}
-    with web.websocket_connect("/api/live", headers=keks) as ws:         # Live-Status sieht er
+    with web.websocket_connect(LIVE, headers=keks) as ws:         # Live-Status sieht er
         assert ws.receive_json() == {"version": "x"}
     with pytest.raises(WebSocketDisconnect) as aus:                       # Gerät anmelden nicht
         with web.websocket_connect("/api/geraet", headers=keks) as ws:

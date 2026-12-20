@@ -519,6 +519,14 @@ def lautsprecher_an() -> bool:
         return False
 
 
+def ortszeit() -> str:
+    """Datum und Uhrzeit am Ort des Menschen, ausgeschrieben (der Container selbst läuft in UTC)."""
+    try:
+        return str(default_client().call("geist.grenzen").get("jetzt") or "")
+    except Exception:  # noqa: BLE001 – älterer Controller oder keine Verbindung
+        return ""
+
+
 def identitaet() -> dict:
     """Name dieser Installation und erlaubte Partner im Verbund (vom Controller, ``geist.grenzen``)."""
     try:
@@ -536,7 +544,9 @@ def identitaet_block(ident: dict | None = None) -> str:
     if ident.get("name"):
         # Der Name ist der des Geistes, nicht bloß eine Kennung der Installation. Woher er kommt, ist fester Teil der
         # Identität (vom Menschen gepflegt) – nicht vom Gedächtnisabruf abhängig, der Altes verdrängen kann.
-        teile.append(f"Dein Name ist {ident['name']}; mit diesem Namen sprechen dich Menschen und andere Geister an.")
+        teile.append(f"Dein Name ist {ident['name']}; mit diesem Namen sprechen dich Menschen und andere Geister an. "
+                     "Ähnliche Schreibweisen sind Hör- oder Tippfehler und meinen dich: Korrigiere niemanden deswegen, sprich es nicht an "
+                     "und ändere deinen Namen nie deshalb.")
         if ident.get("name_herkunft"):
             teile.append(f"Herkunft deines Namens (gesichert): {ident['name_herkunft']}")
         else:

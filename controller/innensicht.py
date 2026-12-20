@@ -116,9 +116,9 @@ def erfahrung(dialog: list[dict], ziele: list[dict], seit: float) -> list[str]:
 
 class Innensicht:
     def __init__(self, store: Store, modelle: Modelle, data_dir: Path, aktiv: Callable[[], bool],
-                 ist_pausiert: Callable[[], bool], publish: Callable):
+                 ist_pausiert: Callable[[], bool], publish: Callable, mensch_da: Callable[[], bool] = lambda: False):
         self.store, self.modelle, self.aktiv = store, modelle, aktiv
-        self.ist_pausiert, self.publish = ist_pausiert, publish
+        self.ist_pausiert, self.publish, self.mensch_da = ist_pausiert, publish, mensch_da
         self.verzeichnis = data_dir / "innensicht"
         self.venv = data_dir / "innensicht-venv"
         self.adapter = self.verzeichnis / "adapter"
@@ -304,7 +304,7 @@ class Innensicht:
         loop = asyncio.get_running_loop()
         while True:
             try:
-                if self.aktiv() and not self.ist_pausiert():
+                if self.aktiv() and not self.ist_pausiert() and not self.mensch_da():
                     if not self.umgebung_bereit() and loop.time() >= self._umgebung_nach:
                         self._umgebung_nach = loop.time() + UMGEBUNG_WIEDERHOLEN_S
                         await self.umgebung_sicherstellen()
@@ -312,7 +312,7 @@ class Innensicht:
                         self._laden_nach = loop.time() + UMGEBUNG_WIEDERHOLEN_S
                         await self.modelle.sicherstellen(MODELL)
                     if self.bereit():
-                        await self.runde()
+                        await self.allein(self.runde())
                     self.fehler = ""
                 elif self.worker.laeuft:
                     await self.worker.stop()
@@ -322,6 +322,21 @@ class Innensicht:
                 self.fehler = f"{type(exc).__name__}: {exc}"[:300]
                 log.warning("Innensicht: %s", self.fehler)
             await asyncio.sleep(LESEN_S)
+
+    async def allein(self, arbeit):
+        """Nur, solange niemand da ist: Der Kern braucht ein halbes Gigabyte und mehrere Kerne. Live (2 GB) stockte der
+        Controller dadurch mitten im Gespräch, und der Browser verlor Mikrofon und Lautsprecher."""
+        lauf = asyncio.ensure_future(arbeit)
+        try:
+            while not (await asyncio.wait({lauf}, timeout=1))[0]:
+                if self.mensch_da():
+                    lauf.cancel()
+                    await asyncio.wait({lauf})
+                    self.worker.abbrechen()
+                    return
+            lauf.result()
+        finally:
+            lauf.cancel()
 
     async def runde(self):
         await self.lesen()

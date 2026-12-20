@@ -22,6 +22,7 @@ KURZ_STILLE_MS = 300
 VERGESSEN_MS = 1000          # danach gehört Gesagtes nicht mehr zusammen
 HOECHSTENS_MS = 10_000
 ECHOS_MAX = 3                # so oft in Folge nur die eigene Stimme: in dieser Ansage nicht weiter prüfen (kostet Erkennung)
+FREMD_AB_MS = 1200           # vorher ist eine Stimme nicht sicher genug als fremd zu erkennen
 FREMDE_WOERTER = 3           # so viele Wörter, die nicht von mir stammen, sind ein Einwurf
 FREMD_ANTEIL = 0.5
 
@@ -122,6 +123,8 @@ class Mithoeren:
             return
         if urteil == "ja":
             self.angenommen = True
+        elif urteil == "fremd":                  # eine andere Stimme: vergessen und frisch weiterhören
+            self.leeren()
         elif urteil == "echo":
             self.leeren()
             self.echos += 1

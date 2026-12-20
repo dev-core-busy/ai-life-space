@@ -12,6 +12,7 @@ import shutil
 import signal
 import sqlite3
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from lifespace import kognition, protocol
 
@@ -71,6 +72,7 @@ class Controller:
         self._vision_stand: dict[str, bytes] = {}  # Skript → Graustufenbild der letzten Analyse (_hw_vision)
         self._dialog_stand = 0.0                 # Zeit der letzten gespeicherten Nachricht
         self._teil: dict | None = None           # Antwort, die gerade entsteht
+        self._stimmtest: dict | None = None
         self._gespraech: dict | None = None      # Anzeige: gehört bzw. der Geist denkt gerade darüber nach
         self.audit = Audit(cfg.db_path)
         self.llm = LLMService(cfg.llm, cfg.llm_fallback)
@@ -120,7 +122,8 @@ class Controller:
                                    automatisch=lambda: bool(self.cfg.geist.erzieher))
         self.innensicht = Innensicht(self.store, self.hardware.modelle, cfg.data_dir,
                                      aktiv=lambda: bool(self.cfg.geist.innensicht), ist_pausiert=lambda: bool(self.pause),
-                                     publish=lambda t, d: self.events.publish(t, d, von="controller"))
+                                     publish=lambda t, d: self.events.publish(t, d, von="controller"),
+                                     mensch_da=lambda: self.approvals.anwesend() or self.hardware.browser.gespraech)
         self.sandbox.on_start = self._on_script_start
         self.sandbox.on_exit = self._on_script_exit
         self.ipc = RpcServer(
@@ -983,6 +986,7 @@ class Controller:
         return {"eigene_ziele_pro_tag": self.cfg.geist.eigene_ziele_pro_tag,
                 "llm_an": self.cfg.llm.aktiv, "internet_an": self.cfg.internet.aktiv,
                 "lautsprecher_an": self.hardware.kann_sprechen(),
+                "jetzt": self.jetzt(),
                 "name": self.cfg.name, "name_herkunft": self.cfg.name_herkunft, "verbund_an": self.cfg.verbund.aktiv,
                 "partner": [n for n, p in self.cfg.verbund.partner.items() if p.erlaubt]}
 
@@ -1223,6 +1227,9 @@ class Controller:
             "mikrofon.test": self._a_mic_test,
             "mikrofon.weckwort_pruefen": self._a_weckwort_pruefen,
             "mikrofon.weckwort_test": self._a_weckwort_test,
+            "stimme.anlernen": self._a_stimme_anlernen,
+            "stimme.loeschen": self._a_stimme_loeschen,
+            "stimme.test": self._a_stimme_test,
             "lautsprecher.testton": self._a_testtone,
             "lautsprecher.stopp": self._a_speaker_stop,
             "lautsprecher.sagen": self._a_sagen,
@@ -1326,6 +1333,82 @@ class Controller:
             raise self._hw(exc) from exc
         return {"sekunden": sekunden, "gehoert": gehoert, "erkannt": any(g["erkannt"] for g in gehoert),
                 "fehler": self.hardware.mikrofon.fehler}
+
+    async def _a_stimme_anlernen(self, ctx, params):
+        """Eigene Stimme einsprechen: nimmt ``sekunden`` lang auf. Gespeichert wird nur das Stimmprofil, nicht der Ton."""
+        try:
+            sekunden = min(60.0, max(10.0, float(params.get("sekunden") or 25)))
+        except (TypeError, ValueError):
+            raise RpcError(protocol.INVALID_PARAMS, "sekunden muss eine Zahl sein") from None
+        self._stimmtest_beenden()
+        try:
+            return await self.hardware.stimme_anlernen(sekunden)
+        except HardwareError as exc:
+            raise self._hw(exc) from exc
+
+    async def _a_stimme_loeschen(self, ctx, params):
+        self._stimmtest_beenden()
+        self.hardware.stimme_loeschen()
+        return {"geloescht": True}
+
+    STIMMTEST_S = 180
+
+    def zeitzone_merken(self, zone: str):
+        """Der Container läuft in UTC; die Ortszeit des Menschen kennt sein Browser."""
+        datei = self.cfg.data_dir / "zeitzone"
+        try:
+            ZoneInfo(zone)
+            if not datei.is_file() or datei.read_text() != zone:
+                datei.write_text(zone)
+        except (OSError, ValueError, KeyError):
+            pass
+
+    def jetzt(self) -> str:
+        """„Sonntag, 20. Dezember 2026, 09:20 Uhr“ – Ortszeit des Menschen."""
+        try:
+            d = datetime.now(ZoneInfo((self.cfg.data_dir / "zeitzone").read_text()))
+        except (OSError, ValueError, KeyError):
+            d = datetime.now()
+        tag = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")[d.weekday()]
+        monat = ("Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember")[d.month - 1]
+        return f"{tag}, {d.day}. {monat} {d.year}, {d:%H:%M} Uhr"
+
+    def _stimmtest_beenden(self):
+        if self._stimmtest and not self._stimmtest["lauf"].done():
+            self._stimmtest["lauf"].cancel()
+
+    async def _a_stimme_test(self, ctx, params):
+        """Live-Test: ``aktion`` start | stand | stopp. Solange er läuft, bekommt der Geist nichts vom Mikrofon."""
+        aktion = params.get("aktion") or "stand"
+        if aktion == "start":
+            if not self.hardware.sprecher.eingerichtet:
+                raise RpcError(protocol.INVALID_PARAMS, "Erst die eigene Stimme einsprechen")
+            self._stimmtest_beenden()
+            t = {"gehoert": [], "fehler": "", "ende": time.time() + self.STIMMTEST_S}
+
+            async def lauf():
+                try:
+                    async with asyncio.timeout(self.STIMMTEST_S), self.hardware.test_lauschen(stimme=True) as q:
+                        while True:
+                            t["gehoert"].append(await q.get())
+                except TimeoutError:
+                    pass
+                except HardwareError as exc:
+                    t["fehler"] = str(exc)
+            t["lauf"] = asyncio.create_task(lauf())
+            self._stimmtest = t
+            await asyncio.sleep(0.05)
+        elif aktion == "stopp":
+            self._stimmtest_beenden()
+            await asyncio.sleep(0)
+        elif aktion != "stand":
+            raise RpcError(protocol.INVALID_PARAMS, "aktion muss start, stand oder stopp sein")
+        t = self._stimmtest
+        if not t:
+            return {"laeuft": False, "gehoert": [], "fehler": "", "rest_s": 0}
+        laeuft = not t["lauf"].done()
+        return {"laeuft": laeuft, "gehoert": t["gehoert"][-100:], "rest_s": max(0, round(t["ende"] - time.time())) if laeuft else 0,
+                "fehler": t["fehler"] or self.hardware.sprecher.fehler or self.hardware.mikrofon.fehler}
 
     async def _a_weckwort_pruefen(self, ctx, params):
         """Weckwort-Erkennung an einem Satz ausprobieren (Oberfläche: Konfiguration → Hardware → Mikrofon)."""

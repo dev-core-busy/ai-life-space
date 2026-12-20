@@ -3,6 +3,7 @@
 import asyncio
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -336,6 +337,85 @@ def test_gespraech_endet_mit_der_verbindung(tmp_path):
         await hub.browser.trennen(c)
         assert not hub.mikrofon.running and not geoeffnet
         await hub.stop()
+    asyncio.run(go())
+
+
+def abgerissen_hub(tmp_path, **laut):
+    return HardwareHub(HardwareConfig(lautsprecher=LautsprecherConfig(**laut), tts=TTSConfig(aktiv=True)), tmp_path)
+
+
+@pytest.mark.parametrize("gespraech", (False, True))
+def test_abgerissene_verbindung_verschluckt_keine_antwort(tmp_path, monkeypatch, gespraech):
+    """Live: Der Controller stockte, der Browser war 46 s weg – die Antwort kam stumm und ohne Hinweis."""
+    async def go():
+        hub = abgerissen_hub(tmp_path, **({} if gespraech else {"aktiv": True, "quelle": "browser"}))
+
+        async def erzeugen(t):
+            yield pcm_to_wav(b"\x01\x00" * 1600)
+        monkeypatch.setattr(hub.tts, "saetze_erzeugen", erzeugen)
+        a, b, c = Browser(hub), Browser(hub), Browser(hub)
+        await hub.browser.verbinden(a, ["mikrofon", "lautsprecher"], gespraech=gespraech)
+        await hub.browser.trennen(a)                                     # abgerissen, nicht ausgeschaltet
+        assert hub.kann_sprechen()
+        satz = asyncio.create_task(hub.sagen("Morgen regnet es.", "geist"))
+        await asyncio.sleep(0.1)
+        assert not satz.done()
+        await hub.browser.verbinden(b, ["mikrofon", "lautsprecher"], gespraech=gespraech)
+        await bis(lambda: b.laufend)
+        await hub.browser.trennen(b)                                     # … und noch einmal, mitten im Satz
+        await asyncio.sleep(0.05)
+        await hub.browser.verbinden(c, ["mikrofon", "lautsprecher"], gespraech=gespraech)
+        await bis(lambda: c.laufend)
+        c.fertig()
+        assert (await asyncio.wait_for(satz, 3))["gesprochen"]
+        await hub.browser.trennen(c, absicht=True)                       # ausgeschaltet heißt ausgeschaltet
+        assert not hub.kann_sprechen()
+        await hub.stop()
+    asyncio.run(go())
+
+
+def test_kommt_der_browser_nicht_wieder_wartet_nur_eine_antwort(tmp_path, monkeypatch):
+    async def go():
+        monkeypatch.setattr("controller.hardware.VERMISST_WARTEN_S", 0.1)
+        hub = abgerissen_hub(tmp_path)
+        ausgegeben = []
+        monkeypatch.setattr("controller.hardware.effektive_quelle", lambda *a: ausgegeben.append(a) or "sim")
+
+        async def erzeugen(t):
+            yield pcm_to_wav(b"\x01\x00" * 1600)
+        monkeypatch.setattr(hub.tts, "saetze_erzeugen", erzeugen)
+        await hub.browser.verbinden(a := Browser(hub), ["mikrofon", "lautsprecher"], gespraech=True)
+        await hub.browser.trennen(a)
+        ausgegeben.clear()
+        with pytest.raises(HardwareError, match="ausgeschaltet"):
+            await hub.lautsprecher.play(pcm_to_wav(b"\x01\x00" * 1600), "geist", sprache=True)
+        assert not ausgegeben and not hub.kann_sprechen()                # nie auf den Lautsprecher des Rechners
+        await hub.stop()
+    asyncio.run(go())
+
+
+def test_innensicht_gibt_den_speicher_frei_sobald_jemand_da_ist(tmp_path):
+    from controller.innensicht import Innensicht
+    from controller.worker import Worker
+
+    async def go():
+        da = {"mensch": False}
+        kern = Innensicht(None, SimpleNamespace(pfad=lambda m: tmp_path), tmp_path, lambda: True, lambda: False, None,
+                          mensch_da=lambda: da["mensch"])
+        (tmp_path / "schlaeft.py").write_text("import time\ntime.sleep(60)\n")
+        kern.worker = Worker("schlaeft", [], timeout_s=60)
+        import controller.worker as w
+        alt, w.ROOT = w.ROOT, tmp_path
+        try:
+            lauf = asyncio.create_task(kern.allein(kern.worker.anfrage({"x": 1})))
+            await bis(lambda: kern.worker.laeuft)
+            proc = kern.worker._proc
+            da["mensch"] = True
+            await asyncio.wait_for(lauf, 5)
+            await asyncio.wait_for(proc.wait(), 5)
+            assert not kern.worker.laeuft
+        finally:
+            w.ROOT = alt
     asyncio.run(go())
 
 

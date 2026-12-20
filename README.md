@@ -161,6 +161,15 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Nur deine Stimme zählt (0.11.58):** Unter Konfiguration → Hardware → Mikrofon einmal 25 Sekunden vorlesen. Danach vergleicht
+  [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) jede Aufnahme mit deiner Stimme, bevor daraus Text wird: Fernseher, Videos und
+  andere Menschen werden verworfen, aus gemischten Aufnahmen bleiben nur deine Stellen, und ein Satz endet auch, wenn der Fernseher
+  weiterläuft. „Live testen“ zeigt zu jeder Äußerung den Messwert. Gespeichert wird nur ein Zahlenprofil auf dem eigenen Rechner,
+  keine Aufnahme. Der eigene Name wird nach einer Anrede richtig geschrieben, und jeder Mensch wird nur einmal begrüßt.
+- **Offene Seiten bleiben aktuell (0.11.58):** Nach einer Aktualisierung lädt sich jede offene Seite selbst neu – halb
+  Getipptes und ein laufendes Gespräch bleiben erhalten. Reißt die Verbindung zum Browser ab, wartet die Antwort kurz auf
+  seinen Lautsprecher, statt still zu bleiben; der Dialog zeigt das an. Der Innensicht-Kern gibt seinen Speicher frei,
+  solange jemand da ist. Die Suche in der Kopfzeile findet nur noch Menüpunkte, Bereiche und Einstellungen nach ihrem Namen.
 - **Antworten, die passen (0.11.57):** Ist der Lautsprecher an, spricht der Geist jede Antwort – auch die auf Getipptes,
   ohne Bitte. Er grüßt nicht mitten im Gespräch und wiederholt sich nicht; was er getan hat, schlägt er nach, statt es zu
   erfinden. Im Verlauf laufen die Zeiten nicht mehr rückwärts, Ansagen stehen nicht mehr doppelt neben der Antwort.

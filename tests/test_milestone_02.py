@@ -354,9 +354,10 @@ def test_web_ui_and_api(make_config, controller_factory, tmp_path):
         r = web.post("/api/rpc", json={"method": "git.commit", "params": {"nachricht": "web"}}).json()
         assert r["result"]["commit"]
         from websockets.sync.client import connect
+        from controller.web import oberflaeche
         import json as _json
         cookie = f"als_sitzung={web.cookies['als_sitzung']}"
-        with connect(f"ws://127.0.0.1:{cfg.web.port}/api/live", open_timeout=5,
+        with connect(f"ws://127.0.0.1:{cfg.web.port}/api/live?stand={oberflaeche()[1]}", open_timeout=5,
                      additional_headers={"Cookie": cookie}) as ws:
             live = _json.loads(ws.recv(timeout=5))
         assert live["version"] and live["scripts"][0]["name"] == "s"

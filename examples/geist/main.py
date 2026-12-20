@@ -355,7 +355,9 @@ def person_wahrgenommen(k: dict):
         gruesse = {}
     jetzt = time.time()
     if name:
-        if jetzt - zahl(gruesse.get(pid), 0) < BEGRUESSUNG_PAUSE_S:
+        # Je Mensch, nicht je Gesicht: Für einen sind oft mehrere gespeichert (live: dreimal in 27 s begrüßt, mitten im Gespräch)
+        if jetzt - max(zahl(gruesse.get(name), 0), zahl(gruesse.get(pid), 0)) < BEGRUESSUNG_PAUSE_S \
+                or jetzt - stimme["zuletzt"] < NEUES_GESPRAECH_S:
             return
         bild = lifespace.memory.get(f"person:{kg.person_schluessel(name) or name}", {}, geteilt=True)
         notizen = (bild.get("notizen") if isinstance(bild, dict) else None) or []
@@ -373,7 +375,7 @@ def person_wahrgenommen(k: dict):
         gruesse["_namensfrage"] = jetzt
         text = "Hallo! Ich glaube, wir kennen uns noch nicht. Wie heißt du?"
     text = text.strip() or f"Hallo {name}!"
-    gruesse[pid] = jetzt
+    gruesse[name or pid] = jetzt
     kg.setze_selbst("begruessungen", gruesse)
     if sprechen(text):
         antwort_senden({"text": text, "an": name or "stimme", "auf": "", "anteil_geist": None, "kanal": "sprache",
@@ -674,6 +676,7 @@ def verlauf_bereinigen(verlauf: list) -> list:
 
 
 TON_FRAGE = re.compile(r"lautsprecher|\blaut\b|\bstumm|\bhör|\bsprich|\bsprech|vorles|\bvorzulesen|\bton\b|stimme", re.IGNORECASE)
+ZEIT_FRAGE = re.compile(r"\buhr|wie spät|\bdatum|welche[rnsm]?\s+(?:wochen)?tag|\bheute\b|\bmorgen\b|\bgestern\b|\bgerade\b", re.IGNORECASE)
 TATEN_FRAGE = re.compile(r"\b(?:was|woran|womit|wie viel)\b.{0,40}\b(?:gemacht|getan|gearbeitet|beschäftigt|gelernt|geschafft|erreicht|erlebt|"
                          r"getrieben|machst|tust|arbeitest|treibst)\b", re.IGNORECASE)
 TATEN_STUNDEN = 14
@@ -698,6 +701,8 @@ def gemessen(frage: str, vorlesen: bool) -> str:
     """Tatsachen direkt an der Frage, zu der sie gehören: Oben im Prompt überliest sie das Modell und erfindet dann – den
     Lautsprecher „jetzt aktiv“, obwohl er aus ist, oder eine Nacht voller Go-Training."""
     teile = []
+    if ZEIT_FRAGE.search(frage) and (uhrzeit := kg.ortszeit()):
+        teile.append(f"Jetzt ist {uhrzeit} – das ist die genaue Zeit, dafür nichts nachschlagen.")
     if TON_FRAGE.search(frage):
         teile.append("Der Lautsprecher ist AN, deine Antwort wird gerade laut gesprochen." if vorlesen else
                      "Der Lautsprecher ist bei mir im System AUS, der Mensch hört dich NICHT. Einschalten: Lautsprechersymbol oben in "
@@ -753,7 +758,8 @@ def gespraech_system(person: str, kontext: str, st: dict, bild: dict, vorlesen: 
         system += ("\n\nDer Lautsprecher ist an: Jede deiner Antworten wird von selbst laut gesprochen, dafür brauchst du kein "
                    "Werkzeug – sollst du etwas sagen oder vorlesen, ist genau das deine Antwort. Antworte kurz, natürlich und "
                    "gut vorlesbar – höchstens drei kurze Sätze, außer es wird ausdrücklich mehr verlangt. Keine Listen, "
-                   "kein Markdown, keine Links, keine Emojis. Das Gehörte kann Hörfehler enthalten; verstehe es dem Sinn nach.")
+                   "kein Markdown, keine Links, keine Emojis. Das Gehörte kann Hörfehler enthalten; verstehe es dem Sinn nach. "
+                   "Ergibt es gar keinen Sinn, rate nicht, sondern frag kurz nach, was er gesagt hat.")
     else:
         system += ("\n\nDer Lautsprecher ist gerade AUS (gemessen): Deine Antwort erscheint nur als Text im Chat. Will der Mensch "
                    "dich hören, schaltet er ihn oben in der Kopfzeile ein oder drückt den Mikrofonknopf neben dem Eingabefeld – "
@@ -992,7 +998,8 @@ def _dialog(k: dict, st: dict):
         if vortrag and geht_vorbei(antwort, text, verlauf):
             antwort = auf_die_frage(msgs, antwort, text)
         antwort = fremdschrift_ersetzen(pruefen(antwort, msgs, getan, vorlesen), text)
-        if kg.behauptete_grenze(antwort):
+        # (was an einem wirklich versuchten Werkzeug scheiterte, ist keine eingebildete Grenze, sondern eine ehrliche Auskunft)
+        if kg.behauptete_grenze(antwort) and not any("→ Fehler" in str(g) for g in getan):
             antwort = grenze_umwandeln(antwort, text, wer, person, bool(pkey), verlauf)
     if vortrag:
         vortrag.abschluss(antwort)

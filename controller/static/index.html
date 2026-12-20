@@ -891,6 +891,23 @@
           <label>Quelle</label><select name="quelle"><option value="sim">Simulation</option><option value="alsa">ALSA</option><option value="pulse">PulseAudio/PipeWire</option><option value="browser">Browser (Weboberfläche)</option></select>
           <label>Browser hat Vorrang</label><input name="browser_vorrang" type="checkbox" title="Solange ein Browser als Mikrofon verbunden ist, liefert er den Ton">
           <label>Gerät</label><input name="geraet" placeholder="default oder hw:0">
+          <label>Meine Stimme</label>
+          <div><div class="row"><button type="button" class="btn primary" id="st-lernen">Stimme einsprechen</button>
+              <button type="button" class="btn primary" id="st-test">Live testen</button>
+              <button type="button" class="btn danger" id="st-weg">Profil löschen</button>
+              <span class="muted" id="st-status"></span></div>
+            <blockquote id="st-text" hidden style="font-size:17px;line-height:1.6;margin:10px 0;padding:10px 14px;border-left:3px solid var(--accent)">
+              Guten Morgen. Heute ist ein ganz normaler Tag, und ich spreche so, wie ich immer spreche. Draußen ist es kühl, aber die
+              Sonne kommt langsam durch die Wolken. Zum Frühstück gibt es Brötchen, Käse und eine große Tasse Kaffee. Danach setze ich
+              mich an den Schreibtisch, öffne das Fenster und überlege, was als Nächstes zu tun ist. Wie viel Uhr ist es eigentlich?
+              Schon so spät! Na gut, dann fangen wir jetzt einfach an.</blockquote>
+            <div id="st-ergebnis" style="margin-top:6px"></div></div>
+          <label>Nur auf meine Stimme hören</label>
+          <div><input name="nur_meine_stimme" type="checkbox">
+            <div class="muted">Andere Stimmen, Fernseher und Videos werden verworfen, bevor daraus Text wird. Wirkt, sobald eine Stimme eingesprochen ist.</div></div>
+          <label>Strenge des Stimmvergleichs</label>
+          <div><div class="row"><input name="stimm_schwelle" type="range" min="0.2" max="0.7" step="0.02" value="0.4" data-einheit="" style="flex:1"><b class="regler-wert" style="min-width:64px;text-align:right"></b></div>
+            <div class="muted">Höher = Fremde kommen seltener durch, du selbst wirst eher überhört. Der Live-Test zeigt die Messwerte.</div></div>
           <label>Dauerhaft zuhören</label><input name="zuhoeren" type="checkbox">
           <label>Sprachschwelle (Pegel)</label>
           <div><div class="row"><input name="sprach_schwelle" type="range" min="50" max="5000" step="50" value="500" data-einheit="" style="flex:1"
@@ -1219,12 +1236,18 @@ function ampel() {
   el.title = `Verbunden mit Controller ${s.version || ""}` + (gruende.length ? " – eingeschränkt: " + gruende.join("; ") : " – alles in Ordnung");
 }
 
+const OBERFLAECHE = "__OBERFLAECHE__";       // Stand dieser Seite; hat der Controller einen neueren, lädt sie sich neu
+function neuLaden() {                        // Angefangenes und ein laufendes Gespräch überstehen das
+  sessionStorage.setItem("neu-geladen", JSON.stringify({ts: Date.now(), text: $("#chat-in").value, reden: REDEN.an, vorher: REDEN.vorher}));
+  location.reload();
+}
 function connectLive() {
-  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/live");
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/live?stand=" + OBERFLAECHE
+    + "&zone=" + encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone || ""));
   ws.onopen = () => { verbunden = true; ampel(); };
   ws.onclose = ev => {
     verbunden = false; ampel();
-    if (ev.code === 4401) { location.reload(); return; }   // Sitzung abgelaufen oder abgemeldet
+    if (ev.code === 4401) { neuLaden(); return; }   // neue Oberfläche, Sitzung abgelaufen oder abgemeldet
     setTimeout(connectLive, 2000);
   };
   ws.onmessage = ev => {
@@ -2087,10 +2110,14 @@ const HINWEISE = {
     zuhoeren: "Hört dauerhaft zu, erkennt Sprache, schreibt sie mit und reagiert auf das Weckwort. Aus = das Mikrofon läuft nur, wenn ein Skript ausdrücklich aufnimmt.",
     sprach_schwelle: "Lautstärke (RMS-Pegel), ab der Ton als Sprache gilt. Höher = Geräusche lösen seltener aus, leise Sprache geht eher verloren.",
     stille_ms: "So lange Stille beendet eine Äußerung, die dann erkannt wird. Kürzer = schnellere Antwort; sprichst du nach einer Denkpause weiter, bevor die Antwort zu hören ist, gehört beides zusammen.",
+    nur_meine_stimme: "Jede Aufnahme wird vor der Spracherkennung mit deiner eingesprochenen Stimme verglichen; aus gemischten Aufnahmen bleiben nur deine Stellen übrig. Ohne eingesprochene Stimme wirkt der Schalter nicht und das Mikrofon hört auf alle.",
+    stimm_schwelle: "So ähnlich muss eine Stimme deiner sein, damit sie zählt. Der Live-Test zeigt zu jeder Äußerung den Messwert; die Grenze gehört zwischen deine niedrigsten und die höchsten fremden Werte.",
     unterbrechen: "Während der Geist spricht, hört das Mikrofon mit. Erkennt die Spracherkennung „Stopp“, das Weckwort oder mehrere Wörter, die er nicht selbst gesagt hat, verstummt er und geht auf dich ein. Seine eigene Stimme aus dem Lautsprecher zählt nicht; ohne eingerichtete Spracherkennung wirkt der Schalter nicht.",
     min_sprache_ms: "Kürzere Geräusche werden verworfen, bevor die Spracherkennung läuft. Länger = Klopfen und Husten werden ignoriert, kurze Antworten wie „ja“ aber eher auch.",
     max_aeusserung_s: "Danach wird eine Äußerung auch ohne Pause beendet und erkannt. Das schützt vor Dauergeräuschen wie Radio oder Lüfter, die nie als Stille gelten.",
     weckwort_aehnlichkeit: "Wie ähnlich ein gehörtes Wort dem Weckwort klingen muss, damit es zählt. Niedriger = das Weckwort wird auch undeutlich erkannt, aber ähnlich klingende Wörter lösen eher aus.",
+    "#st-lernen": "Du liest einmal einen kurzen Text vor, etwa 25 Sekunden. Gespeichert wird nur ein Zahlenprofil deiner Stimme auf diesem Rechner, nicht die Aufnahme.",
+    "#st-test": "Zeigt zu jeder Äußerung, ob sie als deine Stimme zählt und wie ähnlich sie ist. Der Geist antwortet während des Tests nicht.",
     "#ww-test": "Hört einmal zu und zeigt, ob und wie ähnlich das gesprochene Weckwort erkannt wurde. Der Geist antwortet während des Tests nicht, damit nichts doppelt ausgelöst wird.",
     gespraech_nachlauf_s: "So lange nach einer gesprochenen Antwort des Geistes darfst du ohne Weckwort weitersprechen. Läuft Radio im Hintergrund, kann es in dieser Zeit als Folgefrage durchrutschen.",
   },
@@ -2688,9 +2715,13 @@ function gespraechZeigen() {
   const g = state?.gespraech, kurz = t => t.length > 80 ? t.slice(0, 80) + "…" : t;
   const spricht = document.body.classList.contains("spricht") && GESICHT.bis === Infinity;
   const ww = (state?.hardware?.mikrofon?.weckwort || "").split(",")[0].trim();
+  const stimme = state?.hardware?.stimme;
   const ohneAnrede = g && g.stand === "gehoert" && Date.now() / 1000 - g.seit > 5;     // sonst dächte der Geist längst nach
-  $("#chat-stand").textContent = spricht ? (state?.hardware?.mikrofon?.unterbrechen ? "Der Geist spricht – du kannst ihm ins Wort fallen." : "Der Geist spricht – antworte, sobald er fertig ist.")
-    : !g ? (REDEN.an ? "Ich höre zu – sprich einfach." : "") : g.stand === "denkt" ? `Der Geist denkt nach über: „${kurz(g.text)}“` : `Gehört: „${kurz(g.text)}“` + (ohneAnrede ? ` – nicht auf mich bezogen${ww ? `. Sprich mich mit „${ww}“ an.` : "."}` : "");
+  const weg = GER.gewollt && !(GER.ws && GER.ws.readyState === 1) ? (GER.geraete || []).filter(x => x !== "kamera") : [];
+  const abgerissen = weg.length ? `${weg.map(x => GER_KOPF[x][0]).join(" und ")} dieses Browsers: ${GER.fehler || "wird verbunden …"}` : "";
+  $("#chat-stand").textContent = abgerissen ? abgerissen : spricht ? (state?.hardware?.mikrofon?.unterbrechen ? "Der Geist spricht – du kannst ihm ins Wort fallen." : "Der Geist spricht – antworte, sobald er fertig ist.")
+    : REDEN.an && stimme?.fremd_vor_s != null && stimme.fremd_vor_s < 5 && g?.stand !== "denkt" ? "Andere Stimme gehört – wird überhört."
+    : !g ? (REDEN.an ? (stimme && !stimme.eingerichtet ? "Ich höre zu, noch auf alle Stimmen. Deine einsprechen: Konfiguration → Hardware → Mikrofon." : "Ich höre zu – sprich einfach.") : "") : g.stand === "denkt" ? `Der Geist denkt nach über: „${kurz(g.text)}“` : `Gehört: „${kurz(g.text)}“` + (ohneAnrede ? ` – nicht auf mich bezogen${ww ? `. Sprich mich mit „${ww}“ an.` : "."}` : "");
 }
 function chatX(id, nurFrage) {           // Eintrag löschen; bei Gesprochenem nur die Frage über der Antwort
   if (!Number.isInteger(id)) return "";
@@ -3312,6 +3343,8 @@ function stText(d) {
 async function loadHardware() {
   const [st, c] = await Promise.all([act(() => rpc("hardware.status")), act(() => rpc("config.get"))]);
   if (st) {
+    if (state) state.hardware = st;
+    stZeigen();
     $("#hw-kamera-st").textContent = stText(st.kamera) + (st.kamera.letztes_bild ? ` · letztes Bild ${fmtTime(st.kamera.letztes_bild)}` : "");
     $("#hw-mic-st").textContent = stText(st.mikrofon) + (st.mikrofon.offen ? ` · Pegel ${st.mikrofon.pegel}` : "") + (st.mikrofon.zuhoeren ? " · hört zu" : "");
     $("#hw-ls-st").textContent = stText(st.lautsprecher) + (st.lautsprecher.spielt ? ` · spielt (${st.lautsprecher.spielt.skript})` : "")
@@ -3342,6 +3375,69 @@ function wwZeile(r) {
 function wwZeigen() {
   $("#ww-ergebnis").innerHTML = wwGehoert.map(r => `<div style="margin-top:4px">${wwZeile(r)}</div>`).join("");
 }
+// Eigene Stimme: einsprechen und live sehen, was durchkommt
+let stLaeuft = false, stStand = "";
+async function stMikrofon() {                // ohne offenes Mikrofon: das dieses Browsers einschalten
+  if (GER.ws && GER.ws.readyState === 1 && GER.geraete.includes("mikrofon")) return;
+  const m = state?.hardware?.mikrofon;
+  if (m && m.aktiv && m.quelle_aktiv && m.quelle_aktiv !== "browser") return;
+  gerHaken([...new Set([...(GER.gewollt ? GER.geraete : []), "mikrofon"])]);
+  await gerVerbinden();
+  for (let i = 0; i < 50 && !(GER.ws && GER.ws.readyState === 1 && GER.geraete.includes("mikrofon")); i++) await new Promise(r => setTimeout(r, 100));
+  await new Promise(r => setTimeout(r, 400));
+}
+function stZeigen() {
+  const s = state?.hardware?.stimme || {};
+  $("#st-test").hidden = $("#st-weg").hidden = !s.eingerichtet;
+  $("#st-lernen").textContent = s.eingerichtet ? "Neu einsprechen" : "Stimme einsprechen";
+  if (!stLaeuft) $("#st-status").textContent = s.fehler ? s.fehler : s.eingerichtet
+    ? `Eingesprochen am ${new Date(s.angelegt * 1000).toLocaleString("de-DE", {dateStyle: "short", timeStyle: "short"})}${s.wirkt ? " – es zählt nur diese Stimme" : " – zurzeit ausgeschaltet"}`
+    : "Noch nicht eingesprochen – das Mikrofon hört auf alle Stimmen.";
+}
+$("#st-lernen").onclick = async () => {
+  const sekunden = 25; let uhr = 0;
+  stLaeuft = true; $("#st-lernen").disabled = $("#st-test").disabled = true; $("#st-ergebnis").textContent = "";
+  try {
+    $("#st-status").textContent = "Mikrofon wird geöffnet …";
+    await stMikrofon();
+    $("#st-text").hidden = false;
+    const ende = Date.now() + sekunden * 1000;
+    uhr = setInterval(() => { const r = Math.ceil((ende - Date.now()) / 1000);
+      $("#st-status").textContent = r > 0 ? `Lies den Text ganz normal vor … noch ${r} s` : "Wird ausgewertet …"; }, 200);
+    const r = await rpc("stimme.anlernen", {sekunden});
+    $("#st-ergebnis").innerHTML = `<span class="badge ok">gespeichert</span> ${esc(r.sprache_s)} s Sprache. Jetzt „Live testen“ und dabei auch Fernseher oder Video laufen lassen.`;
+  } catch (e) { $("#st-ergebnis").innerHTML = `<span class="badge err">nicht gespeichert</span> ${esc(e.message || e)}`; }
+  clearInterval(uhr); $("#st-text").hidden = true; $("#st-lernen").disabled = $("#st-test").disabled = false;
+  if (state) state.hardware = await rpc("hardware.status").catch(() => state.hardware);
+  stLaeuft = false; stZeigen();
+};
+$("#st-test").onclick = async () => {
+  if (stLaeuft) { stLaeuft = false; return; }
+  stLaeuft = true; stStand = ""; $("#st-lernen").disabled = true; $("#st-test").textContent = "Test beenden"; $("#st-ergebnis").textContent = "";
+  try {
+    $("#st-status").textContent = "Mikrofon wird geöffnet …";
+    await stMikrofon();
+    let r = await rpc("stimme.test", {aktion: "start"});
+    while (stLaeuft && r.laeuft) {
+      $("#st-status").textContent = r.fehler || `Ich höre zu – sprich, und lass auch andere Stimmen laufen. Noch ${r.rest_s} s`;
+      if (stStand !== (stStand = String(r.gehoert.length))) $("#st-ergebnis").innerHTML = [...r.gehoert].reverse().map(g =>
+        `<div style="margin-top:4px"><span class="badge ${g.ich ? "ok" : "err"}">${g.ich ? "deine Stimme" : "verworfen"}</span>
+         <b>${esc(g.wert.toFixed(2))}</b> <span class="muted">${esc(g.dauer_s.toFixed(1))} s${g.ich && g.entfernt_s >= 0.3 ? `, davon ${esc(g.entfernt_s.toFixed(1))} s Fremdes entfernt` : ""}</span>
+         ${g.ich ? `„${esc(g.text || "(nichts verstanden)")}“` : ""}</div>`).join("");
+      await new Promise(f => setTimeout(f, 400));
+      r = await rpc("stimme.test", {aktion: "stand"});
+    }
+    if (r.fehler) $("#st-ergebnis").insertAdjacentHTML("afterbegin", `<div>${esc(r.fehler)}</div>`);
+  } catch (e) { $("#st-ergebnis").textContent = String(e.message || e); }
+  await rpc("stimme.test", {aktion: "stopp"}).catch(() => {});
+  stLaeuft = false; $("#st-lernen").disabled = false; $("#st-test").textContent = "Live testen"; stZeigen();
+};
+$("#st-weg").onclick = async () => {
+  if (!confirm("Stimmprofil löschen? Danach hört das Mikrofon wieder auf alle Stimmen.")) return;
+  await act(() => rpc("stimme.loeschen"), "Stimmprofil gelöscht");
+  if (state) state.hardware = await rpc("hardware.status").catch(() => state.hardware);
+  $("#st-ergebnis").textContent = ""; stZeigen();
+};
 let wwTimer = null, wwNr = 0;
 async function wwNeuBewerten() {        // Regler/Weckwort geändert: Gehörtes mit den neuen Werten bewerten
   if (!wwGehoert.length) return;
@@ -3436,7 +3532,7 @@ $("#hw-vision-test").onclick = async () => {
 const SVG = inhalt => `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
   stroke-linecap="round" stroke-linejoin="round" style="display:block;margin:auto">${inhalt}</svg>`;
 // Dieser Browser als Gerät (WS /api/geraet): Ton als PCM 16 kHz, Bilder als JPEG + 64×48-Graubild
-const GER = {ws: null, stream: null, ctx: null, timer: null, quelle: null, kopf: null, bedarf: {}, gewollt: false,
+const GER = {ws: null, stream: null, ctx: null, timer: null, quelle: null, kopf: null, bedarf: {}, gewollt: false, versuche: 0,
              kamera: {breite: 640, hoehe: 480, fps: 5, jpeg_qualitaet: 0.85}, fehler: ""};
 const GER_WORKLET = `class P extends AudioWorkletProcessor {
   constructor() { super(); this.r = sampleRate / 16000; this.p = 0; this.sum = 0; this.n = 0; this.buf = new Int16Array(1600); this.k = 0; }
@@ -3735,7 +3831,7 @@ async function gerVerbinden() {
       return;
     }
     const m = JSON.parse(e.data);
-    if (m.typ === "bereit") { GER.bedarf = {...m.bedarf}; GER.kamera = m.kamera || GER.kamera; gerKamera(); }
+    if (m.typ === "bereit") { GER.versuche = 0; GER.bedarf = {...m.bedarf}; GER.kamera = m.kamera || GER.kamera; gerKamera(); }
     else if (m.typ === "bedarf") { Object.assign(GER.bedarf, m); delete GER.bedarf.typ; gerKamera(); }
     else if (m.typ === "konfig") { GER.kamera = m.kamera || GER.kamera; gerKamera(); }
     else if (m.typ === "wiedergabe") { GER.kopf = m; GER.nr = m.id; }
@@ -3748,7 +3844,10 @@ async function gerVerbinden() {
     clearInterval(GER.timer); GER.timer = null;
     if (e.code === 4409) { GER.gewollt = false; gerAufraeumen(); GER.fehler = "Ein anderer Browser dient jetzt als Gerät"; }
     else if (e.code === 4401) { GER.gewollt = false; gerAufraeumen(); GER.fehler = "Nicht angemeldet"; }
-    else if (GER.gewollt) { GER.fehler = "Verbindung unterbrochen – neuer Versuch in 5 s"; setTimeout(() => GER.gewollt && !GER.ws && gerVerbinden(), 5000); }
+    else if (GER.gewollt) {
+      const s = GER.versuche++ ? 5 : 1;
+      GER.fehler = `Verbindung unterbrochen – neuer Versuch in ${s} s`; setTimeout(() => GER.gewollt && !GER.ws && gerVerbinden(), s * 1000);
+    }
     gerStatus();
   };
 }
@@ -3760,7 +3859,16 @@ function gerTrennen() {
 $("#ger-verbinden").onclick = gerVerbinden;
 $("#ger-trennen").onclick = gerTrennen;
 document.addEventListener("pointerdown", () => { if (GER.ctx && GER.ctx.state !== "running") GER.ctx.resume().then(gerStatus, () => {}); });
-try {
+let vorNeuladen = null;
+try { vorNeuladen = JSON.parse(sessionStorage.getItem("neu-geladen") || "null"); sessionStorage.removeItem("neu-geladen"); } catch (_) {}
+if (vorNeuladen && Date.now() - vorNeuladen.ts > 60000) vorNeuladen = null;
+if (vorNeuladen && vorNeuladen.text) $("#chat-in").value = vorNeuladen.text;
+if (vorNeuladen && vorNeuladen.reden) {      // Die Seite hat sich selbst neu geladen: Das Gespräch geht weiter
+  ANMELDUNG.then(() => {
+    REDEN.an = true; REDEN.vorher = vorNeuladen.vorher || [];
+    gerHaken([...REDEN.vorher, "mikrofon", "lautsprecher"]); gerVerbinden();
+  });
+} else try {
   const gemerkt = JSON.parse(localStorage.getItem("als-geraet") || "null");
   if (Array.isArray(gemerkt) && gemerkt.length) {
     ["mikrofon", "kamera", "lautsprecher"].forEach(g => $("#ger-" + g).checked = gemerkt.includes(g));
@@ -3819,10 +3927,12 @@ $("#theme").onclick = () => {
 };
 showTheme();
 
-// Suche in der Kopfzeile: Menüpunkte, Container und Einstellungen. Der Index entsteht beim Öffnen aus der Seite selbst –
-// Neues ist ohne Pflege einer Liste auffindbar. Gemerkt wird, WO etwas steht, nicht das Element: Teile der Konfiguration
+// Suche in der Kopfzeile: NUR Menüpunkte, Container und Einstellungen, und nur nach ihrem sichtbaren Namen – nie Inhalte (Ziele,
+// Gespräche …) und keine Erläuterungen: Sonst steht unter „Gespräch“ die Evolution, weil ihr Begleittext das Wort enthält.
+// Der Index entsteht beim Öffnen aus der Seite selbst – Neues ist ohne Pflege einer Liste auffindbar. Gemerkt wird, WO etwas steht, nicht das Element: Teile der Konfiguration
 // werden beim Laden neu aufgebaut.
 const SUCHE_MAX = 12;
+const FEST = new WeakSet(document.querySelectorAll("h2, h3, label"));      // was zur Seite gehört, nicht zu nachgeladenen Inhalten
 let sucheIndex = null, sucheTreffer = [], sucheAktiv = -1;
 function falten(text) {                               // „E-Mail“ = „email“, „Löschen“ = „loschen“; map: Stelle im Original
   let s = ""; const map = [];
@@ -3840,14 +3950,14 @@ function titelTeile(el) {                             // eigener Text = Titel, g
 }
 function sucheAufbauen() {
   const raus = [], da = new Set();
-  const dazu = (art, seite, el, titel, pfad, zusatz = "", mehr = "") => {
+  const dazu = (art, seite, el, titel, pfad) => {
     const id = [seite, pfad, titel].join("|");
     if (!titel || titel.length < 2 || da.has(id)) return;
     da.add(id);
     raus.push({art, seite, panel: el?.closest(".panel")?.id || "", titel, pfad,
-      felder: [[falten(titel), 100], [falten(pfad), 40], [falten(zusatz), 12], [falten(mehr), 5]]});
+      felder: [[falten(titel), 100], [falten(pfad), 40]]});
   };
-  const weg = el => el.closest("[hidden]") || (NUR_LESEN && el.closest("#p-anmeldung"));
+  const weg = el => el.closest("[hidden]") || !(FEST.has(el) || el.matches(".panel, #config h2, #config form label, #config form h3")) || (NUR_LESEN && el.closest("#p-anmeldung"));
   for (const b of document.querySelectorAll("nav button[data-tab]")) {
     const seite = b.dataset.tab, name = b.textContent.trim(), sec = document.getElementById(seite);
     dazu("seite", seite, null, name, "Menü");
@@ -3855,16 +3965,14 @@ function sucheAufbauen() {
       if (weg(p)) continue;
       const unter = p.closest(".panel[data-menue]"), ziel = unter ? `${seite}/${unterKey(unter)}` : seite;
       const gruppe = p.parentElement.closest(".panel"), h2 = [...p.querySelectorAll("h2")].find(h => h.closest(".panel") === p);
-      const [titel, zusatz] = h2 ? titelTeile(h2) : ["", ""];
+      const titel = h2 ? titelTeile(h2)[0] : "";
       const pfad = [name, gruppe && titelTeile(gruppe.querySelector("h2"))[0]].filter(Boolean).join(" › ");
-      if (p.dataset.menue) dazu("seite", ziel, null, p.dataset.menue, name, `${titel} ${zusatz}`);
-      else dazu("container", ziel, p, titel, pfad, zusatz);
+      if (p.dataset.menue) dazu("seite", ziel, null, p.dataset.menue, name);
+      else if (h2 && !weg(h2)) dazu("container", ziel, p, titel, pfad);
       const innen = [pfad, p.dataset.menue || titel].filter(Boolean).join(" › ");
       for (const el of p.querySelectorAll("h3, form.grid > label, form.grid label")) {
         if (el.closest(".panel") !== p || weg(el)) continue;
-        const [t, z] = titelTeile(el), feld = el.nextElementSibling;
-        const f = feld && (feld.matches("[name]") ? feld : feld.querySelector("[name]"));
-        dazu("feld", ziel, el, t, innen, `${z} ${f?.name || ""} ${[...(f?.options || [])].map(o => o.textContent).join(" ")}`, el.title);
+        dazu("feld", ziel, el, titelTeile(el)[0], innen);
       }
     }
   }
@@ -3888,7 +3996,7 @@ function sucheRechnen(text) {
       punkte += beste;
       return beste > 0;
     });
-    if (passt) alle.push({e, punkte: punkte + {seite: 3, container: 2, feld: 1}[e.art], stellen});
+    if (passt && stellen.length) alle.push({e, punkte: punkte + {seite: 3, container: 2, feld: 1}[e.art], stellen});
   }
   return alle.sort((a, b) => b.punkte - a.punkte || a.e.titel.localeCompare(b.e.titel, "de"));
 }

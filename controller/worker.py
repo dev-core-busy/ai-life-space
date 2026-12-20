@@ -62,14 +62,22 @@ class Worker:
                 await self.stop()
 
     async def anfrage(self, daten: dict, timeout_s: float | None = None) -> dict:
+        """Wird der Aufrufer abgebrochen, läuft die Anfrage trotzdem zu Ende: Sonst bliebe ihre Antwort in der Leitung liegen,
+        und jede folgende Anfrage bekäme die Antwort der vorigen (live: Vorab-Erkennung, während weitergesprochen wird)."""
+        lauf = asyncio.ensure_future(self._anfrage(daten, timeout_s))
+        lauf.add_done_callback(lambda t: t.cancelled() or t.exception())      # ein verwaister Fehler ist keiner
+        return await asyncio.shield(lauf)
+
+    async def _anfrage(self, daten: dict, timeout_s: float | None) -> dict:
         async with self._lock:
             self._zuletzt = time.monotonic()
             if not self.laeuft:
                 await self._starten()
+            proc = self._proc
             try:
-                self._proc.stdin.write(json.dumps(daten).encode() + b"\n")
-                await self._proc.stdin.drain()
-                zeile = await asyncio.wait_for(self._proc.stdout.readline(), timeout_s or self.timeout_s)
+                proc.stdin.write(json.dumps(daten).encode() + b"\n")
+                await proc.stdin.drain()
+                zeile = await asyncio.wait_for(proc.stdout.readline(), timeout_s or self.timeout_s)
             except (asyncio.TimeoutError, ConnectionError) as exc:
                 await self.stop()
                 self.fehler = f"{self.name} antwortet nicht"
@@ -77,7 +85,7 @@ class Worker:
             finally:
                 self._zuletzt = time.monotonic()
             if not zeile:
-                rc = await self._proc.wait()
+                rc = await proc.wait()
                 await asyncio.sleep(0.1)             # Fehlerausgabe zu Ende lesen
                 letzte = next((z for z in reversed(self.ausgabe) if "Error" in z or "Fehler" in z), "")
                 self.fehler = f"{self.name} beendet (Code {rc})" + (f": {letzte}" if letzte else "")
@@ -88,6 +96,12 @@ class Worker:
                 raise WorkerFehler(self.fehler)
             self.fehler = ""
             return antwort["ok"]
+
+    def abbrechen(self):
+        """Sofort weg, auch mitten in einer Rechnung – der nächste Aufruf startet ihn neu."""
+        proc, self._proc = self._proc, None
+        if proc and proc.returncode is None:
+            proc.kill()
 
     async def stop(self):
         proc, self._proc = self._proc, None

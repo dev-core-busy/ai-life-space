@@ -154,7 +154,7 @@ def test_lautsprecher_im_browser(tmp_path):
         laeuft = asyncio.create_task(hub.lautsprecher.play(pcm_to_wav(wav_pcm), "s", warten=True))
         await bis(lambda: len(fb.bytes) == 2)
         assert await hub.lautsprecher.stop_current() is True and fb.json[-1] == {"typ": "stopp"}
-        await hub.browser.trennen(fb)
+        await hub.browser.trennen(fb, absicht=True)
         with pytest.raises(HardwareError, match="getrennt"):
             await laeuft
         await hub.stop()

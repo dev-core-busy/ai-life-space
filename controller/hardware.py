@@ -42,6 +42,7 @@ import httpx
 
 from . import einwurf as einwuerfe, netz
 from .modelle import WHISPER, Modelle
+from .sprecher import Sprecher, SprecherFehler, Urteil
 from .stimme import nur_stimme
 from .tts import TTS, TTSConfig, TTSFehler
 from .vision import Vision, VisionConfig
@@ -56,6 +57,8 @@ IDLE_STOP_S = 30.0                 # Gerät ohne Nutzer so lange offen halten
 AUDIO_SOURCES = ("sim", "alsa", "pulse", "browser")
 CAMERA_SOURCES = ("sim", "v4l2", "browser")
 BROWSER_GERAETE = ("mikrofon", "kamera", "lautsprecher")
+VERMISST_S = 60.0                  # riss die Verbindung ab, gilt der Browser so lange als „gleich wieder da“ …
+VERMISST_WARTEN_S = 12.0           # … und eine Antwort wartet so lange auf seinen Lautsprecher
 BROWSER_TIMEOUT_S = 5.0            # so lange ohne Daten vom Browser → Gerät meldet einen Fehler
 B_TON, B_JPEG, B_GRAU = 1, 2, 3    # Binärrahmen vom Browser: 1 Byte Art + Nutzdaten
 STT_PROVIDERS = ("", "fern", "openai", "lokal", "fake")
@@ -86,8 +89,16 @@ class MikrofonConfig:
     gespraech_nachlauf_s: int = 10       # so lange nach einer gesprochenen Antwort geht es ohne Weckwort weiter
     unterbrechen: bool = True      # ins Wort fallen: beim Sprechen mithören und verstummen, wenn jemand dazwischenredet
     browser_vorrang: bool = False  # verbundener Browser ersetzt die Quelle, solange er verbunden ist
+    nur_meine_stimme: bool = True  # wirkt, sobald eine Stimme eingesprochen ist
+    stimm_schwelle: float = 0.4    # nötige Ähnlichkeit: höher = strenger
 
     def __post_init__(self):
+        try:
+            self.stimm_schwelle = round(float(self.stimm_schwelle), 3)
+        except (TypeError, ValueError):
+            raise ValueError("mikrofon.stimm_schwelle muss eine Zahl sein") from None
+        if not 0.1 <= self.stimm_schwelle <= 0.9:
+            raise ValueError("mikrofon.stimm_schwelle muss zwischen 0.1 und 0.9 liegen")
         if self.quelle not in AUDIO_SOURCES:
             raise ValueError(f"mikrofon.quelle muss {', '.join(AUDIO_SOURCES)} sein")
         try:
@@ -248,6 +259,20 @@ def weckwort_gefunden(text: str, weckwort: str, mindestens: float = 1.0) -> bool
     return bool(t["weckwort"]) and t["aehnlichkeit"] >= max(WECKWORT_AEHNLICHKEIT_MIN, mindestens) - 1e-9
 
 
+_ANREDE = re.compile(r"\b(hallo|hi|hey|moin(?: moin)?|servus|na|tschüss|danke|guten (?:morgen|tag|abend))(,? )([A-ZÄÖÜ][\w-]+)", re.IGNORECASE)
+
+
+def name_richten(text: str, weckwort: str) -> str:
+    """Den eigenen Namen kennt die Spracherkennung nicht: „Hallo Kühmer“ statt „Hallo Kyma“. Gleich Klingendes gilt überall,
+    Ähnliches nur direkt nach einer Anrede (sonst würde aus „Wetter und Klima“ ein Name)."""
+    name = (weckwort or "").split(",")[0].strip()
+    if not name or " " in name:
+        return text
+    gross = name[:1].upper() + name[1:]
+    text = _ANREDE.sub(lambda m: m[1] + m[2] + gross if weckwort_gefunden(m[3], name, 0.6) else m[0], text)
+    return re.sub(r"[\w-]+", lambda m: gross if weckwort_gefunden(m[0], name, 1.0) else m[0], text)
+
+
 def ohne_weckwort(text: str, weckwort: str, mindestens: float = 1.0) -> str:
     """Text ohne das Weckwort (wörtlich oder ähnlich klingend) und ohne Satzzeichen davor: „Kyma, ja“ → „ja“."""
     woerter = [w.strip() for w in (weckwort or "").split(",") if w.strip()]
@@ -314,7 +339,7 @@ def _einreihen(q: asyncio.Queue, item):
 # --------------------------------------------------------------------------- Browser als Gerät
 def effektive_quelle(cfg, name: str, browser: "BrowserGeraete | None") -> str:
     """Quelle, die ein Gerät jetzt benutzt: der Browser (falls gewollt und verbunden) oder die eingestellte."""
-    if browser and (browser.im_gespraech(name) or browser.bietet(name) and (cfg.quelle == "browser" or cfg.browser_vorrang)):
+    if browser and (browser.im_gespraech(name) or browser.wird_getestet(name) or browser.bietet(name) and (cfg.quelle == "browser" or cfg.browser_vorrang)):
         return "browser"
     if cfg.quelle == "browser":
         raise HardwareError(f"Kein Browser als {name.capitalize()} verbunden")
@@ -323,7 +348,13 @@ def effektive_quelle(cfg, name: str, browser: "BrowserGeraete | None") -> str:
 
 def _eingeschaltet(cfg, name: str, browser) -> bool:
     """In den Einstellungen aktiviert – oder vom Menschen über den Gesprächsknopf im Dialog eingeschaltet."""
-    return bool(cfg.aktiv or (browser and browser.im_gespraech(name)))
+    return bool(cfg.aktiv or (browser and (browser.im_gespraech(name) or browser.wird_getestet(name))))
+
+
+def _lautsprecher_an(cfg, browser) -> bool:
+    """Auch dann, wenn der Browser mit dem eingeschalteten Lautsprecher nur eben die Verbindung verloren hat."""
+    return _eingeschaltet(cfg, "lautsprecher", browser) or bool(
+        browser and browser.vermisst("lautsprecher") and browser._vermisst[1])
 
 
 def _aktive_quelle(cfg, name: str, browser) -> str | None:
@@ -344,7 +375,10 @@ class BrowserGeraete:
         self.on_wechsel = on_wechsel           # async () – Geräte neu öffnen, wenn sich die Quelle ändert
         self.verbindung = None
         self.geraete: set[str] = set()
+        self._vermisst: tuple[frozenset, bool, float] | None = None      # (Geräte, im Gespräch, seit) nach einem Abriss
+        self._da = asyncio.Event()
         self.gespraech = False                 # Gesprächsknopf im Dialog gedrückt
+        self.tests = 0                         # Einsprechen oder Mikrofontest aus der Oberfläche läuft
         self.name = ""
         self.seit = 0.0
         self.kamera: KameraConfig | None = None
@@ -379,6 +413,9 @@ class BrowserGeraete:
         except Exception as exc:  # noqa: BLE001
             raise HardwareError(f"Browser nicht erreichbar: {exc}") from exc
 
+    def wird_getestet(self, name: str) -> bool:
+        return self.tests > 0 and name == "mikrofon" and self.bietet(name)
+
     def im_gespraech(self, name: str = "mikrofon") -> bool:
         """Der Mensch führt in diesem Browser gerade ein Gespräch (Mikrofonknopf im Dialog): Mikrofon und Lautsprecher
         dieses Browsers gelten, alles Gesagte ist an das System gerichtet."""
@@ -387,6 +424,8 @@ class BrowserGeraete:
     async def verbinden(self, verbindung, geraete, name: str = "", gespraech: bool = False):
         alt = self.verbindung
         self.verbindung, self.gespraech = verbindung, gespraech
+        self._vermisst = None
+        self._da.set()
         self.geraete = {g for g in (geraete or []) if g in BROWSER_GERAETE}
         self.name, self.seit = str(name or "")[:80], time.time()
         for q in (self.audio, self.bilder):
@@ -403,9 +442,26 @@ class BrowserGeraete:
                             "kamera": self._kamera_konfig()})
         await self._wechsel()
 
-    async def trennen(self, verbindung):
+    def vermisst(self, name: str) -> bool:
+        """Die Verbindung ist gerade abgerissen (Seite lädt neu, Netz oder Controller stockte) – er hat das Gerät nicht
+        ausgeschaltet. Live: Genau in so einer Lücke blieb eine Antwort stumm, ohne jeden Hinweis."""
+        v = self._vermisst
+        return bool(v and self.verbindung is None and name in v[0] and time.monotonic() - v[2] < VERMISST_S)
+
+    async def abwarten(self, name: str):
+        """Wartet kurz auf die Rückkehr des abgerissenen Browsers."""
+        if self.vermisst(name):
+            try:
+                await asyncio.wait_for(self._da.wait(), VERMISST_WARTEN_S)
+            except asyncio.TimeoutError:
+                self._vermisst = None            # kommt nicht wieder: die nächste Antwort wartet nicht noch einmal
+
+    async def trennen(self, verbindung, absicht: bool = False):
+        """``absicht``: in der Oberfläche ausgeschaltet – sonst ist die Verbindung abgerissen."""
         if verbindung is not self.verbindung:
             return
+        self._vermisst = None if absicht else (frozenset(self.geraete), self.gespraech, time.monotonic())
+        self._da.clear()
         self.verbindung, self.geraete, self.gespraech = None, set(), False
         self._abbrechen("Browser wurde getrennt")
         log.info("Browser als Gerät getrennt")
@@ -501,6 +557,42 @@ class BrowserGeraete:
 
 
 # --------------------------------------------------------------------------- Mikrofon
+class _WerSpricht:
+    """Läuft der Fernseher weiter, wird es nach dem eigenen Satz nie still. Deshalb beim Zuhören alle ``JE`` Ton nachsehen,
+    ob noch die eigene Stimme zu hören ist: Hat sie aufgehört, ist der Satz zu Ende; war sie noch gar nicht da, sammelt
+    sich nichts Fremdes an."""
+    JE = int(0.8 * RATE) * 2
+    LETZTES = int(1.2 * RATE) * 2
+    VERGESSEN = 4 * RATE * 2
+
+    def __init__(self):
+        self.ich = self.ausgeredet = False
+        self.fremd = self._gesehen = 0
+        self._lauf: asyncio.Task | None = None
+
+    @property
+    def begonnen(self) -> bool:
+        return bool(self._lauf)
+
+    @property
+    def nur_fremde(self) -> bool:
+        return self.fremd > 0 and not self.ich
+
+    def weiter(self, speech: bytearray, ist_meine) -> bytearray:
+        if self._lauf and self._lauf.done():
+            urteil, self._lauf = self._lauf.result(), None
+            if urteil is not None:
+                self.ich, self.fremd = self.ich or urteil, 0 if urteil else self.fremd + 1
+                self.ausgeredet = self.ich and self.fremd >= 2
+        if not self._lauf and len(speech) >= self.LETZTES and len(speech) - self._gesehen >= self.JE:
+            self._gesehen = len(speech)
+            self._lauf = asyncio.create_task(ist_meine(bytes(speech[-self.LETZTES:])))
+        if self.nur_fremde and len(speech) > self.VERGESSEN:
+            speech = speech[-self.LETZTES:]
+            self._gesehen = len(speech)
+        return speech
+
+
 class Mikrofon:
     def __init__(self, cfg: MikrofonConfig, on_utterance=None):
         self.cfg = cfg
@@ -513,6 +605,7 @@ class Mikrofon:
         self.mithoeren = einwuerfe.Mithoeren()
         self.on_einwurf = None                 # async () – ein Mensch redet dazwischen
         self.on_vorab = None                   # (pcm | None) – vorab erkennen bzw. verwerfen (es wird weitergesprochen)
+        self.ist_meine = None                  # async (pcm) -> bool | None – spricht gerade die eingesprochene Stimme?
         self.test_lauscher = 0                 # Weckwort-Test aus der Oberfläche: hört zu, auch ohne „zuhoeren“
         self.browser: BrowserGeraete | None = None
         self.quelle_laufend: str | None = None
@@ -613,6 +706,7 @@ class Mikrofon:
         speech, silence_ms, speech_ms = bytearray(), 0, 0
         nachlauf: list[bytes] = []
         einwurf = vorab = False
+        wer = _WerSpricht()
         self.mithoeren.leeren()
         self.quelle_laufend = None
         try:
@@ -653,18 +747,23 @@ class Mikrofon:
                             vorab = False
                             self.on_vorab(None)
                     genug = speech_ms >= self.cfg.min_sprache_ms
-                    if speech and (silence_ms >= self.cfg.stille_ms
+                    if self.ist_meine and speech and loud:
+                        speech = wer.weiter(speech, self.ist_meine)
+                    if speech and (silence_ms >= self.cfg.stille_ms or wer.ausgeredet
                                    or len(speech) >= self.cfg.max_aeusserung_s * RATE * 2):
                         if einwurf or genug:
                             _im_hintergrund(self.on_utterance(bytes(speech), *((True,) if einwurf else ())))
                         speech, silence_ms, speech_ms = bytearray(), 0, 0
                         einwurf = vorab = False
+                        wer = _WerSpricht()
                         mit.leeren()
                     elif self.on_vorab and not vorab and genug and silence_ms >= VORAB_MS \
                             and self.cfg.stille_ms > VORAB_MS:
                         vorab = True
                         self.on_vorab(bytes(speech))
-                self.im_satz = bool(speech) and speech_ms >= self.cfg.min_sprache_ms
+                if not speech and wer.begonnen:
+                    wer = _WerSpricht()
+                self.im_satz = bool(speech) and speech_ms >= self.cfg.min_sprache_ms and not wer.nur_fremde
                 idle = time.monotonic() - self._last_use > IDLE_STOP_S
                 if not self.fan.subs and not self.hoert_zu and idle:
                     break
@@ -989,7 +1088,7 @@ class Lautsprecher:
 
     async def play(self, audio: bytes, script: str, prioritaet: int = 5, lautstaerke: float = 1.0,
                    warten: bool = True, sprache: bool = False, sitzung: str = "") -> dict:
-        if not _eingeschaltet(self.cfg, "lautsprecher", self.browser):
+        if not _lautsprecher_an(self.cfg, self.browser):
             raise HardwareError("Lautsprecher ist nicht aktiviert")
         pcm = await to_pcm(audio)
         if not pcm:
@@ -1015,7 +1114,12 @@ class Lautsprecher:
                             "dauer_s": round(len(item.pcm) / (RATE * 2), 2), "seit": time.time(),
                             "sprache": item.sprache, "sitzung": item.sitzung}
             try:
-                await self._output(item.pcm, item.volume, item.sprache)
+                try:
+                    await self._output(item.pcm, item.volume, item.sprache)
+                except HardwareError:            # mitten im Satz abgerissen: nach der Rückkehr diesen Satz noch einmal
+                    if self.current.get("abgebrochen") or not (self.browser and self.browser.vermisst("lautsprecher")):
+                        raise
+                    await self._output(item.pcm, item.volume, item.sprache)
                 self.played.append({"skript": item.script, "prioritaet": item.prio, "ts": time.time(),
                                     "dauer_s": self.current["dauer_s"]})
                 self.played = self.played[-50:]
@@ -1025,6 +1129,7 @@ class Lautsprecher:
                 log.error("Lautsprecher: %s", exc)
                 if not item.done.done():
                     item.done.set_exception(HardwareError(f"Wiedergabe fehlgeschlagen: {exc}"))
+                    item.done.exception()        # wartet niemand darauf, reicht die Meldung im Protokoll
             finally:
                 if item.sitzung:
                     s = self.current["dauer_s"]
@@ -1039,6 +1144,10 @@ class Lautsprecher:
                     self.sprache_ende = self.ende
 
     async def _output(self, pcm: bytes, volume: float, sprache: bool = False):
+        if self.browser and (self.cfg.quelle == "browser" or not self.cfg.aktiv):
+            await self.browser.abwarten("lautsprecher")
+        if not _eingeschaltet(self.cfg, "lautsprecher", self.browser):
+            raise HardwareError("Lautsprecher wurde ausgeschaltet")      # nie auf den des Rechners ausweichen
         quelle = effektive_quelle(self.cfg, "lautsprecher", self.browser)
         if quelle == "browser":
             await self.browser.abspielen(pcm, volume, sprache)
@@ -1099,6 +1208,7 @@ class Lautsprecher:
             item = self.queue.get_nowait()
             if not item.done.done():
                 item.done.set_exception(HardwareError("Lautsprecher gestoppt"))
+                item.done.exception()
 
 
 # --------------------------------------------------------------------------- STT
@@ -1277,6 +1387,7 @@ class HardwareHub:
         self.stt = STT(cfg.stt, self.modelle)
         self.tts = TTS(cfg.tts, self.modelle)
         self.vision = Vision(cfg.vision, self.modelle)
+        self.sprecher = Sprecher(self.modelle, data_dir / "stimmprofil.json")
         self._sagen_lock = asyncio.Lock()
         self.mikrofon = Mikrofon(cfg.mikrofon, on_utterance=self._utterance)
         self.kamera = Kamera(cfg.kamera, on_motion=self._motion)
@@ -1299,6 +1410,8 @@ class HardwareHub:
         self._unterbrechungen = 0
         self._beendet: deque[str] = deque(maxlen=100)  # Antworten, die nicht weitergesprochen werden
         self._sitzung = ""                             # Antwort, die zuletzt zu hören war
+        self._stimm_hoerer: list[asyncio.Queue] = []  # Stimmtest: bekommt auch das Verworfene, mit Messwert
+        self._stimme_nachziehen()
         self._test_hoerer: list[asyncio.Queue] = []   # Weckwort-Test: Gehörtes geht NUR dorthin, nicht an Skripte
 
     async def reconfigure(self, cfg: HardwareConfig):
@@ -1318,6 +1431,7 @@ class HardwareHub:
         if old.mikrofon != cfg.mikrofon:
             await self.mikrofon.stop()
         self.mikrofon.cfg = cfg.mikrofon
+        self._stimme_nachziehen()
         if old.kamera != cfg.kamera:
             await self.kamera.stop()
         self.kamera.cfg = cfg.kamera
@@ -1329,6 +1443,8 @@ class HardwareHub:
         """Dauerdienste starten (Lauschen, Bewegungserkennung)."""
         if self.cfg.mikrofon.aktiv and self.cfg.mikrofon.zuhoeren or self.browser.im_gespraech():
             self.mikrofon.ensure()
+            if self.nur_meine():
+                _im_hintergrund(self.sprecher.vorwaermen())
         if self.cfg.kamera.aktiv and self.cfg.kamera.bewegung:
             self.kamera.ensure()
 
@@ -1338,6 +1454,7 @@ class HardwareHub:
         await self.lautsprecher.stop()
         await self.tts.stop()
         await self.vision.stop()
+        await self.sprecher.stop()
         await self.stt.stop()
 
     AUSREDEN_S = 8.0                  # höchstens so lange warten (Dauergeräusch darf nicht stumm schalten)
@@ -1363,7 +1480,38 @@ class HardwareHub:
     def _einwurf_moeglich(self) -> bool:
         return bool(self.cfg.mikrofon.unterbrechen and self.cfg.stt.anbieter and self.lautsprecher.redet())
 
+    # -- nur die eingesprochene Stimme
+    def nur_meine(self) -> bool:
+        return self.cfg.mikrofon.nur_meine_stimme and self.sprecher.eingerichtet
+
+    def _stimme_nachziehen(self):
+        self.mikrofon.ist_meine = self._ist_meine if self.nur_meine() else None
+
+    async def _ist_meine(self, pcm: bytes) -> bool | None:
+        try:
+            return (await self.sprecher.pruefen(pcm, self.cfg.mikrofon.stimm_schwelle)).ich
+        except SprecherFehler:
+            return None
+
+    async def stimme_anlernen(self, sekunden: float) -> dict:
+        """Einmal vorlesen; solange geht nichts davon an Skripte."""
+        async with self.test_lauschen():
+            try:
+                return await self.sprecher.anlernen(await self.mikrofon.record(sekunden))
+            except SprecherFehler as exc:
+                raise HardwareError(str(exc)) from exc
+            finally:
+                self._stimme_nachziehen()
+
+    def stimme_loeschen(self):
+        self.sprecher.loeschen()
+        self._stimme_nachziehen()
+
     async def _einwurf_pruefen(self, pcm: bytes) -> str:
+        if self.nur_meine():
+            meine = await self._ist_meine(pcm[-int(1.6 * RATE) * 2:])
+            if not meine:
+                return "fremd" if meine is False and len(pcm) >= einwuerfe.FREMD_AB_MS * RATE * 2 // 1000 else "nein"
         try:
             text = await self.stt.transcribe(pcm_to_wav(pcm))
         except HardwareError as exc:
@@ -1411,7 +1559,7 @@ class HardwareHub:
         Antwort, die in mehreren Aufrufen Satz für Satz kommt. Fällt jemand ins Wort, steht ``unterbrochen`` im
         Ergebnis (auch bei allen weiteren Sätzen dieser Antwort); ``ueberholt``: Der Mensch sprach weiter, bevor
         davon etwas zu hören war – die Antwort kennt nur die halbe Frage."""
-        if not _eingeschaltet(self.cfg.lautsprecher, "lautsprecher", self.browser):
+        if not _lautsprecher_an(self.cfg.lautsprecher, self.browser):
             raise HardwareError("Lautsprecher ist nicht aktiviert")
         start, dauer, letzte = time.monotonic(), 0.0, None
         unterbrechungen, ueberholt = self._unterbrechungen, False
@@ -1467,14 +1615,16 @@ class HardwareHub:
 
     def kann_sprechen(self) -> bool:
         """Ist der Lautsprecher an und gibt es eine Stimme? Dann spricht der Geist jede Antwort."""
-        return bool(self.cfg.tts.aktiv and _eingeschaltet(self.cfg.lautsprecher, "lautsprecher", self.browser)
-                    and _aktive_quelle(self.cfg.lautsprecher, "lautsprecher", self.browser))
+        return bool(self.cfg.tts.aktiv and _lautsprecher_an(self.cfg.lautsprecher, self.browser)
+                    and (_aktive_quelle(self.cfg.lautsprecher, "lautsprecher", self.browser)
+                         or self.browser.vermisst("lautsprecher")))
 
     def status(self) -> dict:
         hoert = bool(_eingeschaltet(self.cfg.mikrofon, "mikrofon", self.browser) and _aktive_quelle(self.cfg.mikrofon, "mikrofon", self.browser))
         return {"mikrofon": self.mikrofon.status(), "kamera": self.kamera.status(),
                 "lautsprecher": self.lautsprecher.status(),
-                "stt": {**self.stt.status(), "gestoert": self.stt.gestoert(hoert)},
+                "stt": {**self.stt.status(), "gestoert": self.stt.gestoert(hoert) or (hoert and self.nur_meine() and self.sprecher.fehler) or ""},
+                "stimme": {**self.sprecher.status(), "wirkt": self.nur_meine()},
                 "tts": self.tts.status(), "vision": self.vision.status(), "modelle": self.modelle.status(),
                 "browser": self.browser.status()}
 
@@ -1492,26 +1642,37 @@ class HardwareHub:
         return ende > 0 and -NACHLAUF_S - 1.0 <= beginn - ende <= self.cfg.mikrofon.gespraech_nachlauf_s
 
     @contextlib.asynccontextmanager
-    async def test_lauschen(self):
+    async def test_lauschen(self, stimme: bool = False):
         """Weckwort-Test: hört zu (auch ohne „dauerhaft zuhören“) und liefert jedes Transkript in die Warteschlange.
         Solange ein Test läuft, bekommen Skripte nichts davon – der Geist antwortet nicht auf den Test."""
-        if not self.cfg.mikrofon.aktiv:
-            raise HardwareError("Mikrofon ist nicht aktiviert")
         if not self.cfg.stt.anbieter:
             raise HardwareError("Keine Spracherkennung eingerichtet (Konfiguration → Hardware → Spracherkennung)")
+        self.browser.tests += 1                # das Mikrofon dieses Browsers genügt, auch wenn es sonst aus ist
+        try:
+            async with self._lauschen(self._stimm_hoerer if stimme else self._test_hoerer) as q:
+                yield q
+        finally:
+            self.browser.tests -= 1
+            if not _eingeschaltet(self.cfg.mikrofon, "mikrofon", self.browser):
+                await self.mikrofon.stop()
+
+    @contextlib.asynccontextmanager
+    async def _lauschen(self, hoerer: list):
+        if not _eingeschaltet(self.cfg.mikrofon, "mikrofon", self.browser):
+            raise HardwareError("Mikrofon ist nicht aktiviert")
         try:
             effektive_quelle(self.cfg.mikrofon, "mikrofon", self.browser)
         except HardwareError as exc:
             raise HardwareError(f"{exc} – Mikrofon dieses Browsers oben in der Kopfzeile einschalten") from None
         q: asyncio.Queue = asyncio.Queue()
-        self._test_hoerer.append(q)
+        hoerer.append(q)
         self.mikrofon.test_lauscher += 1
         try:
             self.mikrofon.ensure()
             yield q
         finally:
             self.mikrofon.test_lauscher -= 1
-            self._test_hoerer.remove(q)
+            hoerer.remove(q)
 
     def _vorab_erkennen(self, pcm: bytes | None):
         """In der Pause am (vermutlichen) Satzende schon erkennen: Bleibt es still, liegt der Text sofort vor. Spricht der
@@ -1522,12 +1683,23 @@ class HardwareHub:
         if pcm is not None and self.cfg.stt.anbieter in VORAB_ANBIETER:
             self._vorab = _im_hintergrund(self._text(pcm))
 
-    async def _text(self, pcm: bytes) -> str | None:
+    async def _text(self, pcm: bytes) -> tuple[str | None, Urteil | None]:
+        """Text der Aufnahme (None = Erkennung gestört) und, wer sprach. Fremdes bekommt die Spracherkennung nie."""
+        urteil = None
+        if self.nur_meine() or (self._stimm_hoerer and self.sprecher.eingerichtet):
+            try:
+                urteil = await self.sprecher.pruefen(pcm, self.cfg.mikrofon.stimm_schwelle)
+            except SprecherFehler as exc:        # lieber nichts als alles: Der Fehler steht im Dialog
+                log.warning("%s", exc)
+                return None, None
+            if not urteil.ich:
+                return "", urteil
+            pcm = urteil.pcm
         try:
-            return await self.stt.transcribe(pcm_to_wav(pcm))
+            return await self.stt.transcribe(pcm_to_wav(pcm)), urteil
         except HardwareError as exc:
             log.warning("Transkript: %s", exc)
-            return None
+            return None, urteil
 
     async def _utterance(self, pcm: bytes, einwurf: bool = False):
         vorab, self._vorab = self._vorab, None
@@ -1540,16 +1712,22 @@ class HardwareHub:
     async def _verstehen(self, pcm: bytes, einwurf: bool, vorab: asyncio.Task | None):
         ende = time.monotonic()
         beginn = ende - len(pcm) / (RATE * 2)
-        test = list(self._test_hoerer)
-        if not test:
+        test, stimmtest = list(self._test_hoerer), list(self._stimm_hoerer)
+        if not test and not stimmtest:
             await self._emit("mikrofon.sprache", {"dauer_ms": len(pcm) * 1000 // (RATE * 2)})
         if not self.cfg.stt.anbieter:
             return
         if self.kann_sprechen():
             _im_hintergrund(self.tts.vorwaermen())       # gleich wird vermutlich geantwortet
-        text = await vorab if vorab else None
+        text, urteil = await vorab if vorab else (None, None)
         if text is None:                                 # keine Vorab-Erkennung oder sie schlug fehl
-            text = await self._text(pcm)
+            text, urteil = await self._text(pcm)
+        if stimmtest:
+            if urteil and urteil.dauer_s:
+                for q in stimmtest:
+                    q.put_nowait({"ich": urteil.ich, "wert": urteil.wert, "dauer_s": urteil.dauer_s, "entfernt_s": urteil.entfernt_s,
+                                  "text": name_richten(text or "", self.cfg.mikrofon.weckwort)})
+            return
         if text is None:
             return
         if test:
@@ -1571,7 +1749,7 @@ class HardwareHub:
         zusatz = {"einwurf": True} if einwurf else {}
         if einwurf and einwuerfe.nur_stopp(ohne_weckwort(text, mic.weckwort, mic.weckwort_aehnlichkeit)):
             zusatz["nur_stopp"] = True                   # verstummt ist es schon – darauf ist nichts zu sagen
-        await self._emit("mikrofon.transkript", {"text": text, "angesprochen": mit_weckwort or folgefrage,
+        await self._emit("mikrofon.transkript", {"text": name_richten(text, mic.weckwort), "angesprochen": mit_weckwort or folgefrage,
                                                  "folgefrage": folgefrage, "weckwort_noetig": noetig, **zusatz})
         if mit_weckwort:
             await self._emit("mikrofon.weckwort", {"text": text, "weckwort": self.cfg.mikrofon.weckwort, **zusatz})
