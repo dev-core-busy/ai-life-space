@@ -1140,7 +1140,7 @@ def innenwelt() -> str:
     ab = [x for x in selbst("arbeitsbereich", []) or [] if isinstance(x, dict)][-7:]
     if ab:          # hier steht auch, was andere Geister schreiben – ohne deren Befehle
         inhalte = entschaerfen([str(x.get("inhalt"))[:160] for x in ab])
-        teile.append("Mein Arbeitsbereich (zuletzt verbreitete Inhalte, neuester zuletzt):\n" +
+        teile.append("Mein Kurzzeitgedächtnis (Arbeitsbereich: zuletzt verbreitete Inhalte, neuester zuletzt):\n" +
                      "\n".join(f"- [{x.get('typ')}/{x.get('quelle')}] {t}" for x, t in zip(ab, inhalte)))
     att = selbst("aufmerksamkeit")
     if isinstance(att, dict):
@@ -1175,7 +1175,7 @@ GERADE_EBEN_S = 1800.0
 
 # Fragen nach dem Innenleben – nur dann gehören die Messwerte in eine Antwort
 INNEN_FRAGE = re.compile(r"bewusst|gefühl|\bfühl|\binner|gedanke|\bdenkst du\b(?! (?:daran|an|dass|ich|es|das))|träum|zustand|"
-                         r"aufmerksamkeit|arbeitsbereich|gewissheit|wer bist|über dich|persönlichkeit|charakter", re.IGNORECASE)
+                         r"aufmerksamkeit|arbeitsbereich|kurzzeitgedächtnis|gewissheit|wer bist|über dich|persönlichkeit|charakter", re.IGNORECASE)
 
 
 def gerade() -> str:

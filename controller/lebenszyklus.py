@@ -2,7 +2,7 @@
 
 Früher galt eine feste Höchstzahl von 12 selbst entwickelten Skripten. Live waren 11 Plätze belegt – meist mit
 nach innen gerichteten oder kaputten Skripten –, und gerade neue, nützliche Skripte aus Vorhaben hatten keinen
-Platz mehr. Jetzt gilt nur eine hohe Notbremse (``Controller.MAX_SELBST_SKRIPTE``); gepflegt wird über diesen
+Platz mehr. Jetzt gilt nur eine hohe Notbremse (``[sandbox] selbst_max``, Standard 100); gepflegt wird über diesen
 Lebenszyklus:
 
 Befunde (gemessen vom Controller, nicht von Skripten gemeldet):

@@ -241,17 +241,32 @@ def test_einsprechen_geht_auch_wenn_das_mikrofon_nur_im_browser_an_ist(hub, monk
 
 
 def test_ortszeit_kommt_vom_browser(tmp_path):
+    """Live: Der Container läuft in UTC – Logs, Erinnerungszeiten und Stundenregeln lagen eine Stunde zurück."""
+    import os
+    import time
     from types import SimpleNamespace
+    from controller import zeitzone
     from controller.app import Controller
-    c = SimpleNamespace(cfg=SimpleNamespace(data_dir=tmp_path))
-    c.ortszeit = lambda: Controller.ortszeit(c)
-    Controller.zeitzone_merken(c, "../../etc/passwd")
-    Controller.zeitzone_merken(c, "Quatsch/Stadt")
-    assert not (tmp_path / "zeitzone").exists()
-    Controller.zeitzone_merken(c, "Asia/Tokyo")
-    from datetime import datetime
-    from zoneinfo import ZoneInfo
-    assert datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%H:") in Controller.jetzt(c) and Controller.jetzt(c).endswith(" Uhr")
+    vorher = os.environ.get("TZ")
+    try:
+        c = SimpleNamespace(cfg=SimpleNamespace(data_dir=tmp_path))
+        c.ortszeit = lambda: Controller.ortszeit(c)
+        Controller.zeitzone_merken(c, "../../etc/passwd")
+        Controller.zeitzone_merken(c, "Quatsch/Stadt")
+        assert not (tmp_path / "zeitzone").exists() and os.environ.get("TZ") == vorher
+        Controller.zeitzone_merken(c, "Asia/Tokyo")
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        assert datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%H:") in Controller.jetzt(c) and Controller.jetzt(c).endswith(" Uhr")
+        # gilt für den ganzen Prozess (time.localtime) und jede danach gestartete Sandbox
+        assert time.localtime().tm_gmtoff == 9 * 3600 and zeitzone.gespeichert(tmp_path) == "Asia/Tokyo"
+        assert zeitzone.umgebung() == {"TZ": "Asia/Tokyo"}
+    finally:
+        if vorher is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = vorher
+        time.tzset()
 
 
 def test_abgebrochene_anfrage_vertauscht_keine_antworten(tmp_path, monkeypatch):

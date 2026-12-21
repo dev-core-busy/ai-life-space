@@ -14,8 +14,8 @@ import re
 import tomllib
 from pathlib import Path
 
-from .config import (GEIST_FIELDS, PROVIDERS, REASONING_EFFORT_VALUES, GeistConfig, LLMConfig, valid_effort,
-                     valid_temperature)
+from .config import (GEIST_FIELDS, PROVIDERS, REASONING_EFFORT_VALUES, SANDBOX_FIELDS, GeistConfig, LLMConfig,
+                     SandboxConfig, valid_effort, valid_temperature)
 from .modelle import STIMMEN, WHISPER
 from .mount import TYPES, MountConfig
 from .sicherung import FELDER as SICHERUNG_FIELDS, aus_raw as sicherung_aus_raw
@@ -175,6 +175,7 @@ def current(cfg) -> dict:
         "freigabe": {k: getattr(cfg.freigabe, k) for k in FREIGABE_FIELDS},
         "aktualisierung": {k: getattr(cfg.aktualisierung, k) for k in UPDATE_FIELDS},
         "geist": {k: getattr(cfg.geist, k) for k in GEIST_FIELDS},
+        "sandbox": {k: getattr(cfg.sandbox, k) for k in SANDBOX_FIELDS},
         "sicherung": {k: getattr(cfg.sicherung, k) for k in SICHERUNG_FIELDS},
         "system": {"name": cfg.name, "name_herkunft": cfg.name_herkunft},
         "verbund": {**{k: getattr(cfg.verbund, k) for k in VERBUND_FIELDS},
@@ -278,6 +279,10 @@ def save(cfg, update: dict) -> tuple:
     if u_gs or "geist" in raw:
         raw["geist"] = {**raw.get("geist", {}), **{k: u_gs[k] for k in GEIST_FIELDS if k in u_gs}}
 
+    u_sb = update.get("sandbox") or {}
+    if u_sb:                       # nur die Limits – benutzer/helfer_* bleiben, wie sie in der Datei stehen
+        raw["sandbox"] = {**raw.get("sandbox", {}), **{k: u_sb[k] for k in SANDBOX_FIELDS if k in u_sb}}
+
     u_si = update.get("sicherung") or {}
     if u_si or "sicherung" in raw:
         raw["sicherung"] = {**raw.get("sicherung", {}), **{k: u_si[k] for k in SICHERUNG_FIELDS if k in u_si}}
@@ -305,6 +310,11 @@ def save(cfg, update: dict) -> tuple:
     new_gs = GeistConfig(**{k: v for k, v in raw.get("geist", {}).items() if k in GEIST_FIELDS})
     if "geist" in raw:
         raw["geist"] = {k: getattr(new_gs, k) for k in GEIST_FIELDS}   # geprüfte Werte (int) speichern
+    # Benutzer und Hilfsskripte wie beim Laden (Umgebung, von der Datei überschreibbar), Limits aus raw.
+    new_sb = SandboxConfig(**{"benutzer": cfg.sandbox.benutzer, "helfer_start": cfg.sandbox.helfer_start,
+                              "helfer_signal": cfg.sandbox.helfer_signal, **raw.get("sandbox", {})})
+    if u_sb:
+        raw["sandbox"] = {**raw["sandbox"], **{k: getattr(new_sb, k) for k in SANDBOX_FIELDS}}
     new_inet = internet_from_raw(inet_raw, sec_inet)
     new_llm = llm_from_raw(raw.get("llm", {}), secrets.get("llm", {}))
     new_fb = llm_from_raw(raw["llm_fallback"], secrets.get("llm_fallback", {})) if raw.get("llm_fallback") else None
@@ -336,7 +346,8 @@ def save(cfg, update: dict) -> tuple:
         secrets["internet"] = sec_inet
     _write(cfg.config_path, raw, "# Lokal, gitignored – NIE committen. Geschrieben vom Controller.", 0o600)
     _write(cfg.secrets_path, secrets, "# Lokal, gitignored – NIE committen.", 0o600)
-    return new_llm, new_fb, new_nl, new_inet, new_hw, new_fg, new_up, new_gs, new_si, new_herkunft, new_name, new_verbund
+    return (new_llm, new_fb, new_nl, new_inet, new_hw, new_fg, new_up, new_gs, new_sb, new_si, new_herkunft, new_name,
+            new_verbund)
 
 
 def _merge_verbund(section: dict, sec: dict, update: dict) -> tuple[dict, dict]:

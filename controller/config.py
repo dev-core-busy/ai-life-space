@@ -99,6 +99,7 @@ class LLMConfig:
 
 
 LIMIT_KEYS = ("ram_mb", "cpu_s", "prozesse", "dateigroesse_mb", "nice")
+SANDBOX_FIELDS = LIMIT_KEYS + ("selbst_max",)      # in der Oberfläche einstellbar (Konfiguration → System → Skripte)
 
 
 @dataclass
@@ -110,12 +111,16 @@ class SandboxConfig:
     prozesse: int = 256            # Prozesse/Threads (nur mit eigenem Benutzer wirksam, gilt für alle Skripte)
     dateigroesse_mb: int = 1024    # größte schreibbare Datei
     nice: int = 10                 # CPU-Priorität (0 … 19, höher = nachrangiger)
+    selbst_max: int = 100          # Notbremse: höchstens so viele selbst entwickelte Skripte (0 = keine Grenze)
     helfer_start: str = "/usr/local/sbin/ai-life-space-run"
     helfer_signal: str = "/usr/local/sbin/ai-life-space-signal"
 
     def __post_init__(self):
-        for k in LIMIT_KEYS:
-            setattr(self, k, max(0, int(getattr(self, k))))
+        for k in SANDBOX_FIELDS:
+            v = getattr(self, k)
+            if isinstance(v, bool) or not isinstance(v, (int, str)) or not str(v).strip().lstrip("-").isdigit():
+                raise ValueError(f"[sandbox] {k} muss eine ganze Zahl ≥ 0 sein, nicht {v!r}")
+            setattr(self, k, max(0, int(v)))
         self.nice = min(self.nice, 19)
 
 

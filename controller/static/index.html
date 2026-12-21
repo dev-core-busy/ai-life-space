@@ -556,7 +556,7 @@
       <h3 style="margin-top:12px">Konsolidierungen</h3>
       <table><thead><tr><th>Zeit</th><th>Ergebnis</th><th>eigene Erfahrung</th><th>Allgemeines</th></tr></thead><tbody id="g-ins-kons"></tbody></table>
     </div>
-    <div class="panel" id="p-arbeitsbereich" data-menue="Arbeitsbereich"><h2>Arbeitsbereich (Global Workspace)</h2><table><tbody id="g-ws"></tbody></table></div>
+    <div class="panel" id="p-kurzzeitgedaechtnis" data-menue="Kurzzeitgedächtnis"><h2>Kurzzeitgedächtnis (Global Workspace)</h2><table><tbody id="g-ws"></tbody></table></div>
     <div class="panel" id="p-strom" data-menue="Gedankenstrom"><h2>Gedankenstrom</h2><table><tbody id="g-strom"></tbody></table></div>
     <div class="panel" id="p-selbstbild" data-menue="Selbstbild"><h2>Selbstbild</h2><div id="g-bio"></div></div>
     <div class="panel" id="p-einsichten" data-menue="Einsichten"><h2>Einsichten</h2><table><tbody id="g-einsichten"></tbody></table></div>
@@ -721,7 +721,7 @@
       </div>
     </div>
     <div class="panel gruppe" id="g-system">
-      <h2>System <span class="muted" style="font-weight:400">– Netzlaufwerke, Pakete, Sicherung, Aktualisierung, Freigaben, Anmeldung</span></h2>
+      <h2>System <span class="muted" style="font-weight:400">– Netzlaufwerke, Pakete, Sicherung, Aktualisierung, Freigaben, Skript-Limits, Anmeldung</span></h2>
       <div class="gruppe-inhalt">
       <div class="panel" id="p-netzlaufwerke">
         <h2>Netzlaufwerke <span class="muted" style="font-weight:400">– für life-space/</span></h2>
@@ -820,6 +820,20 @@
         </form>
         <p class="muted" id="gs-einbettung"></p>
         <div class="row" style="margin-top:12px"><button class="btn primary" id="gs-save">Speichern</button></div>
+      </div>
+      <div class="panel" id="p-skript-limits">
+        <h2>Skript-Limits <span class="muted" style="font-weight:400">– Grenzen für jedes Skript, 0 = keine Grenze</span></h2>
+        <p class="muted">Gelten ab dem nächsten Start eines Skripts; laufende behalten ihre bisherigen Grenzen. Im Manifest
+          (<code>limits:</code> in skript.yaml) kann ein Skript sie für sich nur verschärfen.</p>
+        <form class="grid" id="sb-form" autocomplete="off">
+          <label>Selbst entwickelte Skripte höchstens</label><input name="selbst_max" type="number" min="0" max="10000">
+          <label>Arbeitsspeicher je Prozess (MB)</label><input name="ram_mb" type="number" min="0">
+          <label>Rechenzeit je Prozess (CPU-Sekunden)</label><input name="cpu_s" type="number" min="0">
+          <label>Prozesse und Threads zusammen</label><input name="prozesse" type="number" min="0">
+          <label>Größte Datei (MB)</label><input name="dateigroesse_mb" type="number" min="0">
+          <label>CPU-Priorität (nice)</label><input name="nice" type="number" min="0" max="19">
+        </form>
+        <div class="row" style="margin-top:12px"><button class="btn primary" id="sb-save">Speichern</button></div>
       </div>
       <div class="panel" id="p-anmeldung">
         <h2>Anmeldung <span class="muted" style="font-weight:400">– Passwort der Weboberfläche</span></h2>
@@ -1163,6 +1177,7 @@ const dialogOffen = () => currentTab === "geist" && unterWahl.geist === "dialog"
 let currentTab = "dashboard";
 // Seiten mit Untermenü (data-untermenue): ein Container zur Zeit, Auswahl als #seite/container und im Browser gespeichert
 const unterWahl = JSON.parse(localStorage.getItem("unterseiten") || "{}");
+if (unterWahl.geist === "arbeitsbereich") unterWahl.geist = "kurzzeitgedaechtnis";   // umbenannt (0.11.67)
 const unterKey = p => p.id.replace(/^p-/, "");
 function unterseiteZeigen(sec, key) {
   const panels = [...sec.querySelectorAll(".unterinhalt > .panel[data-menue]")];
@@ -1201,6 +1216,7 @@ function showPage(id) {
   if (["ereignisse", "audit"].includes(seite)) seite = "logs";                // … bzw. unter Logs
   if (seite === "optimierung") [seite, unter] = ["skripte", "optimierung"];  // … bzw. unter Skripte
   if (seite === "dialog") [seite, unter] = ["geist", "dialog"];              // … bzw. unter Geist
+  if (unter === "arbeitsbereich") unter = "kurzzeitgedaechtnis";            // umbenannt (0.11.67)
   if (!document.querySelector(`main > section#${CSS.escape(seite)}`)) seite = "dashboard";
   currentTab = seite;
   document.querySelectorAll("main > section").forEach(x => x.classList.toggle("active", x.id === seite));
@@ -1618,6 +1634,10 @@ async function einbettungZeigen() {
 $("#gs-save").onclick = async () => {
   if (await act(() => rpc("config.set", {geist: readForm($("#gs-form"))}), "Geist-Einstellungen gespeichert")) loadConfig("geist");
 };
+$("#sb-save").onclick = async () => {
+  if (await act(() => rpc("config.set", {sandbox: readForm($("#sb-form"))}), "Skript-Limits gespeichert – gelten ab dem nächsten Start"))
+    loadConfig("sandbox");
+};
 
 // Sicherung auf ein anderes Gerät
 const SI = {laeuft: "", uhr: 0};
@@ -1897,9 +1917,9 @@ const DIAGRAMME = [
    urteil: r => { const x = r.vorhersage_ueberraschung; if (!x || x.length < 2) return null;
      const mittel = x.reduce((a, p) => a + p[1], 0) / x.length, d = letzt(x) - erst(x), s = 0.1 * Math.max(mittel, 1e-6);
      return d < -s ? ["gut", "sinkt im Zeitraum – das Modell lernt"] : d <= s ? ["mittel", "gleichbleibend"] : ["schwach", "steigt im Zeitraum"]; }},
-  {titel: "Rekurrenz im Arbeitsbereich", text: "Wie oft gewinnen eigene Gedanken die Aufmerksamkeit?",
+  {titel: "Rekurrenz im Kurzzeitgedächtnis", text: "Wie oft gewinnen eigene Gedanken die Aufmerksamkeit?",
    richtung: "↑ höher ist besser",
-   hilfe: "Anteil der im Arbeitsbereich verbreiteten Inhalte, die aus dem eigenen Gedankenstrom stammen statt von außen. Rückwirkende (rekurrente) Verarbeitung gilt in mehreren Theorien als wesentlich. Sehr hohe Werte über lange Zeit wären Grübeln.",
+   hilfe: "Anteil der im Kurzzeitgedächtnis verbreiteten Inhalte, die aus dem eigenen Gedankenstrom stammen statt von außen. Rückwirkende (rekurrente) Verarbeitung gilt in mehreren Theorien als wesentlich. Sehr hohe Werte über lange Zeit wären Grübeln.",
    serien: [["rekurrenz_quote", "Rekurrenz", "var(--series-1)"]], min: 0, fmt: v => proz(v),
    wert: r => proz(letzt(r.rekurrenz_quote)),
    urteil: r => { const q = letzt(r.rekurrenz_quote); if (q == null) return null;
@@ -2209,6 +2229,14 @@ const HINWEISE = {
     erzieher_sitzungen_pro_tag: "Höchstzahl der Sitzungen des KI-Erziehers je Tag; zwischen zwei Sitzungen liegen mindestens 3 Stunden. 0 = er unterrichtet nur, wenn du unter Geist → Erziehung eine Sitzung von Hand startest.",
     erzieher_wechsel: "So viele Nachrichten schreibt der Erzieher höchstens je Sitzung. Jede kostet einen LLM-Aufruf beim Erzieher und eine Antwort des Geistes – mehr Nachrichten erlauben längere Übungen, verbrauchen aber mehr Kontingent.",
   },
+  "sb-form": {
+    selbst_max: "Notbremse: So viele Skripte darf der Geist höchstens selbst anlegen; ist die Zahl erreicht, muss er erst eines archivieren. Gepflegt wird der Bestand über den Lebenszyklus (verbessern oder archivieren), nicht über diese Zahl.",
+    ram_mb: "Adressraum, den ein einzelner Prozess eines Skripts belegen darf. Wird er überschritten, schlägt die Speicheranforderung fehl und das Skript stürzt meist ab; große Modelle oder Bibliotheken brauchen deutlich mehr als ihr eigentlicher Verbrauch.",
+    cpu_s: "Rechenzeit, nach der ein Prozess vom Kernel beendet wird. Für Dauerläufer wie den Geist 0 lassen – sie würden sonst nach dieser Zeit abgebrochen.",
+    prozesse: "Höchstzahl der Prozesse und Threads aller Skripte zusammen. Wirkt nur mit eigenem Skript-Benutzer, wie im Docker-Image eingestellt; schützt vor Endlosschleifen, die Prozesse erzeugen.",
+    dateigroesse_mb: "Größte Datei, die ein Skript schreiben kann. Wird sie überschritten, bricht der Schreibvorgang ab; der Platz in life-space/ insgesamt bleibt unbegrenzt.",
+    nice: "Priorität beim Rechnen, von 0 (gleichrangig mit dem Controller) bis 19 (nur, was übrig bleibt). Ein höherer Wert hält Weboberfläche und Gespräch flüssig, wenn Skripte viel rechnen; ein Manifest kann ihn nur erhöhen.",
+  },
   "pw-form": {
     alt: "Das derzeit gültige Passwort der Weboberfläche. Ohne es lässt sich das Passwort nicht ändern.",
     neu: "Neues Passwort mit mindestens 8 Zeichen. Nach dem Speichern werden alle bestehenden Anmeldungen beendet, auch auf anderen Geräten.",
@@ -2404,6 +2432,7 @@ async function loadConfig(nur = null) {   // nur = Abschnitt: andere ungespeiche
   if (teil("llm_fallback")) llmPanel("llm_fallback", c.llm_fallback);
   if (teil("freigabe")) fillForm($("#fg-form"), c.freigabe || {});
   if (teil("geist")) { fillForm($("#gs-form"), c.geist || {}); einbettungZeigen(); }
+  if (teil("sandbox")) fillForm($("#sb-form"), c.sandbox || {});
   if (teil("verbund")) { fillForm($("#vb-form"), {...(c.verbund || {}), name: (c.system || {}).name || "",
                                                   name_herkunft: (c.system || {}).name_herkunft || ""}); verbundPartnerZeigen(c.verbund); }
   if (teil("sicherung") || teil("verbund")) { sicherungZiele(c); loadSicherung(); }

@@ -105,7 +105,7 @@ def test_invalid_script_name(make_config, controller_factory):
         admin.close()
 
 
-def test_numerik_threads_begrenzt(make_config, controller_factory):
+def test_numerik_threads_begrenzt(make_config, controller_factory, monkeypatch):
     """0.11.39: OpenBLAS & Co. starten in der Sandbox nicht je Kern einen Thread (live: Prozesslimit gerissen)."""
     from test_milestone_03 import write
     cfg = make_config()
@@ -115,3 +115,7 @@ def test_numerik_threads_begrenzt(make_config, controller_factory):
     cmd = sb.build_command("zaehler_threads", sb.manifest("zaehler_threads"))
     env = {cmd[i + 1]: cmd[i + 2] for i, t in enumerate(cmd) if t == "--setenv"}
     assert env["OPENBLAS_NUM_THREADS"] == env["OMP_NUM_THREADS"] == "2"
+    # Ortszeit des Menschen (der Container läuft in UTC, /etc/localtime in der Sandbox ist dessen Datei)
+    monkeypatch.setenv("TZ", "Europe/Berlin")
+    cmd = sb.build_command("zaehler_threads", sb.manifest("zaehler_threads"))
+    assert {cmd[i + 1]: cmd[i + 2] for i, t in enumerate(cmd) if t == "--setenv"}["TZ"] == "Europe/Berlin"

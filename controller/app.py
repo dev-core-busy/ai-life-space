@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 from lifespace import kognition, protocol
 
-from . import HOME, ROOT, __version__, netz, settings
+from . import HOME, ROOT, __version__, netz, settings, zeitzone
 from .abgleich import GELOESCHT, GESICHT, Abgleich
 from .anmeldung import Anmeldung
 from .approvals import ApprovalManager
@@ -71,6 +71,7 @@ def _err(exc: Exception, code: int = protocol.CONTROLLER_ERROR) -> RpcError:
 class Controller:
     def __init__(self, cfg: Config, *, web: bool = False):
         self.cfg = cfg
+        zeitzone.anwenden(zeitzone.gespeichert(cfg.data_dir))     # Logs, Stundenregeln, Tageszähler in Ortszeit
         self._stopping = False
         self._ereignisstarts: dict[str, deque] = {}
         self._wartende_ereignisse: dict[str, deque] = {}        # kamen, während das Skript noch arbeitete
@@ -508,7 +509,6 @@ class Controller:
         return {"pausiert": False, "fortgesetzt": fortgesetzt, "gestartet": belebt, "dauer_s": round(dauer)}
 
     # -- Messreihen für das Dashboard ---------------------------------------
-    MAX_SELBST_SKRIPTE = 100       # nur Notbremse – gepflegt wird über den Lebenszyklus (lebenszyklus.py)
     MESS_INTERVALL_S = 300
 
     def messwerte(self) -> dict[str, float]:
@@ -1016,9 +1016,10 @@ class Controller:
             raise RpcError(protocol.CONTROLLER_ERROR, f"Skript {name!r} gibt es schon")
         eigene = [s for s, h in self.store.herkunft().items() if h["art"] == "selbst"
                   and (self.cfg.life_space_dir / s).is_dir()]
-        if len(eigene) >= self.MAX_SELBST_SKRIPTE:
+        grenze = self.cfg.sandbox.selbst_max     # nur Notbremse – gepflegt wird über den Lebenszyklus (lebenszyklus.py)
+        if grenze and len(eigene) >= grenze:
             raise RpcError(protocol.CONTROLLER_ERROR,
-                           f"Höchstens {self.MAX_SELBST_SKRIPTE} selbst entwickelte Skripte (Notbremse) – erst eines "
+                           f"Höchstens {grenze} selbst entwickelte Skripte (Notbremse) – erst eines "
                            "archivieren (process.entscheiden)")
         dateien = params.get("dateien") or {}
         if not isinstance(dateien, dict) or not dateien:
@@ -1605,14 +1606,18 @@ class Controller:
     STIMMTEST_S = 180
 
     def zeitzone_merken(self, zone: str):
-        """Der Container läuft in UTC; die Ortszeit des Menschen kennt sein Browser."""
-        datei = self.cfg.data_dir / "zeitzone"
+        """Der Container läuft in UTC; die Ortszeit des Menschen kennt sein Browser. Sie gilt für den ganzen Controller
+        und jede danach gestartete Sandbox (``controller/zeitzone.py``)."""
+        if not zeitzone.gueltig(zone):
+            return
+        datei = self.cfg.data_dir / zeitzone.DATEI
         try:
-            ZoneInfo(zone)
             if not datei.is_file() or datei.read_text() != zone:
                 datei.write_text(zone)
-        except (OSError, ValueError, KeyError):
+        except OSError:
             pass
+        if zeitzone.anwenden(zone):
+            log.info("Zeitzone %s übernommen", zone)
 
     def ortszeit(self) -> datetime:
         try:
@@ -2483,7 +2488,7 @@ class Controller:
 
     async def _a_config_set(self, ctx, params):
         try:
-            (new_llm, new_fb, new_nl, new_inet, new_hw, new_fg, new_up, new_gs, new_si, new_herkunft, new_name,
+            (new_llm, new_fb, new_nl, new_inet, new_hw, new_fg, new_up, new_gs, new_sb, new_si, new_herkunft, new_name,
              new_verbund) = settings.save(self.cfg, params)
         except (ValueError, TypeError) as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
@@ -2514,6 +2519,7 @@ class Controller:
         self.cfg.freigabe = new_fg
         self.approvals.cfg = new_fg
         self.cfg.geist = new_gs
+        self.cfg.sandbox = new_sb            # Limits gelten für jeden folgenden Start (laufende Skripte behalten ihre)
         self.cfg.sicherung = new_si
         self.cfg.name = new_name
         self.cfg.name_herkunft = new_herkunft

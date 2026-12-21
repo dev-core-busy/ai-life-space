@@ -161,6 +161,10 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Ortszeit und Skript-Limits (0.11.67):** Der Container läuft in UTC; jetzt gilt überall die Zeitzone, die der Browser
+  meldet – in Logs, Prompts, Stundenregeln und in jeder Sandbox. Die Grenzen für Skripte (Arbeitsspeicher, Rechenzeit,
+  Prozesse, Dateigröße, Priorität und die Höchstzahl selbst entwickelter Skripte) sind einstellbar unter
+  Konfiguration → System → Skript-Limits. Der Arbeitsbereich des Geistes heißt in der Oberfläche jetzt „Kurzzeitgedächtnis“.
 - **Sicherung auf ein anderes Gerät (0.11.66):** Jede Nacht sichert sich das System bei einem Partner im Verbund, und in
   festem Abstand probt es selbst, ob sich daraus alles wiederherstellen lässt. Einstellbar unter Konfiguration → System →
   Sicherung, siehe „Sicherung auf ein anderes Gerät“.

@@ -182,7 +182,8 @@ class Supervisor:
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    from . import HOME, ROOT
+    from . import HOME, ROOT, zeitzone
+    zeitzone.anwenden(zeitzone.gespeichert(HOME / "data"))     # Logzeiten in Ortszeit (der Container läuft in UTC)
     port = int(os.environ.get("LIFESPACE_WEB_PORT", "8080"))
     os.environ["LIFESPACE_HOME"] = str(HOME)     # Daten bleiben am festen Ort, auch bei neuem Code
     sup = Supervisor(sys.argv[1:], f"http://127.0.0.1:{port}/")

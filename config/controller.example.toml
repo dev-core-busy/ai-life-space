@@ -138,6 +138,7 @@ cpu_s = 0                 # CPU-Sekunden je Prozess – 0 lassen für Dauerläuf
 prozesse = 256            # nur mit eigenem Skript-Benutzer wirksam (gilt für alle Skripte zusammen)
 dateigroesse_mb = 1024
 nice = 10                 # CPU-Priorität 0 … 19
+selbst_max = 100          # Notbremse: höchstens so viele selbst entwickelte Skripte (0 = keine Grenze)
 # benutzer = "skript"     # im Docker-Image voreingestellt (LIFESPACE_SANDBOX_BENUTZER)
 
 [aktualisierung]
