@@ -2,5 +2,5 @@ einstiegspunkt: main.py
 ziel: Vorhaben planen und Meilenstein für Meilenstein voranbringen, nebenbei eigene Lernziele erzeugen
 messwert: Erreichte Vorhaben (neues, vorführbares Können) und Lernfortschritt je Kategorie
 zeitplan: "*/30 * * * *"
-ausloeser: [antrieb.impuls, neugier.anregung, vorhaben.umplanen]
+ausloeser: [antrieb.impuls, neugier.anregung, vorhaben.umplanen, vorhaben.wiederholt]
 limits: {ram_mb: 512}

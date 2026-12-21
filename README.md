@@ -161,6 +161,9 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Übersicht über Aufgaben und Vorhaben (0.11.71):** Eine Dashboard-Kachel zeigt offene Ziele nach Herkunft, laufende Vorhaben
+  mit Fortschritt, den Erfüllungsstand der Vorgaben und was auf dich wartet. Aufgegebene Vorhaben lassen sich unter Geist →
+  Vorhaben wieder aufnehmen; Erreichtes bleibt. Die Sicherungskachel zeigt die letzte Sicherung auch ohne tägliche Sicherung.
 - **Kontingent und Sicherungsfortschritt (0.11.70):** Die CPU-Kachel zeigt, wenn das LLM-Kontingent für Hintergrundarbeit
   erschöpft ist und wann es wieder frei wird. Eine laufende Sicherung, Probe oder Wiederherstellung zeigt einen Fortschrittsbalken.
 - **CPU-Auslastung im Dashboard (0.11.68):** Statt der Netzlaufwerk-Kachel zeigt das Dashboard die CPU der letzten

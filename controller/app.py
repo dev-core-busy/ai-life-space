@@ -57,6 +57,7 @@ from .sicherung import ID_MUSTER, Sicherung
 from .innensicht import Innensicht
 from . import vorgaben as vorgaben_mod
 from .vorgaben import VorgabeFehler, Vorgaben, geschuetzt as vorgabe_geschuetzt
+from . import uebersicht
 from .vision import VisionFehler
 
 log = logging.getLogger("controller")
@@ -1362,6 +1363,7 @@ class Controller:
             "geist.vorgabe_setzen": self._a_vorgabe_setzen,
             "geist.vorgabe_entfernen": self._a_vorgabe_entfernen,
             "geist.vorgaben_pruefen": self._a_vorgaben_pruefen,
+            "geist.vorhaben_wiederholen": self._a_vorhaben_wiederholen,
             "geist.einbettung": self._a_einbettung,
             "freigabe.offen": self._a_fg_pending,
             "freigabe.liste": self._a_fg_list,
@@ -2105,7 +2107,19 @@ class Controller:
                 "indikatoren": g("selbst:indikatoren"), "indikatoren_verlauf": g("selbst:indikatoren_verlauf", []),
                 "antrieb": g("selbst:antrieb"), "pause": self.pause,
                 "aufmerksamkeit": g("selbst:aufmerksamkeit"), "metakognition": g("selbst:metakognition"),
-                "vorhersage": g("selbst:vorhersage"), "zahlen": self._gedaechtnis_zahlen(self.store.mem_keys(SHARED))}
+                "vorhersage": g("selbst:vorhersage"), "zahlen": self._gedaechtnis_zahlen(self.store.mem_keys(SHARED)),
+                "uebersicht": uebersicht.daten(self.store, vorgaben_liste=self.vorgaben.liste(),
+                                               freigaben=len(self.approvals.pending()),
+                                               schulauftraege=len(self.schule.auftraege(nur_aktiv=True)))}
+
+    async def _a_vorhaben_wiederholen(self, ctx, params):
+        """Ein aufgegebenes Vorhaben wieder aufnehmen (nur der Mensch); neugier legt den nächsten Meilenstein an."""
+        try:
+            r = uebersicht.wiederholen(self.store, str(params.get("key") or ""))
+        except ValueError as exc:
+            raise RpcError(protocol.INVALID_PARAMS, str(exc)) from exc
+        await self.events.publish("vorhaben.wiederholt", r, von="admin")
+        return r
 
     async def _a_geist_cleanup(self, ctx, params):
         """Gedächtnis aufräumen: Ziele bestimmter Herkunft (außer erreichten) und überzählige

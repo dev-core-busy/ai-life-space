@@ -264,6 +264,15 @@
   .card .label { color: var(--muted); font-size: 12px; }
   .card .value { font-size: 15px; font-weight: 600; margin-top: 2px; overflow-wrap: anywhere; }
   .card.breit { grid-column: span 2; }
+  .uebersicht { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 8px 12px; margin-top: 8px; font-size: 13px; color: var(--text); }
+  .uebersicht > .zeile { display: contents; cursor: pointer; }
+  .uebersicht > .zeile > :first-child { color: var(--muted); font-size: 12px; padding-top: 1px; }
+  .uebersicht > .zeile:hover > * { color: var(--accent); }
+  .uebersicht .stapel { display: flex; gap: 2px; height: 10px; border-radius: 4px; overflow: hidden; background: var(--line); margin: 3px 0; }
+  .uebersicht .stapel div { height: 100%; }
+  .uebersicht .vh { display: grid; grid-template-columns: minmax(0, 1fr) 70px 34px; gap: 8px; align-items: center; }
+  .uebersicht .vh span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .uebersicht .fortschritt-bahn { height: 6px; }
   @media (max-width: 560px) { .card.breit { grid-column: auto; } }
   #c-cpu-chart { margin-top: 6px; }
   .panel { margin-bottom: 16px; }
@@ -393,6 +402,12 @@ denkt: Anteil der Zeit, in der mindestens ein Skript auf eine Antwort des Sprach
 Gemessen alle 15 s, nur im Arbeitsspeicher – nach einem Neustart beginnt die Linie neu.">ⓘ</span></div>
         <div class="value" id="c-cpu">–</div><div class="viz-chart" id="c-cpu-chart"></div><div class="muted" id="c-cpu-top" style="font-size:12px"></div></div>
       <div class="card"><div class="label">Sicherung auf anderem Gerät</div><div class="value" id="c-sicherung">–</div></div>
+      <div class="card breit" id="c-auftraege"><div class="label">Aufgaben, Anweisungen und offene Vorgänge
+        <span class="info" title="Aufgaben: offene Ziele des Geistes (offen, in Arbeit, unterbrochen), nach Herkunft.
+Vorhaben: größere Vorhaben, Fortschritt = erreichte Meilensteine.
+Anweisungen: deine aktiven Vorgaben, Erfüllung so, wie der Controller sie zuletzt bewertet hat.
+Offen: was auf dich oder auf eine Fortsetzung wartet. Ein Klick auf eine Zeile öffnet die Einzelheiten.">ⓘ</span></div>
+        <div id="c-auftraege-inhalt" class="uebersicht muted">–</div></div>
     </div>
     <div class="panel" id="p-bewusstsein">
       <h2>Funktionale Bewusstseins-Indikatoren</h2>
@@ -1682,10 +1697,14 @@ const dauer = s => s >= 90 ? `${Math.round(s / 60)} min` : `${Math.round(s)} s`;
 function sicherungKarte(x) {
   if (!x) return;
   const alt = !x.letzte || Date.now() / 1000 - x.letzte > 26 * 3600;        // Ziel: höchstens ein Tag Verlust
-  $("#c-sicherung").innerHTML = !x.aktiv ? '<span class="badge warn">aus</span>'
-    : `<span class="badge ${alt ? "err" : x.fehler ? "warn" : "ok"}">${x.letzte ? esc(vorZeit(x.letzte)) : "noch keine"}</span>`
+  const klein = t => `<div class="muted" style="font-weight:400;font-size:12px">${t}</div>`;
+  // Auch bei abgeschalteter täglicher Sicherung zählt eine von Hand gestartete – sonst stünde dort „aus“, obwohl es eine gibt
+  const marke = !x.aktiv ? "warn" : alt ? "err" : x.fehler ? "warn" : "ok";
+  $("#c-sicherung").innerHTML = (!x.aktiv && !x.letzte ? '<span class="badge warn">aus</span>'
+    : `<span class="badge ${marke}">${x.letzte ? esc(vorZeit(x.letzte)) : "noch keine"}</span>`)
       + (x.laeuft ? ' <span class="muted" style="font-size:12px">läuft</span>' : "")
-      + (x.fehler ? `<div class="muted" style="font-weight:400;font-size:12px">${esc(x.fehler)}</div>` : "");
+      + (!x.aktiv && x.letzte ? klein("tägliche Sicherung aus") : "")
+      + (x.fehler ? klein(esc(x.fehler)) : "");
 }
 function sicherungZeigen(s) {
   const z = [], l = s.letzte, p = s.probe, w = s.wiederherstellung;
@@ -2017,7 +2036,53 @@ $("#gm-stimmen").addEventListener("click", async ev => {
   const b = ev.target.closest("[data-stimmurteil]");
   if (b && await act(() => rpc("gespraech.berichtigen", {nr: +b.dataset.stimmurteil, ich: b.dataset.ich === "1"}), "Berichtigt")) loadGespraechMessung();
 });
+// Übersicht: Aufgaben (Ziele nach Herkunft), Vorhaben, Anweisungen (Vorgaben), offene Vorgänge – alles aus dem
+// geteilten Gedächtnis, also fremdbeschreibbar: nur Zahlen rechnen, Texte immer mit esc()
+const UE_HERKUNFT = [["mensch", "von dir", "var(--series-1)"], ["vorhaben", "Vorhaben", "var(--series-2)"],
+                     ["schule", "Schule", "var(--series-3)"], ["eigene", "eigene", "var(--st-leer)"]];
+function zeichneUebersicht(u) {
+  if (!u) return;
+  const n = x => Number(x) || 0, z = u.ziele || {}, h = z.herkunft || {}, w = z.woche || {}, vh = u.vorhaben || {}, vg = u.vorgaben || {}, of = u.offen || {};
+  const zeile = (ziel, name, inhalt) => `<div class="zeile" data-gehe="${ziel}" title="Einzelheiten öffnen"><div>${name}</div><div>${inhalt}</div></div>`;
+  const legende = UE_HERKUNFT.filter(([k]) => n(h[k])).map(([k, t, f]) => `<span><i style="background:${f}"></i>${t} ${n(h[k])}</span>`).join("");
+  const aufgaben = `<b>${n(z.offen)}</b> offen${n((z.zustand || {}).in_arbeit) ? ` · ${n(z.zustand.in_arbeit)} in Arbeit` : ""}
+    <span class="muted"> · 7 Tage: ${n(w.erreicht)} erreicht, ${n(w.gescheitert)} gescheitert</span>
+    ${n(z.offen) ? `<div class="stapel">${UE_HERKUNFT.map(([k, t, f]) => n(h[k]) ? `<div style="flex:${n(h[k])};background:${f}" title="${t}: ${n(h[k])}"></div>` : "").join("")}</div>
+    <div class="viz-legende" style="margin-top:0">${legende}</div>` : ""}`;
+  const aktiv = Array.isArray(vh.aktiv) ? vh.aktiv : [];
+  const vorhaben = aktiv.map(v => {
+    const p = n(v.gesamt) ? Math.round(n(v.fertig) / n(v.gesamt) * 100) : 0;
+    return `<div class="vh"><span title="${esc(v.text)}">${esc(v.text)}</span>
+      <div class="fortschritt-bahn" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p}" aria-label="Fortschritt"><div style="width:${p}%"></div></div>
+      <span class="muted">${n(v.fertig)}/${n(v.gesamt)}</span></div>${n(v.blockiert) ? '<div class="muted" style="font-size:12px">ein Meilenstein blockiert – wird umgeplant</div>' : ""}`;
+  }).join("") || '<span class="muted">keins aktiv</span>';
+  const vorhabenZusatz = (n(vh.aufgegeben_zahl) ? ` <span class="badge err">${n(vh.aufgegeben_zahl)} aufgegeben</span>` : "")
+    + (n(vh.erreicht) ? ` <span class="badge ok">${n(vh.erreicht)} erreicht</span>` : "");
+  const m = vg.mittel == null ? null : n(vg.mittel);
+  const vorgaben = !n(vg.aktiv) ? '<span class="muted">keine aktiv</span>'
+    : `<b>${n(vg.aktiv)}</b> aktiv · ${m == null ? '<span class="muted">noch nicht bewertet</span>' : `Erfüllung Ø ${m} %`}
+      ${n(vg.schwach) ? ` <span class="badge warn">${n(vg.schwach)} unter 50 %</span>` : ""}
+      ${m == null ? "" : `<div class="fortschritt-bahn" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${m}" aria-label="Erfüllung" style="margin-top:3px"><div style="width:${m}%;background:${m >= 80 ? "var(--st-gut)" : m >= 50 ? "var(--st-warn)" : "var(--st-krit)"}"></div></div>`}`;
+  const offen = [[n(of.freigaben), "Freigaben warten", "warn"], [n(of.unterbrochen), "Ziele unterbrochen", ""], [n(of.schule), "Schulaufträge", ""]]
+    .filter(([x]) => x).map(([x, t, k]) => `<span class="badge ${k}">${x} ${t}</span>`).join(" ") || '<span class="muted">nichts</span>';
+  $("#c-auftraege-inhalt").classList.remove("muted");
+  $("#c-auftraege-inhalt").innerHTML = zeile("geist/ziele", "Aufgaben", aufgaben)
+    + zeile("geist/vorhaben", "Vorhaben", vorhaben + (vorhabenZusatz ? `<div style="margin-top:3px">${vorhabenZusatz}</div>` : ""))
+    + zeile("geist/vorgaben", "Anweisungen", vorgaben)
+    + zeile(n(of.freigaben) ? "skripte" : "geist/ziele", "Offen", offen);
+}
+$("#g-vorhaben").addEventListener("click", async ev => {
+  const b = ev.target.closest("[data-vorhaben-wiederholen]");
+  if (b && await act(() => rpc("geist.vorhaben_wiederholen", {key: b.dataset.vorhabenWiederholen}), "Vorhaben wieder aufgenommen")) loadGeist();
+});
+$("#c-auftraege-inhalt").addEventListener("click", ev => {
+  const z = ev.target.closest("[data-gehe]");
+  if (!z) return;
+  showPage(z.dataset.gehe);
+  if (z.dataset.gehe === "skripte") $("#p-freigaben")?.scrollIntoView({behavior: "smooth"});
+});
 function zeichneDashboard(d) {
+  zeichneUebersicht(d.uebersicht);
   const ind = d.indikatoren || {};
   const st = {kausal: ind.kausal || 0, nominell: ind.nominell || 0, fehlt: ind.fehlt || 0};
   const gesamt = ind.gesamt || 13;
@@ -3199,7 +3264,10 @@ async function loadGeist() {
       <ol style="margin:6px 0 0 18px;padding:0">${ms.map(m => `<li><span class="badge ${MS[m.status] || ""}">${esc(m.status || "offen")}</span> ${esc(m.text)}
         <span class="muted">– ${esc(m.erfolgskriterium || "")}${Number(m.versuche) ? ` · Fehlversuche ${esc(m.versuche)}` : ""}</span>
         ${m.ergebnis ? `<div class="muted umbruch">${langText(String(m.ergebnis), 200)}</div>` : ""}</li>`).join("")}</ol>
-      ${v.grund ? `<div class="muted">Grund: ${esc(v.grund)}</div>` : ""}</details>`;
+      ${v.grund ? `<div class="muted">Grund: ${esc(v.grund)}</div>` : ""}
+      ${Number(v.wiederholt) ? `<div class="muted">Von dir ${esc(v.wiederholt)}-mal wieder aufgenommen</div>` : ""}
+      ${v.status === "aufgegeben" && typeof v.key === "string" ? `<div class="row" style="margin-top:6px"><button class="btn schreibt" data-vorhaben-wiederholen="${esc(v.key)}"
+        title="Erreichte Meilensteine bleiben, alle übrigen beginnen mit neuen Versuchen von vorn. neugier legt den nächsten Meilenstein gleich als Ziel an.">Wiederholen</button></div>` : ""}</details>`;
   }).join("") || `<div class="muted">${leer("Noch keine Vorhaben – neugier plant eines, sobald keines läuft (nicht nachts).")}</div>`;
   $("#g-faehigkeiten").innerHTML = (g.faehigkeiten || []).map(f => `<tr><td class="mono" style="width:200px">${esc(f.name)}</td><td>${esc(f.beschreibung)}</td></tr>`).join("")
     || `<tr><td class="muted">${leer("Noch keine Fähigkeiten")}</td></tr>`;
