@@ -161,6 +161,8 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Wiederholen nach einem Abbruch (0.11.72):** Abgebrochene Erziehungssitzungen (gleiche Stufe), nicht abgegebene oder
+  nicht bestandene Facharbeiten (gleiches Thema, neue Frist) und gescheiterte Ziele lassen sich mit einem Klick wiederholen.
 - **Übersicht über Aufgaben und Vorhaben (0.11.71):** Eine Dashboard-Kachel zeigt offene Ziele nach Herkunft, laufende Vorhaben
   mit Fortschritt, den Erfüllungsstand der Vorgaben und was auf dich wartet. Aufgegebene Vorhaben lassen sich unter Geist →
   Vorhaben wieder aufnehmen; Erreichtes bleibt. Die Sicherungskachel zeigt die letzte Sicherung auch ohne tägliche Sicherung.

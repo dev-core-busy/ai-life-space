@@ -55,7 +55,7 @@ LESEN: dict[str, frozenset] = {m: frozenset(p) for m, p in {
     "events.recent": (), "audit.tail": (), "freigabe.offen": (), "freigabe.liste": (),
     "internet.verlauf": (), "internet.urteile": (), "verbund.verlauf": (),
     "geist.zustand": (), "geist.vorgaben": (), "geist.einbettung": (), "memory.overview": (), "personen.liste": (),
-    "geist.innensicht": ("art",), "gespraech.messung": (), "verbund.messung": (), "sicherung.status": (), "geist.erziehung": ("starten",), "schule.liste": (), "oberstufe.liste": (),
+    "geist.innensicht": ("art",), "gespraech.messung": (), "verbund.messung": (), "sicherung.status": (), "geist.erziehung": ("starten", "wiederholen"), "schule.liste": (), "oberstufe.liste": (),
     "dialog.verlauf": (), "leinwand.laden": (), "leinwand.nachrichten": (),
 }.items()}
 

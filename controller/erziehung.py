@@ -245,15 +245,44 @@ class Erziehung:
             teile.append("Laufende Vorhaben:\n" + ("\n".join(vorhaben) if vorhaben else "keines"))
         return "\n\n".join(teile), geuebt
 
-    async def sitzung(self, von_hand: bool = False, warten_s: float = BEGINN_S) -> dict | None:
+    def wiederholbar(self, sid: str) -> dict:
+        """Die abgebrochene Sitzung ``sid`` – Fehler, wenn es sie nicht gibt, sie nicht abgebrochen ist oder schon
+        wiederholt wurde."""
+        alt = next((x for x in self.sitzungen() if str(x.get("id")) == str(sid)), None)
+        if not alt:
+            raise ValueError("Sitzung nicht gefunden")
+        if not alt.get("abbruch"):
+            raise ValueError("Sitzung ist nicht abgebrochen")
+        if any(x.get("wiederholung_von") == alt["id"] for x in self.sitzungen()):
+            raise ValueError("Sitzung wurde schon wiederholt")
+        return alt
+
+    def stufe_von(self, alt: dict) -> tuple[dict, dict | None]:
+        """Stufe und Lernauftrag einer früheren Sitzung – die Stufe mit ihrem heutigen Stand."""
+        entwicklung = self.store.mem_get(SHARED, "selbst:entwicklung")
+        stufen = (entwicklung if isinstance(entwicklung, dict) else {}).get("stufen") or []
+        stufe = next((s for s in stufen if isinstance(s, dict) and s.get("kennung") == alt.get("stufe")), None)
+        if not stufe or stufe.get("kennung") not in UEBUNGEN:
+            raise RuntimeError(f"Stufe {alt.get('stufe')!r} gibt es nicht mehr")
+        auftrag = next((a for a in self.lernauftraege() if isinstance(a, dict) and a.get("id") == alt.get("auftrag")), None)
+        if stufe["kennung"] == "grundschule" and not auftrag:
+            raise RuntimeError("Der Lernauftrag dieser Sitzung ist nicht mehr aktiv")
+        return stufe, auftrag
+
+    async def sitzung(self, von_hand: bool = False, warten_s: float = BEGINN_S,
+                      wiederholen: dict | None = None) -> dict | None:
+        """Eine Sitzung; ``wiederholen`` (eine abgebrochene) übt dieselbe Stufe mit demselben Lernauftrag noch einmal."""
         jetzt = time.time()
         if (grund := self.grund_gegen_sitzung(jetzt, von_hand)):
             if von_hand:
                 raise RuntimeError(grund)
             return None
-        entwicklung = self.store.mem_get(SHARED, "selbst:entwicklung")
-        auftrag = self.auftrag_waehlen()
-        stufe = stufe_waehlen(entwicklung if isinstance(entwicklung, dict) else {}, self.sitzungen(), jetzt, bool(auftrag))
+        if wiederholen:
+            stufe, auftrag = self.stufe_von(wiederholen)
+        else:
+            entwicklung = self.store.mem_get(SHARED, "selbst:entwicklung")
+            auftrag = self.auftrag_waehlen()
+            stufe = stufe_waehlen(entwicklung if isinstance(entwicklung, dict) else {}, self.sitzungen(), jetzt, bool(auftrag))
         if not stufe:
             if von_hand:
                 raise RuntimeError("Keine offene Stufe, die ein KI-Erzieher begleiten kann")
@@ -264,7 +293,7 @@ class Erziehung:
         verlauf: list[dict] = [{"role": "system", "content": ROLLE + "\n\n" + lage},
                                {"role": "user", "content": "(Die Sitzung beginnt. Schreib deine erste Nachricht an den Geist.)"}]
         eintrag = {"id": sid, "start": jetzt, "stufe": stufe["kennung"], "stufe_name": stufe.get("name"),
-                   "von_hand": von_hand, "wechsel": 0,
+                   "von_hand": von_hand, "wechsel": 0, **({"wiederholung_von": wiederholen["id"]} if wiederholen else {}),
                    **({"auftrag": auftrag["id"]} if stufe["kennung"] == "grundschule" and auftrag else {})}
         abbruch = ""
         try:
@@ -319,10 +348,10 @@ class Erziehung:
                                                                               "abbruch")})
         return eintrag
 
-    def von_hand(self) -> asyncio.Task:
+    def von_hand(self, wiederholen: dict | None = None) -> asyncio.Task:
         async def lauf():
             try:
-                await self.sitzung(von_hand=True)
+                await self.sitzung(von_hand=True, wiederholen=wiederholen)
             except Exception as exc:  # noqa: BLE001
                 self.fehler = f"{type(exc).__name__}: {exc}"[:300]
         self._hand = asyncio.create_task(lauf(), name="erziehung-hand")   # Verweis halten, sonst sammelt GC ein

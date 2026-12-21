@@ -246,6 +246,24 @@ class Oberstufe:
         await self.publish("ziel.neu", {"key": key, "text": text[:1000], "kategorie": "facharbeit"})
         return f
 
+    async def facharbeit_wiederholen(self, fid: str) -> dict:
+        """Nicht abgegebene oder nicht bestandene Facharbeit: dasselbe Thema neu vergeben (neue Frist, neues Ziel).
+        Die alte bleibt mit ``wiederholt_durch`` stehen."""
+        alt = self._get(fid)
+        if not alt:
+            raise SchulFehler("Facharbeit nicht gefunden")
+        if not (alt.get("status") == "nicht abgegeben" or (alt.get("status") == "bewertet" and not alt.get("bestanden"))):
+            raise SchulFehler("Nur nicht abgegebene oder nicht bestandene Facharbeiten lassen sich wiederholen")
+        if alt.get("wiederholt_durch"):
+            raise SchulFehler("Facharbeit wurde schon wiederholt")
+        neu = await self.facharbeit_anlegen(str(alt.get("thema") or ""), str(alt.get("hinweis") or ""))
+        neu["wiederholung_von"] = alt["id"]
+        self.store.mem_set(SHARED, FACHARBEIT + neu["id"], neu)
+        alt = self._get(fid) or alt
+        alt["wiederholt_durch"] = neu["id"]
+        self.store.mem_set(SHARED, FACHARBEIT + alt["id"], alt)
+        return neu
+
     def facharbeit_entfernen(self, fid: str) -> bool:
         f = self._get(fid)
         if not f:

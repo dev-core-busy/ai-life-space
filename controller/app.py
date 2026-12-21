@@ -2020,10 +2020,17 @@ class Controller:
         """KI-Erzieher: Status und letzte Sitzungen; ``starten: true`` beginnt sofort eine Sitzung (auch wenn er aus
         ist oder die Tagesgrenze erreicht ist – nur nicht, wenn schon eine läuft, das LLM aus ist oder das Kontingent
         knapp). Die Sitzung läuft im Hintergrund weiter."""
-        if (params or {}).get("starten"):
+        if (params or {}).get("starten") or (params or {}).get("wiederholen"):
+            alt = None
+            if (params or {}).get("wiederholen"):              # abgebrochene Sitzung: dieselbe Stufe noch einmal
+                try:
+                    alt = self.erziehung.wiederholbar(str(params["wiederholen"]))
+                    self.erziehung.stufe_von(alt)
+                except (ValueError, RuntimeError) as exc:
+                    raise RpcError(protocol.INVALID_PARAMS, str(exc)) from exc
             if (grund := self.erziehung.grund_gegen_sitzung(von_hand=True)):
                 raise RpcError(-32000, grund)
-            self.erziehung.von_hand()
+            self.erziehung.von_hand(alt)
             await asyncio.sleep(0)
         return self.erziehung.anzeige(int((params or {}).get("n") or 20))
 
@@ -2065,8 +2072,11 @@ class Controller:
         return self.oberstufe.anzeige()
 
     async def _a_facharbeit_setzen(self, ctx, params):
-        """Facharbeit vergeben: ``thema``, optional ``hinweis``. Der Geist bekommt ein Rechercheziel (Frist 7 Tage)."""
+        """Facharbeit vergeben: ``thema``, optional ``hinweis`` – oder ``wiederholen`` (id einer nicht abgegebenen bzw.
+        nicht bestandenen). Der Geist bekommt ein Rechercheziel (Frist 7 Tage)."""
         try:
+            if (params or {}).get("wiederholen"):             # dasselbe Thema noch einmal (nicht abgegeben/bestanden)
+                return await self.oberstufe.facharbeit_wiederholen(str(params["wiederholen"]))
             return await self.oberstufe.facharbeit_anlegen((params or {}).get("thema"), (params or {}).get("hinweis") or "")
         except SchulFehler as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
@@ -2147,8 +2157,16 @@ class Controller:
         return {"ziele_archiviert": ziele, "einsichten_archiviert": max(0, len(eins) - max_einsichten)}
 
     async def _a_geist_ziel(self, ctx, params):
-        """Ein Ziel von außen vorgeben (wie neugier es selbst täte)."""
+        """Ein Ziel von außen vorgeben (wie neugier es selbst täte) – oder mit ``wiederholen`` ein gescheitertes noch
+        einmal (neues Ziel von dir mit demselben Text; das alte bleibt mit ``wiederholt_durch`` stehen)."""
         import uuid
+        if params.get("wiederholen"):
+            try:
+                r = uebersicht.ziel_wiederholen(self.store, str(params["wiederholen"]))
+            except ValueError as exc:
+                raise RpcError(protocol.INVALID_PARAMS, str(exc)) from exc
+            await self.events.publish("ziel.neu", {"key": r["key"], "text": r["text"]}, von="admin")
+            return r
         text = str(params.get("text") or "").strip()
         if not text:
             raise RpcError(protocol.INVALID_PARAMS, "text fehlt")

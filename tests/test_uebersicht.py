@@ -64,6 +64,26 @@ def test_wiederholen(tmp_path):
         ue.wiederholen(st, "vorhaben:oft")
 
 
+def test_ziel_wiederholen(tmp_path):
+    st = Store(tmp_path / "db.sqlite")
+    st.mem_set(SHARED, "ziel:a", {"text": "Wetter für Bonn nachsehen", "status": "gescheitert", "quelle": "neugier",
+                                  "kategorie": "wissen", "erfolgskriterium": "Temperatur genannt", "runden": 3})
+    r = ue.ziel_wiederholen(st, "ziel:a")
+    neu = st.mem_get(SHARED, r["key"])
+    assert neu["status"] == "offen" and neu["quelle"] == "mensch" and neu["wiederholung_von"] == "ziel:a"
+    assert neu["kategorie"] == "wissen" and neu["erfolgskriterium"] == "Temperatur genannt" and "runden" not in neu
+    assert st.mem_get(SHARED, "ziel:a")["wiederholt_durch"] == r["key"]
+    with pytest.raises(ValueError, match="schon wiederholt"):
+        ue.ziel_wiederholen(st, "ziel:a")
+    with pytest.raises(ValueError, match="nicht gescheitert"):
+        ue.ziel_wiederholen(st, r["key"])
+    st.mem_set(SHARED, "ziel:m", {"text": "Meilenstein", "status": "gescheitert", "quelle": "vorhaben"})
+    with pytest.raises(ValueError, match="über sein Vorhaben"):
+        ue.ziel_wiederholen(st, "ziel:m")
+    with pytest.raises(ValueError, match="gibt es nicht"):
+        ue.ziel_wiederholen(st, "ziel:fehlt")
+
+
 def test_admin_methoden(make_config, controller_factory):
     cfg = make_config()
     rc = controller_factory(cfg)
@@ -77,6 +97,16 @@ def test_admin_methoden(make_config, controller_factory):
         assert rc.controller.store.mem_get(SHARED, key)["status"] == "aktiv"
         with pytest.raises(LifespaceError, match="nicht aufgegeben"):
             admin.call("geist.vorhaben_wiederholen", {"key": key})
+        zkey = f"ziel:{uuid.uuid4().hex[:10]}"
+        rc.controller.store.mem_set(SHARED, zkey, {"text": "x", "status": "gescheitert", "quelle": "mensch"})
+        neu = admin.call("geist.ziel", {"wiederholen": zkey})["key"]
+        assert rc.controller.store.mem_get(SHARED, neu)["wiederholung_von"] == zkey
+        for k in (zkey, neu):
+            rc.controller.store.mem_delete(SHARED, k)
+        with pytest.raises(LifespaceError, match="Sitzung nicht gefunden"):
+            admin.call("geist.erziehung", {"wiederholen": "gibtsnicht"})
+        with pytest.raises(LifespaceError, match="Facharbeit nicht gefunden"):
+            admin.call("oberstufe.facharbeit_setzen", {"wiederholen": "gibtsnicht"})
         ev = admin.call("events.recent", {"limit": 20})
         assert any(e.get("topic") == "vorhaben.wiederholt" for e in (ev if isinstance(ev, list) else ev.get("events", [])))
     finally:

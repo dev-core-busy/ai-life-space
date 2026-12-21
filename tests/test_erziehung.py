@@ -139,6 +139,29 @@ def test_sitzung_bricht_ab(tmp_path, monkeypatch):
     assert asyncio.run(e.sitzung(warten_s=1))["abbruch"] == "Erzieher ohne verwertbare Nachricht"
 
 
+def test_abgebrochene_sitzung_wiederholen(tmp_path, monkeypatch):
+    monkeypatch.setattr(ez, "STUNDEN", range(24))
+    e, _, _ = erzieher(tmp_path, FakeLLM([json.dumps({"nachricht": "Hallo?"})]), geist_antwortet=False)
+    # erste Sitzung wäre „bezug“ – nach dem Abbruch dort wählte die Stufenwahl „autobiografie“ (seltener geübt)
+    alt = asyncio.run(e.sitzung(warten_s=0.2))
+    assert alt["stufe"] == "bezug" and alt["abbruch"]
+    assert ez.stufe_waehlen(STUFEN, e.sitzungen(), time.time())["kennung"] == "autobiografie"
+    with pytest.raises(ValueError, match="nicht gefunden"):
+        e.wiederholbar("gibtsnicht")
+    e.llm.antworten = [json.dumps({"nachricht": "Noch einmal: worum geht es dir?"})]
+    neu = asyncio.run(e.sitzung(von_hand=True, warten_s=0.2, wiederholen=e.wiederholbar(alt["id"])))
+    assert neu["stufe"] == "bezug" and neu["wiederholung_von"] == alt["id"]          # dieselbe Stufe
+    with pytest.raises(ValueError, match="schon wiederholt"):
+        e.wiederholbar(alt["id"])
+    assert e.wiederholbar(neu["id"])["id"] == neu["id"]          # die Wiederholung brach auch ab: wieder wiederholbar
+    e.store.mem_set(SHARED, ez.SCHLUESSEL, {"sitzungen": [{**neu, "abbruch": None}]})
+    with pytest.raises(ValueError, match="nicht abgebrochen"):
+        e.wiederholbar(neu["id"])
+    # Stufe gibt es nicht mehr → klare Meldung statt einer anderen Stufe
+    with pytest.raises(RuntimeError, match="gibt es nicht mehr"):
+        e.stufe_von({"id": "x", "stufe": "verschwunden", "abbruch": "y"})
+
+
 def test_einstellungen_pruefen():
     assert GeistConfig().erzieher is False
     with pytest.raises(ValueError):

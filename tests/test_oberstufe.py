@@ -156,6 +156,27 @@ def test_facharbeit(tmp_path):
     assert o.facharbeit_entfernen(g["id"]) and o._get(g["id"]) is None
 
 
+def test_facharbeit_wiederholen(tmp_path):
+    o, store, _, gesendet, _ = aufbau(tmp_path)
+    f = asyncio.run(o.facharbeit_anlegen("Wie entsteht Regen?", "mit Quellen vom Wetterdienst"))
+    with pytest.raises(sch.SchulFehler, match="nicht abgegebene"):
+        asyncio.run(o.facharbeit_wiederholen(f["id"]))                       # läuft noch
+    o.fristen(time.time() + ob.FRIST_S + 1)
+    neu = asyncio.run(o.facharbeit_wiederholen(f["id"]))
+    assert (neu["thema"], neu["hinweis"], neu["status"]) == ("Wie entsteht Regen?", "mit Quellen vom Wetterdienst", "offen")
+    assert neu["wiederholung_von"] == f["id"] and o._get(f["id"])["wiederholt_durch"] == neu["id"]
+    assert store.mem_get(SHARED, neu["ziel"])["facharbeit"] == neu["id"]           # neues Rechercheziel
+    assert [t for t, _ in gesendet].count("ziel.neu") == 2
+    with pytest.raises(sch.SchulFehler, match="schon wiederholt"):
+        asyncio.run(o.facharbeit_wiederholen(f["id"]))
+    # nicht bestanden lässt sich auch wiederholen, bestanden nicht
+    store.mem_set(SHARED, ob.FACHARBEIT + neu["id"], {**o._get(neu["id"]), "status": "bewertet", "bestanden": True})
+    with pytest.raises(sch.SchulFehler):
+        asyncio.run(o.facharbeit_wiederholen(neu["id"]))
+    store.mem_set(SHARED, ob.FACHARBEIT + neu["id"], {**o._get(neu["id"]), "bestanden": False})
+    assert asyncio.run(o.facharbeit_wiederholen(neu["id"]))["wiederholung_von"] == neu["id"]
+
+
 def test_stufe_oberstufe():
     def stufe(ob_daten):
         return next(s for s in ew.bewerten({"oberstufe": ob_daten}) if s["kennung"] == "oberstufe")

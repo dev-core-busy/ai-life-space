@@ -113,3 +113,33 @@ def wiederholen(store, key: str, jetzt: float | None = None) -> dict:
         v.pop(k, None)
     store.mem_set(SHARED, key, v)
     return {"key": key, "text": _text(v.get("text")), "wiederholt": n + 1}
+
+
+# Meilensteine, Schul- und Facharbeitsziele wiederholt man über ihr Vorhaben bzw. ihre Prüfung – sonst liefe ein
+# Ziel neben der Logik, die es verwaltet
+ZIEL_EIGENE_WIEDERHOLUNG = {"vorhaben": "über sein Vorhaben", "schule": "über die Schule bzw. die Facharbeit"}
+ZIEL_UEBERNEHMEN = ("kategorie", "erfolgskriterium", "auftrag", "kontext")
+
+
+def ziel_wiederholen(store, key: str, jetzt: float | None = None) -> dict:
+    """Ein gescheitertes Ziel als neues Ziel des Menschen (Quelle ``mensch``) mit demselben Text noch einmal."""
+    import uuid
+    if not isinstance(key, str) or not key.startswith("ziel:"):
+        raise ValueError("key muss ein Ziel sein (ziel:…)")
+    alt = store.mem_get(SHARED, key)
+    if not isinstance(alt, dict) or not _text(alt.get("text"), 1000).strip():
+        raise ValueError(f"Ziel {key} gibt es nicht")
+    if alt.get("status") != "gescheitert":
+        raise ValueError(f"Ziel ist nicht gescheitert, sondern {alt.get('status')!r}")
+    if alt.get("wiederholt_durch"):
+        raise ValueError("Ziel wurde schon wiederholt")
+    if (wie := ZIEL_EIGENE_WIEDERHOLUNG.get(alt.get("quelle"))):
+        raise ValueError(f"Dieses Ziel wiederholst du {wie}")
+    jetzt = jetzt or time.time()
+    neu_key = f"ziel:{uuid.uuid4().hex[:10]}"
+    neu = {"text": alt["text"][:1000], "status": "offen", "erstellt": jetzt, "quelle": "mensch", "ergebnis": None,
+           "wiederholung_von": key, **{k: alt[k] for k in ZIEL_UEBERNEHMEN if isinstance(alt.get(k), str) and alt[k]}}
+    neu.setdefault("kategorie", "vorgabe")
+    store.mem_set(SHARED, neu_key, neu)
+    store.mem_set(SHARED, key, {**alt, "wiederholt_durch": neu_key})
+    return {"key": neu_key, "text": neu["text"], "wiederholung_von": key}

@@ -2071,6 +2071,10 @@ function zeichneUebersicht(u) {
     + zeile("geist/vorgaben", "Anweisungen", vorgaben)
     + zeile(n(of.freigaben) ? "skripte" : "geist/ziele", "Offen", offen);
 }
+$("#g-ziele").addEventListener("click", async ev => {
+  const b = ev.target.closest("[data-ziel-wiederholen]");
+  if (b && await act(() => rpc("geist.ziel", {wiederholen: b.dataset.zielWiederholen}), "Ziel neu angelegt – der Geist nimmt es auf")) loadGeist();
+});
 $("#g-vorhaben").addEventListener("click", async ev => {
   const b = ev.target.closest("[data-vorhaben-wiederholen]");
   if (b && await act(() => rpc("geist.vorhaben_wiederholen", {key: b.dataset.vorhabenWiederholen}), "Vorhaben wieder aufgenommen")) loadGeist();
@@ -3241,6 +3245,11 @@ async function loadGeist() {
     const nv = Number(z.neuversuche) || 0, bonus = Number(z.bonus) || 0, teile = [];
     if (nv > 0) teile.push(`<span class="badge" title="Erneut versucht, weil sich seit dem Scheitern etwas geändert hat (höchstens 2-mal)">Neuversuch ${esc(nv)}/2</span>`);
     if (bonus > 0) teile.push(`<span class="badge" title="Zusätzliche Runde, weil die letzte messbar Neues brachte (höchstens 2)">+${esc(bonus)} Runde${bonus > 1 ? "n" : ""}</span>`);
+    if (z.wiederholung_von) teile.push('<span class="badge" title="Von dir wiederholtes, früher gescheitertes Ziel">Wiederholung</span>');
+    if (z.wiederholt_durch) teile.push('<span class="badge" title="Du hast es als neues Ziel wiederholt">wiederholt</span>');
+    // Meilensteine (Vorhaben) und Schulziele wiederholt man dort – nicht als loses Ziel
+    if (z.status === "gescheitert" && !z.archiviert && !z.wiederholt_durch && !["vorhaben", "schule"].includes(z.quelle) && typeof z.key === "string")
+      teile.push(`<button class="btn schreibt" data-ziel-wiederholen="${esc(z.key)}" title="Legt dasselbe Ziel als neues Ziel von dir an; das alte bleibt zum Vergleich stehen.">Wiederholen</button>`);
     return teile.length ? `<div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">${teile.join("")}</div>` : "";
   };
   // Ziele aus dem Gespräch: geklärter Auftrag und der Gesprächszusammenhang, aus dem sie stammen
@@ -3306,6 +3315,7 @@ function erziehungZeigen(e) {
     + (st.warum_nicht ? ` · wartet: ${st.warum_nicht}` : "") : "aus") + (st.fehler ? ` · Fehler: ${st.fehler}` : "");
   $("#g-erz-start").disabled = !!st.laeuft;
   const s = objListe(e?.sitzungen);
+  const wiederholt = new Set(s.map(x => x.wiederholung_von).filter(Boolean).map(String));
   for (const d of document.querySelectorAll("#g-erz details[data-id]")) if (d.open) erzOffen.add(d.dataset.id); else erzOffen.delete(d.dataset.id);
   $("#g-erz").innerHTML = s.map(x => `<details class="eintrag" data-id="${esc(x.id)}"${erzOffen.has(String(x.id)) ? " open" : ""}>
       <summary>${fmtTime(x.start)} · <b>${esc(x.stufe_name || x.stufe)}</b> · ${esc(Number(x.wechsel) || 0)} Wechsel${x.von_hand ? " · von Hand" : ""}
@@ -3313,9 +3323,16 @@ function erziehungZeigen(e) {
         ${x.zusammenfassung ? `<div class="muted">${esc(x.zusammenfassung)}</div>` : ""}</summary>
       <table>${objListe(x.nachrichten).map(n => `<tr><td style="width:90px"><span class="badge ${n.rolle === "geist" ? "ok" : ""}">${n.rolle === "geist" ? "Geist" : "Erzieher"}</span></td>
         <td class="umbruch">${md(String(n.text || ""))}</td></tr>`).join("")}</table>
-      ${x.naechstes_mal ? `<div class="muted">Nächstes Mal: ${esc(x.naechstes_mal)}</div>` : ""}</details>`).join("")
+      ${x.naechstes_mal ? `<div class="muted">Nächstes Mal: ${esc(x.naechstes_mal)}</div>` : ""}
+      ${x.wiederholung_von ? '<div class="muted">Wiederholung einer abgebrochenen Sitzung</div>' : ""}
+      ${x.abbruch && x.ende && !wiederholt.has(String(x.id)) ? `<div class="row" style="margin-top:6px"><button class="btn schreibt" data-erz-wiederholen="${esc(x.id)}" ${st.laeuft ? "disabled" : ""}
+        title="Startet sofort eine neue Sitzung zu derselben Stufe (und demselben Lernauftrag).">Wiederholen</button></div>` : ""}</details>`).join("")
     || '<div class="muted">Noch keine Sitzung.</div>';
 }
+$("#g-erz").addEventListener("click", async ev => {
+  const b = ev.target.closest("[data-erz-wiederholen]");
+  if (b && await act(() => rpc("geist.erziehung", {wiederholen: b.dataset.erzWiederholen}), "Sitzung wird wiederholt – dauert einige Minuten")) { loadGeist(); setTimeout(loadGeist, 60000); }
+});
 $("#g-erz-start").onclick = async () => {
   if (await act(() => rpc("geist.erziehung", {starten: true}), "Sitzung gestartet – dauert einige Minuten")) { loadGeist(); setTimeout(loadGeist, 60000); }
 };
@@ -3397,7 +3414,11 @@ async function loadOberstufe() {
     return `<details class="eintrag" data-id="f${esc(f.id)}"${auf("f" + f.id)}>
       <summary><span class="badge ${stKl}">${esc(stText)}</span> <b>${esc(f.thema)}</b>
         <div class="muted">vergeben ${fmtTime(f.erstellt)}${f.status === "offen" ? ` · Frist ${fmtTime(f.frist)}` : ""}${f.abgegeben ? ` · abgegeben ${fmtTime(f.abgegeben)}` : ""}${f.grund && !f.bestanden ? ` · ${esc(f.grund)}` : ""}</div></summary>
+      ${f.wiederholung_von ? '<div class="muted">Wiederholung einer früheren Facharbeit zum selben Thema</div>' : ""}
+      ${f.wiederholt_durch ? '<div class="muted">Wurde wiederholt – siehe die neuere Facharbeit zum selben Thema</div>' : ""}
       <div class="row" style="margin:6px 0">${["abgegeben", "bewertet"].includes(f.status) ? `<button class="btn" data-ob-bewerten="${esc(f.id)}">Neu bewerten</button>` : ""}
+        ${(f.status === "nicht abgegeben" || (f.status === "bewertet" && !f.bestanden)) && !f.wiederholt_durch
+          ? `<button class="btn schreibt" data-ob-wiederholen="${esc(f.id)}" title="Vergibt dasselbe Thema mit neuer Frist noch einmal; die alte Arbeit bleibt zum Vergleich stehen.">Wiederholen</button>` : ""}
         <button class="btn" data-ob-weg="${esc(f.id)}">Entfernen</button></div>
       ${f.hinweis ? `<div class="muted">Hinweis: ${esc(f.hinweis)}</div>` : ""}
       ${gut ? `<table style="margin-top:6px">${Object.entries(kriterien).map(([k, t]) => `<tr><td style="width:60px">${esc(gut.kriterien?.[k] ?? "–")} / 2</td><td>${esc(t)}</td></tr>`).join("")}
@@ -3421,6 +3442,7 @@ $("#ob-neu").onclick = async () => {
 $("#ob-arbeiten").onclick = async e => {
   const b = e.target.closest("button");
   if (!b) return;
+  if (b.dataset.obWiederholen && await act(() => rpc("oberstufe.facharbeit_setzen", {wiederholen: b.dataset.obWiederholen}), "Facharbeit neu vergeben – der Geist hat ein neues Rechercheziel")) loadOberstufe();
   if (b.dataset.obBewerten && await act(() => rpc("oberstufe.starten", {art: "bewerten", id: b.dataset.obBewerten}), "Bewertung gestartet")) setTimeout(loadOberstufe, 30000);
   if (b.dataset.obWeg && confirm("Facharbeit entfernen? Sie wird archiviert; eine bestandene zählt weiter.")
       && await act(() => rpc("oberstufe.facharbeit_entfernen", {id: b.dataset.obWeg}), "Facharbeit archiviert")) loadOberstufe();
