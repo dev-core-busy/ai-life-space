@@ -1145,6 +1145,91 @@ Offen: was auf dich oder auf eine Fortsetzung wartet. Ein Klick auf eine Zeile �
 <script>
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+// Ruhiges Neuladen: Die Seiten bauen ihre Listen alle paar Sekunden mit innerHTML neu auf (92 Stellen). Damit dabei
+// nichts zuklappt und die Leseposition nicht springt, gilt für jedes innerHTML im <main> einmal zentral:
+// 1. Gleicher Inhalt und seither unverändertes DOM → gar nicht neu aufbauen (auch Auswahl und Eingaben bleiben).
+// 2. Von Hand auf- oder zugeklappte <details> behalten ihren Zustand (Schlüssel: data-id bzw. Inhalt, je Liste).
+// 3. Die Zeile oben im Sichtfeld bleibt, wo sie war – auch wenn darüber etwas dazukam oder wegfiel.
+const Ruhig = (() => {
+  const roh = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML");
+  const geklappt = new Map();                          // Schlüssel → offen (nur, was der Mensch selbst geklappt hat)
+  const MERKEN_MAX = 2000;
+  const text = el => (el.textContent || "").replace(/\s+/g, " ").trim();
+  const ort = el => el.parentElement?.closest("[id]")?.id || "";
+  function schluessel(d) {
+    const eigen = d.id || d.dataset.id || d.dataset.faden;
+    if (eigen) return ort(d) + "|" + eigen;
+    const sum = d.querySelector(":scope > summary");
+    return ort(d) + "|" + (sum ? text(sum).slice(0, 120) : "") + "|" + text(d).slice(0, 240);
+  }
+  document.addEventListener("click", ev => {          // Klick oder Enter/Leertaste auf eine Zusammenfassung
+    const d = ev.target.closest?.("summary")?.parentElement;
+    if (!d || d.tagName !== "DETAILS") return;
+    setTimeout(() => {
+      const k = schluessel(d);
+      geklappt.delete(k);
+      geklappt.set(k, d.open);
+      if (geklappt.size > MERKEN_MAX) geklappt.delete(geklappt.keys().next().value);
+    });
+  }, true);
+  function zustandSetzen(el) {
+    if (!geklappt.size) return;
+    for (const d of el.querySelectorAll("details")) {
+      const k = schluessel(d);
+      if (geklappt.has(k) && d.open !== geklappt.get(k)) d.open = geklappt.get(k);
+    }
+  }
+  // Was oben im Sichtfeld steht: die erste Zeile in el, die über die Kopfzeile hinausragt (per Schlüssel wiedergefunden);
+  // liegt el ganz darüber, zählt nur, um wie viel es höher oder niedriger wurde
+  const ZEILE = "details, tr, li, .eintrag, .vh";
+  const zeilenSchluessel = z => z.tagName === "DETAILS" ? schluessel(z) : z.tagName + "|" + text(z).slice(0, 300);
+  function anker(el) {
+    if (window.scrollY <= 0) return null;
+    const r = el.getBoundingClientRect();
+    if (r.top >= innerHeight) return null;              // ganz unterhalb des Sichtfelds: verschiebt nichts
+    const oben = Math.max(0, document.querySelector("header")?.getBoundingClientRect().bottom || 0);
+    if (r.bottom <= oben) return {el, bottom: r.bottom};
+    if (r.top >= oben) return null;                     // beginnt im Sichtfeld: darüber ändert sich nichts
+    for (const z of el.querySelectorAll(ZEILE)) {
+      const zr = z.getBoundingClientRect();
+      if (zr.bottom > oben && zr.height) {
+        const k = zeilenSchluessel(z);
+        const nr = [...el.querySelectorAll(z.tagName)].filter(x => zeilenSchluessel(x) === k).indexOf(z);
+        return {el, tag: z.tagName, k, nr, top: zr.top, elTop: r.top};
+      }
+    }
+    return null;
+  }
+  function zurueck(a) {
+    if (!a) return;
+    const r = a.el.getBoundingClientRect();
+    let delta = 0;
+    if (!a.tag) delta = r.bottom - a.bottom;
+    else {
+      const z = [...a.el.querySelectorAll(a.tag)].filter(x => zeilenSchluessel(x) === a.k)[Math.max(0, a.nr)];
+      if (z) delta = z.getBoundingClientRect().top - a.top;
+    }
+    if (Math.abs(delta) >= 1) window.scrollBy(0, delta);
+  }
+  Object.defineProperty(Element.prototype, "innerHTML", {
+    configurable: true, enumerable: roh.enumerable,
+    get() { return roh.get.call(this); },
+    set(html) {
+      const main = document.querySelector("main");
+      if (!main || !this.isConnected || !main.contains(this)) return roh.set.call(this, html);
+      html = String(html ?? "");
+      if (this._ruhigHtml === html && roh.get.call(this) === this._ruhigStand) return;
+      const a = anker(this);
+      roh.set.call(this, html);
+      zustandSetzen(this);
+      zurueck(a);
+      this._ruhigHtml = html;
+      this._ruhigStand = roh.get.call(this);
+    }
+  });
+  return {schluessel, geklappt};
+})();
 const fmtTime = ts => ts ? new Date(ts * 1000).toLocaleString("de-DE") : "–";
 let state = null, logName = null;
 
@@ -3266,7 +3351,7 @@ async function loadGeist() {
     const ms = Array.isArray(v.meilensteine) ? v.meilensteine.filter(m => m && typeof m === "object") : [];
     const fertig = ms.filter(m => m.status === "erreicht").length;
     const p = ms.length ? Math.round(fertig / ms.length * 100) : 0;
-    return `<details class="vorhaben"${v.status === "aktiv" ? " open" : ""}><summary><span class="badge ${VS[v.status] || ""}">${esc(v.status)}</span>
+    return `<details class="vorhaben" data-id="${esc(v.key)}"${v.status === "aktiv" ? " open" : ""}><summary><span class="badge ${VS[v.status] || ""}">${esc(v.status)}</span>
         <b>${esc(v.text)}</b> <span class="muted">${fertig}/${ms.length} Meilensteine · ${fmtTime(v.erstellt)}${v.gebiet ? ` · ${esc(v.gebiet)}` : ""}</span>
         <div class="fortschritt-bahn" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p}" aria-label="Fortschritt"><div style="width:${p}%"></div></div></summary>
       ${v.warum ? `<div class="muted">Warum: ${esc(v.warum)}</div>` : ""}${v.nachweis ? `<div><b>Vorführung:</b> ${esc(v.nachweis)}</div>` : ""}
@@ -3302,7 +3387,7 @@ function entwicklungZeigen(e) {
       <div>${esc(s.ziel)}</div><div class="muted">Kriterium: ${esc(s.kriterium)} · Stand: ${esc(s.stand)}</div>
       ${s.mensch ? `<div class="muted"><b>Du:</b> ${typeof s.mensch === "string" ? esc(s.mensch) : "Diese Stufe braucht dich."}</div>` : ""}</li>`).join("");
   const er = objListe(e.erinnerungen);
-  $("#g-entw-erinnerung").innerHTML = er.length ? `<details><summary class="muted">Letzte Erinnerungsprüfungen (${er.filter(x => x.richtig === true).length}/${er.length} richtig)</summary>
+  $("#g-entw-erinnerung").innerHTML = er.length ? `<details data-id="erinnerungen"><summary class="muted">Letzte Erinnerungsprüfungen (${er.filter(x => x.richtig === true).length}/${er.length} richtig)</summary>
     <table>${er.slice().reverse().map(x => `<tr><td style="width:150px">${fmtTime(x.zeit)}</td><td><span class="badge ${x.richtig === true ? "ok" : "err"}">${x.richtig === true ? "richtig" : "falsch"}</span></td>
       <td class="umbruch"><div>${langText(String(x.original || ""), 120)}</div><div class="muted">${langText(String(x.antwort || "keine Antwort"), 160)}</div></td></tr>`).join("")}</table></details>` : "";
 }
