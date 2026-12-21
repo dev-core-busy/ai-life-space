@@ -15,6 +15,7 @@ from .tts import TTSConfig
 from .vision import VisionConfig
 from .internet import InternetConfig
 from .mount import MountConfig
+from .sicherung import SicherungConfig, aus_raw as sicherung_aus_raw
 from .verbund import VerbundConfig, gueltiger_name, verbund_from_raw
 
 
@@ -196,6 +197,7 @@ class Config:
     name: str = ""                    # [system] name: Name dieser Installation (Titel, Geist, Verbund)
     name_herkunft: str = ""           # [system] name_herkunft: woher der Name kommt (fester Teil der Identität)
     verbund: VerbundConfig = field(default_factory=VerbundConfig)
+    sicherung: SicherungConfig = field(default_factory=SicherungConfig)
     web: WebConfig = field(default_factory=WebConfig)
     config_path: Path = HOME / "config" / "controller.toml"
     secrets_path: Path = HOME / "config" / "secrets.toml"
@@ -314,6 +316,7 @@ def load(config_path: Path | None = None, secrets_path: Path | None = None) -> C
         name=system_name((raw.get("system") or {}).get("name")),
         name_herkunft=name_herkunft((raw.get("system") or {}).get("name_herkunft")),
         verbund=verbund_from_raw(raw.get("verbund", {}), secrets.get("verbund", {})),
+        sicherung=sicherung_aus_raw(raw.get("sicherung", {})),
         sandbox=SandboxConfig(**{"benutzer": os.environ.get("LIFESPACE_SANDBOX_BENUTZER", ""),
                                  **raw.get("sandbox", {})}),
         web=WebConfig(host=os.environ.get("LIFESPACE_WEB_HOST", web.get("host", "127.0.0.1")),

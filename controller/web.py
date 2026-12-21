@@ -45,7 +45,7 @@ NUR_ADMIN_SOCKET = {"anmeldung.passwort_setzen", "anmeldung.status"}
 FEHLER_PAUSE_S = 1.0
 # Was der Gast aufrufen darf – nur Ansehen. Wert: Parameter, mit denen dieselbe Methode etwas auslöst (gesperrt).
 # Bewusst NICHT dabei, obwohl es nach Lesen klingt: llm.test (kostet Tokens), internet.pruefen (ruft Seiten ab),
-# update.pruefen, verbund.pruefen, mikrofon.*/lautsprecher.* (Geräte), geist.entwicklung_pruefen,
+# update.pruefen, verbund.pruefen, sicherung.liste, mikrofon.*/lautsprecher.* (Geräte), geist.entwicklung_pruefen,
 # leinwand.zustand/leinwand.fehler (schreiben), events.publish (Chat), anmeldung.* (Zugang).
 LESEN: dict[str, frozenset] = {m: frozenset(p) for m, p in {
     "controller.status": (), "update.status": (), "dashboard.daten": (), "hardware.status": (), "llm.status": (),
@@ -55,7 +55,7 @@ LESEN: dict[str, frozenset] = {m: frozenset(p) for m, p in {
     "events.recent": (), "audit.tail": (), "freigabe.offen": (), "freigabe.liste": (),
     "internet.verlauf": (), "internet.urteile": (), "verbund.verlauf": (),
     "geist.zustand": (), "geist.vorgaben": (), "geist.einbettung": (), "memory.overview": (), "personen.liste": (),
-    "geist.innensicht": ("art",), "gespraech.messung": (), "verbund.messung": (), "geist.erziehung": ("starten",), "schule.liste": (), "oberstufe.liste": (),
+    "geist.innensicht": ("art",), "gespraech.messung": (), "verbund.messung": (), "sicherung.status": (), "geist.erziehung": ("starten",), "schule.liste": (), "oberstufe.liste": (),
     "dialog.verlauf": (), "leinwand.laden": (), "leinwand.nachrichten": (),
 }.items()}
 

@@ -18,6 +18,7 @@ from .config import (GEIST_FIELDS, PROVIDERS, REASONING_EFFORT_VALUES, GeistConf
                      valid_temperature)
 from .modelle import STIMMEN, WHISPER
 from .mount import TYPES, MountConfig
+from .sicherung import FELDER as SICHERUNG_FIELDS, aus_raw as sicherung_aus_raw
 from .verbund import VERBUND_FIELDS, gueltiger_name
 
 LLM_FIELDS = ("provider", "model", "api_url", "system_prompt", "reasoning_effort", "temperature",
@@ -174,6 +175,7 @@ def current(cfg) -> dict:
         "freigabe": {k: getattr(cfg.freigabe, k) for k in FREIGABE_FIELDS},
         "aktualisierung": {k: getattr(cfg.aktualisierung, k) for k in UPDATE_FIELDS},
         "geist": {k: getattr(cfg.geist, k) for k in GEIST_FIELDS},
+        "sicherung": {k: getattr(cfg.sicherung, k) for k in SICHERUNG_FIELDS},
         "system": {"name": cfg.name, "name_herkunft": cfg.name_herkunft},
         "verbund": {**{k: getattr(cfg.verbund, k) for k in VERBUND_FIELDS},
                     "partner": [{"name": n, "url": p.url, "erlaubt": p.erlaubt, "schluessel_gesetzt": bool(p.schluessel)}
@@ -276,6 +278,10 @@ def save(cfg, update: dict) -> tuple:
     if u_gs or "geist" in raw:
         raw["geist"] = {**raw.get("geist", {}), **{k: u_gs[k] for k in GEIST_FIELDS if k in u_gs}}
 
+    u_si = update.get("sicherung") or {}
+    if u_si or "sicherung" in raw:
+        raw["sicherung"] = {**raw.get("sicherung", {}), **{k: u_si[k] for k in SICHERUNG_FIELDS if k in u_si}}
+
     u_sys = update.get("system") or {}
     if "name" in u_sys:
         raw["system"] = {**raw.get("system", {}), "name": str(u_sys["name"] or "").strip()}
@@ -284,7 +290,7 @@ def save(cfg, update: dict) -> tuple:
         raw["system"] = {**raw.get("system", {}), "name_herkunft": name_herkunft(u_sys["name_herkunft"])}
     verbund_raw, sec_verbund = _merge_verbund(raw.get("verbund", {}), secrets.get("verbund", {}),
                                               update.get("verbund") or {})
-    if verbund_raw:
+    if verbund_raw or "verbund" in raw:          # auch leer: sonst bliebe der letzte Partner stehen
         raw["verbund"] = verbund_raw
     if sec_verbund.get("schluessel") or "verbund" in secrets:
         secrets["verbund"] = sec_verbund
@@ -316,6 +322,12 @@ def save(cfg, update: dict) -> tuple:
         raise ValueError("Ohne Namen der Installation kann der Verbund nicht arbeiten – "
                          "erst den Verbund abschalten oder die Partner entfernen")
 
+    new_si = sicherung_aus_raw(raw.get("sicherung", {}))
+    if new_si.aktiv and new_si.ziel.lower() not in {n.lower() for n in new_verbund.partner}:
+        raise ValueError(f"Ziel der Sicherung ist kein Partner im Verbund: {new_si.ziel or 'keines gewählt'}")
+    if "sicherung" in raw:
+        raw["sicherung"] = {k: getattr(new_si, k) for k in SICHERUNG_FIELDS}
+
     raw["netzlaufwerk"] = nl_raw
     secrets["netzlaufwerk"] = sec_nl
     if inet_raw:
@@ -324,7 +336,7 @@ def save(cfg, update: dict) -> tuple:
         secrets["internet"] = sec_inet
     _write(cfg.config_path, raw, "# Lokal, gitignored – NIE committen. Geschrieben vom Controller.", 0o600)
     _write(cfg.secrets_path, secrets, "# Lokal, gitignored – NIE committen.", 0o600)
-    return new_llm, new_fb, new_nl, new_inet, new_hw, new_fg, new_up, new_gs, new_herkunft, new_name, new_verbund
+    return new_llm, new_fb, new_nl, new_inet, new_hw, new_fg, new_up, new_gs, new_si, new_herkunft, new_name, new_verbund
 
 
 def _merge_verbund(section: dict, sec: dict, update: dict) -> tuple[dict, dict]:

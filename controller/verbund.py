@@ -15,6 +15,7 @@
 * ``abgleich`` (``abgleich.py``): alle zwei Minuten holt jede Seite, was die andere neu weiß – alles, auch Persönliches. Die
   Verbundenen sind eine Einheit; nach außen geht Persönliches nie (``privat.py``). Wissensabfragen beantwortet danach die
   eigene Kopie, auch wenn der Partner gerade aus ist.
+* ``sicherung`` (``sicherung.py``): legt die nächtliche Sicherung des Partners hier ab bzw. gibt sie ihm zurück.
 * Schutz vor Rückkopplung zweier LLMs: Gesprächsfäden haben höchstens ``runden_max`` Nachrichten, je Partner
   und Richtung gelten ``nachrichten_pro_stunde`` bzw. ``abfragen_pro_stunde``. Fäden und Runden setzt der
   Controller (über ``antwort_auf``), nicht das Skript.
@@ -59,6 +60,7 @@ WISSEN_ARTEN = ("einsichten", "faehigkeiten", "faehigkeit", "erinnerungen", "per
 WISSEN_NAMEN = {"einsichten": "Einsichten", "faehigkeiten": "Fähigkeiten", "erinnerungen": "Erinnerungen", "personen": "Personen",
                 "vorgaben": "Vorgaben"}
 ABGLEICHE_PRO_STUNDE = 1500    # Anfragen je Partner: alle zwei Minuten eine, beim ersten Mal oder nach einem Ausfall viele
+SICHERUNGEN_PRO_STUNDE = 20000  # Anfragen je Partner: die erste Sicherung braucht einige hundert
 FAEHIGKEIT_MUSTER = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
 CODE_MAX = 64 * 1024
 PFAD = "/api/verbund"
@@ -177,7 +179,8 @@ class Verbund:
     def __init__(self, cfg, store, publish: Callable[[str, dict], Awaitable], *,
                  wissen: Callable[[str, dict], dict] | None = None, ist_pausiert: Callable[[], bool] = lambda: False,
                  version: str = "", transport: httpx.AsyncBaseTransport | None = None, abgleich=None,
-                 nach_abgleich: Callable[[], Awaitable] | None = None):
+                 nach_abgleich: Callable[[], Awaitable] | None = None,
+                 sicherung: Callable[[str, dict], Awaitable[dict]] | None = None):
         self.cfg = cfg
         self.store = store
         self.publish = publish
@@ -186,6 +189,7 @@ class Verbund:
         self.version = version
         self.abgleich = abgleich                 # Abgleich (abgleich.py) oder None
         self.nach_abgleich = nach_abgleich
+        self.sicherung = sicherung               # Lager.bearbeiten (sicherung.py) oder None
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
         self._einmal: dict[str, float] = {}
@@ -472,6 +476,13 @@ class Verbund:
                     raise VerbundFehler("zu viele Abgleiche", 429)
                 self._grenze.zaehlen(schluessel)
                 ergebnis = await self.abgleich.paket(name, daten)
+            elif methode == "sicherung" and self.sicherung:
+                schluessel = (name.lower(), "sicherung", "ein")
+                if not self._grenze.frei(schluessel, SICHERUNGEN_PRO_STUNDE):
+                    raise VerbundFehler("zu viele Anfragen zur Sicherung", 429)
+                self._grenze.zaehlen(schluessel)
+                self._benutzt(f"Sicherung von {name}")
+                ergebnis = await self.sicherung(name, daten)
             elif methode == "nachricht":
                 ergebnis = await self._nachricht_ein(name, daten)
             elif methode == "wissen":

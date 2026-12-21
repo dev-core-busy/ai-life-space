@@ -22,6 +22,8 @@
   ereignis THEMA [JSON] Ereignis auslösen
   ereignisse [-n N]     Letzte Ereignisse
   audit [-t TABELLE]    Letzte Einträge im Audit-Log (ipc_log, llm_usage, package_log)
+  sicherung [AKTION]    Sicherung auf ein anderes Gerät: status | liste | jetzt | probe |
+                        wiederherstellen ID [--ziel NAME] [--ohne-konfiguration]
   passwort              Passwort der Weboberfläche setzen (fragt verdeckt; beendet alle Sitzungen)
 """
 
@@ -91,6 +93,11 @@ def main(argv=None):
     au = sub.add_parser("audit")
     au.add_argument("-t", "--table", default="ipc_log")
     au.add_argument("-n", type=int, default=20)
+    si = sub.add_parser("sicherung")
+    si.add_argument("aktion", nargs="?", default="status", choices=("status", "liste", "jetzt", "probe", "wiederherstellen"))
+    si.add_argument("id", nargs="?", default="")
+    si.add_argument("--ziel", default="", help="Partner, bei dem die Sicherung liegt (sonst der eingestellte)")
+    si.add_argument("--ohne-konfiguration", action="store_true", help="Einstellungen und Anmeldung behalten")
     pw = sub.add_parser("passwort")
     pw.add_argument("--gast", action="store_true", help="Passwort des Gastes (nur ansehen) statt des Admins")
     pw.add_argument("--gast-entfernen", action="store_true", help="Gast-Zugang abschalten")
@@ -100,12 +107,29 @@ def main(argv=None):
 
     if args.cmd == "serve":
         from .app import Controller
+        from .sicherung import anwenden
 
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+        if anwenden(cfg):                      # eine zurückgeholte Sicherung, bevor eine Datenbank offen ist
+            cfg = config_mod.load(args.config)
         sys.exit(asyncio.run(Controller(cfg, web=not args.ohne_web).run_forever()) or 0)
 
     if args.cmd == "logs":
         print(_admin_call(cfg, "script.logs", {"name": args.name, "lines": args.n})["log"])
+        return
+    if args.cmd == "sicherung":
+        if args.aktion == "wiederherstellen":
+            if not args.id:
+                sys.exit("Welche? Die Kennungen zeigt: alsctl sicherung liste")
+            print(f"Gedächtnis, Dialog, Skripte{'' if args.ohne_konfiguration else ', Einstellungen'} werden durch die Sicherung "
+                  f"{args.id} ersetzt.\nDer bisherige Stand bleibt 30 Tage in data/sicherung/vorher-*.")
+            if input("Wiederherstellen? (ja/nein) ").strip().lower() != "ja":
+                sys.exit("Nichts geändert.")
+        methode, werte = {"status": ("sicherung.status", {}), "liste": ("sicherung.liste", {"ziel": args.ziel}),
+                          "jetzt": ("sicherung.starten", {"was": "sichern"}), "probe": ("sicherung.starten", {"was": "proben"}),
+                          "wiederherstellen": ("sicherung.wiederherstellen", {
+                              "id": args.id, "ziel": args.ziel, "konfiguration": not args.ohne_konfiguration})}[args.aktion]
+        print(json.dumps(_admin_call(cfg, methode, werte), indent=2, ensure_ascii=False))
         return
     if args.cmd == "passwort":
         import getpass

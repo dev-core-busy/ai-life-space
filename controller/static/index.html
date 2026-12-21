@@ -384,6 +384,7 @@
       <div class="card"><div class="label">LLM-Verbrauch heute</div><div class="value" id="c-usage">–</div></div>
       <div class="card"><div class="label">Skripte aktiv</div><div class="value" id="c-running">–</div></div>
       <div class="card"><div class="label">Netzlaufwerk</div><div class="value" id="c-mount">–</div></div>
+      <div class="card"><div class="label">Sicherung auf anderem Gerät</div><div class="value" id="c-sicherung">–</div></div>
     </div>
     <div class="panel" id="p-bewusstsein">
       <h2>Funktionale Bewusstseins-Indikatoren</h2>
@@ -720,7 +721,7 @@
       </div>
     </div>
     <div class="panel gruppe" id="g-system">
-      <h2>System <span class="muted" style="font-weight:400">– Netzlaufwerke, Pakete, Aktualisierung, Freigaben, Anmeldung</span></h2>
+      <h2>System <span class="muted" style="font-weight:400">– Netzlaufwerke, Pakete, Sicherung, Aktualisierung, Freigaben, Anmeldung</span></h2>
       <div class="gruppe-inhalt">
       <div class="panel" id="p-netzlaufwerke">
         <h2>Netzlaufwerke <span class="muted" style="font-weight:400">– für life-space/</span></h2>
@@ -746,6 +747,30 @@
         <div class="row"><input id="pkg-spec" placeholder="z. B. numpy oder requests>=2" style="flex:1">
           <button class="btn primary" id="pkg-install">Installieren</button></div>
         <table style="margin-top:12px"><thead><tr><th>Paket</th><th>Version</th></tr></thead><tbody id="pkgs"></tbody></table>
+      </div>
+      <div class="panel" id="p-sicherung">
+        <h2>Sicherung <span class="muted" style="font-weight:400">– täglich auf ein anderes Gerät</span></h2>
+        <p class="muted">Sichert Gedächtnis, Gespräche, Gesichter und Stimme, Skripte und Einstellungen bei einem Partner im
+          Verbund. Übertragen wird nur, was sich geändert hat.</p>
+        <div id="si-stand"></div>
+        <form class="grid" id="si-form" style="margin-top:12px" autocomplete="off">
+          <label>Täglich sichern</label><input name="aktiv" type="checkbox">
+          <label>Ziel (Partner im Verbund)</label><select name="ziel"></select>
+          <label>Uhrzeit</label><input name="uhrzeit" type="time" required>
+          <label>Aufbewahren (Tage)</label><input name="behalten_tage" type="number" min="1" max="365">
+          <label>Wiederherstellung proben alle (Tage)</label><input name="probe_tage" type="number" min="1" max="90">
+          <label>Sicherungen von Partnern annehmen</label><input name="annehmen" type="checkbox">
+          <label>Platz für fremde Sicherungen (GB)</label><input name="annehmen_max_gb" type="number" min="1" max="10000">
+        </form>
+        <div class="row" style="margin-top:12px"><button class="btn primary" id="si-save">Speichern</button>
+          <button class="btn" id="si-jetzt">Jetzt sichern</button>
+          <button class="btn" id="si-probe">Wiederherstellung proben</button>
+          <button class="btn" id="si-liste">Sicherungen anzeigen</button></div>
+        <div id="si-sicherungen" hidden style="margin-top:12px">
+          <table><thead><tr><th>Zeit</th><th>Gedächtniseinträge</th><th>Größe</th><th>Version</th><th></th></tr></thead><tbody id="si-tab"></tbody></table>
+          <label class="row" style="gap:6px;margin-top:8px"><input type="checkbox" id="si-konf" checked>
+            <span>Auch Einstellungen, Zugangsdaten und Anmeldung zurückholen</span></label>
+        </div>
       </div>
       <div class="panel" id="p-update">
         <h2>Aktualisierung <span class="muted" style="font-weight:400">– vom GitHub-Stand, nur signierte Commits</span></h2>
@@ -1090,7 +1115,7 @@ let state = null, logName = null;
 const ANMELDUNG = fetch("/api/anmeldung").then(r => r.json()).catch(() => ({}));
 let NUR_LESEN = false;
 const SCHREIB_KNOEPFE = ["g-entw-pruefen", "g-erz-start", "ob-kritik", "g-vorgaben-pruefen", "in-check", "in-update",
-  "nl-mount", "nl-umount", "up-check", "vb-schluessel", "vbm-fragen", "ger-trennen", "hw-ton", "hw-ton-stopp", "hw-stt-cert",
+  "nl-mount", "nl-umount", "si-jetzt", "si-probe", "si-liste", "up-check", "vb-schluessel", "vbm-fragen", "ger-trennen", "hw-ton", "hw-ton-stopp", "hw-stt-cert",
   "hw-tts-test", "hw-vision-test"];
 ANMELDUNG.then(a => {
   if (a.rolle !== "gast") return gastStand(a);
@@ -1374,6 +1399,7 @@ function renderStatus() {
   const m = s.netzlaufwerk;
   $("#c-mount").innerHTML = !m.aktiv ? '<span class="badge">nicht verwendet</span>'
     : m.eingehaengt ? `<span class="badge ok">eingehängt</span>` : `<span class="badge err">fehlt</span>`;
+  sicherungKarte(s.sicherung);
   $("#sperre").hidden = !s.skripte_gesperrt; $("#sperre").textContent = s.skripte_gesperrt || "";
   const nurSelbst = $("#nur-selbst").checked;
   const eigene = s.scripts.filter(x => (x.herkunft || {}).art === "selbst");
@@ -1591,6 +1617,79 @@ async function einbettungZeigen() {
 }
 $("#gs-save").onclick = async () => {
   if (await act(() => rpc("config.set", {geist: readForm($("#gs-form"))}), "Geist-Einstellungen gespeichert")) loadConfig("geist");
+};
+
+// Sicherung auf ein anderes Gerät
+const SI = {laeuft: "", uhr: 0};
+const vorZeit = ts => { const m = Math.max(0, Date.now() / 1000 - ts) / 60; return m < 90 ? `vor ${Math.round(m)} min` : m < 2880 ? `vor ${Math.round(m / 60)} h` : `vor ${Math.round(m / 1440)} Tagen`; };
+const groesse = b => b >= 1e9 ? `${(b / 1e9).toLocaleString("de-DE", {maximumFractionDigits: 1})} GB` : `${(b / 1e6).toLocaleString("de-DE", {maximumFractionDigits: 1})} MB`;
+const dauer = s => s >= 90 ? `${Math.round(s / 60)} min` : `${Math.round(s)} s`;
+function sicherungKarte(x) {
+  if (!x) return;
+  const alt = !x.letzte || Date.now() / 1000 - x.letzte > 26 * 3600;        // Ziel: höchstens ein Tag Verlust
+  $("#c-sicherung").innerHTML = !x.aktiv ? '<span class="badge warn">aus</span>'
+    : `<span class="badge ${alt ? "err" : x.fehler ? "warn" : "ok"}">${x.letzte ? esc(vorZeit(x.letzte)) : "noch keine"}</span>`
+      + (x.laeuft ? ' <span class="muted" style="font-size:12px">läuft</span>' : "")
+      + (x.fehler ? `<div class="muted" style="font-weight:400;font-size:12px">${esc(x.fehler)}</div>` : "");
+}
+function sicherungZeigen(s) {
+  const z = [], l = s.letzte, p = s.probe, w = s.wiederherstellung;
+  const zeile = (name, wert) => z.push(`<tr><td style="width:210px">${name}</td><td class="umbruch">${wert}</td></tr>`);
+  if (s.laeuft) zeile("Läuft gerade", `<span class="badge warn">${esc({sichern: "Sicherung", proben: "Probe", wiederherstellen: "Wiederherstellung"}[s.laeuft.was] || s.laeuft.was)}</span> ${esc(s.laeuft.text)}`);
+  zeile("Letzte Sicherung", l ? `${fmtTime(l.ts)} bei ${esc(l.ziel)} <span class="muted">– ${Number(l.erinnerungen).toLocaleString("de-DE")} Gedächtniseinträge, ${Number(l.dateien).toLocaleString("de-DE")} Dateien, ${groesse(l.bytes)}, davon ${groesse(l.uebertragen)} übertragen in ${dauer(l.dauer_s)}</span>`
+      + (l.uebergangen_anzahl ? `<div class="muted">${Number(l.uebergangen_anzahl)} Einträge ausgelassen (Verweise, nicht lesbar): ${esc((l.uebergangen || []).join(", "))}</div>` : "")
+    : '<span class="badge">noch keine</span>');
+  if (s.fehler) zeile("Letzter Versuch", `<span class="badge err">gescheitert</span> ${esc(s.fehler)} <span class="muted">(${fmtTime(s.fehler_ts)}; der nächste folgt von selbst)</span>`);
+  if (s.groesste_luecke_s != null) zeile("Größter Abstand (30 Tage)", `<span class="badge ${s.groesste_luecke_s <= 25 * 3600 ? "ok" : "warn"}">${(s.groesste_luecke_s / 3600).toLocaleString("de-DE", {maximumFractionDigits: 1})} h</span> <span class="muted">Ziel: höchstens 24 h</span>`);
+  zeile("Letzte Probe", !p ? '<span class="badge">noch keine</span>'
+    : `<span class="badge ${p.ok ? "ok" : "err"}">${p.ok ? "bestanden" : "nicht bestanden"}</span> ${fmtTime(p.ts)}${p.dauer_s != null ? ` <span class="muted">in ${dauer(p.dauer_s)}</span>` : ""}`
+      + (p.ok ? `<div class="muted">${(p.schritte || []).map(x => `${esc(x.was)}: ${esc(x.text)}`).join(" · ")}</div>` : `<div>${esc(p.fehler || "")}</div>`));
+  if (w) zeile("Letzte Wiederherstellung", `<span class="badge ${w.ok ? "ok" : "err"}">${w.ok ? "gelungen" : "gescheitert"}</span> ${fmtTime(w.ts)}`
+    + (w.ok ? ` <span class="muted">– Stand vom ${fmtTime(w.sicherung_ts)}, der vorige liegt 30 Tage in data/sicherung/${esc(w.vorher)}</span>` : ` ${esc(w.fehler || "")}`));
+  for (const f of s.fremde || []) zeile(`Hier gesichert: ${esc(f.partner)}`, `${Number(f.anzahl)} Sicherungen, letzte ${fmtTime(f.letzte)} <span class="muted">(${Number(f.erinnerungen).toLocaleString("de-DE")} Gedächtniseinträge)</span>`);
+  $("#si-stand").innerHTML = `<table><tbody>${z.join("")}</tbody></table>`;
+  for (const id of ["si-jetzt", "si-probe"]) $("#" + id).disabled = !!s.laeuft || !s.ziel;
+}
+async function loadSicherung() {
+  let s;
+  try { s = await rpc("sicherung.status"); } catch (e) {
+    if (SI.laeuft) SI.uhr = setTimeout(loadSicherung, 3000);                          // Neustart bei einer Wiederherstellung
+    return;
+  }
+  sicherungZeigen(s);
+  const vorher = SI.laeuft; SI.laeuft = (s.laeuft || {}).was || "";
+  clearTimeout(SI.uhr);
+  if (SI.laeuft) SI.uhr = setTimeout(loadSicherung, 2000);
+  else if (vorher === "wiederherstellen" && (s.wiederherstellung || {}).ok) location.reload();
+}
+function sicherungZiele(c) {                  // Partner als Auswahl; ein eingetragenes Ziel bleibt sichtbar, auch wenn es fehlt
+  const namen = ((c.verbund || {}).partner || []).map(p => p.name), ziel = (c.sicherung || {}).ziel || "";
+  const passend = namen.find(n => n.toLowerCase() === ziel.toLowerCase()) ?? ziel;
+  fillSelect($("#si-form").ziel, [...new Set(["", ...namen, passend])], {"": namen.length ? "– wählen –" : "– erst einen Partner im Verbund eintragen –"});
+  fillForm($("#si-form"), {...(c.sicherung || {}), ziel: passend});
+}
+$("#si-save").onclick = async () => {
+  if (await act(() => rpc("config.set", {sicherung: readForm($("#si-form"))}), "Sicherung gespeichert")) loadConfig("sicherung");
+};
+const siStarten = async (was, text) => { if (await act(() => rpc("sicherung.starten", {was}), text)) loadSicherung(); };
+$("#si-jetzt").onclick = () => siStarten("sichern", "Sicherung läuft");
+$("#si-probe").onclick = () => siStarten("proben", "Probe läuft – am System ändert sich nichts");
+$("#si-liste").onclick = async () => {
+  const ziel = $("#si-form").ziel.value;
+  const r = await act(() => rpc("sicherung.liste", {ziel}));
+  if (!r) return;
+  $("#si-sicherungen").hidden = false;
+  $("#si-tab").innerHTML = r.sicherungen.map(s => `<tr><td>${fmtTime(s.ts)}</td><td>${Number(s.erinnerungen).toLocaleString("de-DE")}</td>
+    <td>${groesse(s.bytes)}</td><td>${esc(s.version)}</td><td><button class="btn danger" data-si="${esc(s.id)}" data-si-ziel="${esc(r.ziel)}" data-si-zeit="${fmtTime(s.ts)}">Wiederherstellen</button></td></tr>`).join("")
+    || `<tr><td colspan="5" class="muted">Bei ${esc(r.ziel)} liegt keine Sicherung dieser Installation</td></tr>`;
+};
+$("#si-tab").onclick = async ev => {
+  const b = ev.target.closest("button[data-si]");
+  if (!b) return;
+  const konfiguration = $("#si-konf").checked;
+  if (!confirm(`Den Stand vom ${b.dataset.siZeit} wiederherstellen?\n\nGedächtnis, Gespräche und Skripte${konfiguration ? ", Einstellungen und Anmeldung" : ""} werden ersetzt, alles Spätere geht verloren. `
+    + "Der jetzige Stand bleibt 30 Tage auf diesem Rechner liegen. Das System startet dabei neu.")) return;
+  if (await act(() => rpc("sicherung.wiederherstellen", {id: b.dataset.si, ziel: b.dataset.siZiel, konfiguration}), "Wiederherstellung läuft – danach startet das System neu")) loadSicherung();
 };
 
 // Aktualisierung
@@ -2093,6 +2192,15 @@ const HINWEISE = {
     intervall_min: "Abstand in Minuten zwischen zwei Prüfungen auf einen neuen Stand. „Jetzt prüfen“ geht unabhängig davon jederzeit.",
     tests: "Führt vor dem Umschalten die Tests des neuen Stands aus und installiert nur, wenn alle bestehen. Abschalten nur, wenn es eilt – ein fehlerhafter Stand fällt dann erst durch Abstürze auf.",
   },
+  "si-form": {
+    aktiv: "Sichert diese Installation einmal am Tag beim gewählten Partner. War er zur eingestellten Zeit nicht erreichbar, wird es alle 15 Minuten nachgeholt, bis es gelingt.",
+    ziel: "Der Rechner, auf dem die Sicherungen liegen sollen. Zur Wahl stehen die Partner aus Konfiguration → Verbund; der Verbund muss auf beiden Seiten eingeschaltet sein.",
+    uhrzeit: "Ortszeit, zu der die tägliche Sicherung beginnt. Sie dauert meist weniger als eine Minute und stört den Betrieb nicht.",
+    behalten_tage: "So lange bleiben Sicherungen beim Partner liegen. Die letzten drei bleiben immer, auch wenn sie älter sind.",
+    probe_tage: "In diesem Abstand wird die letzte Sicherung vollständig zurückgeholt und geprüft: Prüfsummen, Datenbanken, Zahl der Erinnerungen, Einstellungen. Am laufenden System ändert sich dabei nichts.",
+    annehmen: "Erlaubt den Partnern im Verbund, ihre Sicherungen auf diesem Rechner abzulegen. Sie liegen unverschlüsselt in data/fremdsicherungen, samt Zugangsdaten des Partners; Skripte kommen nicht heran.",
+    annehmen_max_gb: "Obergrenze für die Sicherungen aller Partner zusammen. Ist sie erreicht, wird die nächste abgewiesen und der Partner zeigt den Fehler an.",
+  },
   "fg-form": {
     anwesend_s: "So viele Sekunden nach deiner letzten Chat- oder Sprachnachricht giltst du als anwesend. Dann fragt das System Freigaben aktiv im Chat nach („ja“/„nein“ genügt), der Geist darf die für Gespräche reservierten LLM-Kontingente nutzen, und Erzieher und Schulprüfungen warten.",
   },
@@ -2298,6 +2406,7 @@ async function loadConfig(nur = null) {   // nur = Abschnitt: andere ungespeiche
   if (teil("geist")) { fillForm($("#gs-form"), c.geist || {}); einbettungZeigen(); }
   if (teil("verbund")) { fillForm($("#vb-form"), {...(c.verbund || {}), name: (c.system || {}).name || "",
                                                   name_herkunft: (c.system || {}).name_herkunft || ""}); verbundPartnerZeigen(c.verbund); }
+  if (teil("sicherung") || teil("verbund")) { sicherungZiele(c); loadSicherung(); }
   if (teil("aktualisierung")) { fillForm($("#up-form"), c.aktualisierung || {}); loadUpdate(); }
   const nf = $("#nl-form");
   if (teil("netzlaufwerk")) { fillSelect(nf.typ, c.auswahl.netzlaufwerk_typ); fillForm(nf, c.netzlaufwerk); geheimStand(nf.passwort, c.netzlaufwerk.passwort_gesetzt); }

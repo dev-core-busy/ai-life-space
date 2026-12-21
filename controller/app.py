@@ -52,6 +52,7 @@ from .messung import Gespraechsmessung
 from .erziehung import Erziehung
 from .oberstufe import Oberstufe
 from .schule import SchulFehler, Schule
+from .sicherung import ID_MUSTER, Sicherung
 from .innensicht import Innensicht
 from . import vorgaben as vorgaben_mod
 from .vorgaben import VorgabeFehler, Vorgaben, geschuetzt as vorgabe_geschuetzt
@@ -151,7 +152,11 @@ class Controller:
                                             lambda: (self.store.mem_stand(("person:", "gesicht:")), self.cfg.name, tuple(self.cfg.verbund.partner)))
         self.verbund = Verbund(cfg, self.store, lambda t, d: self.events.publish(t, d, von="controller"),
                                wissen=self._verbund_wissen, ist_pausiert=lambda: bool(self.pause), version=__version__,
-                               abgleich=self.abgleich, nach_abgleich=self._nach_abgleich)
+                               abgleich=self.abgleich, nach_abgleich=self._nach_abgleich,
+                               sicherung=lambda partner, daten: self.sicherung.lager.bearbeiten(partner, daten))
+        self.sicherung = Sicherung(cfg, lambda an, methode, daten: self.verbund.anfrage(an, methode, daten), version=__version__,
+                                   git_sperre=self.git._lock, ist_pausiert=lambda: bool(self.pause), jetzt=self.ortszeit,
+                                   neustart=self.updater.restart_requested.set)
         self.verbundpruefung = Verbundpruefung(
             self.store, self.abgleich, self.internet.privat, lambda t, d: self.events.publish(t, d, von="controller"), self.llm,
             grund_dagegen=self._keine_verbundpruefung, gesperrt=self.internet.persoenlich_gesperrt)
@@ -203,6 +208,7 @@ class Controller:
         self._tasks.append(asyncio.create_task(self._nach_abgleich(), name="stimme-vom-verbund"))      # aus der Kopie, auch ohne Partner
         self._tasks.append(asyncio.create_task(self.verbund.pruefschleife(), name="verbund"))
         self._tasks.append(asyncio.create_task(self.verbundpruefung.schleife(), name="verbundpruefung"))
+        self._tasks.append(asyncio.create_task(self.sicherung.schleife(), name="sicherung"))
         self._tasks.append(asyncio.create_task(self.lebenszyklus.schleife(), name="lebenszyklus"))
         self.internet.load_lists()
         if not self.pause:
@@ -228,6 +234,7 @@ class Controller:
         await self.ipc.close()
         await self.admin.close()
         await self.llm.close()
+        await self.sicherung.aclose()
         await self.verbund.aclose()
         self.audit.close()
         self.store.close()
@@ -244,7 +251,7 @@ class Controller:
         try:
             done, _ = await asyncio.wait({restart, stop}, return_when=asyncio.FIRST_COMPLETED)
             if restart in done:
-                log.info("Neustart für die Aktualisierung")
+                log.info("Geplanter Neustart (Aktualisierung oder Wiederherstellung)")
                 self.exit_code = RESTART_EXIT_CODE
         finally:
             restart.cancel()
@@ -1420,7 +1427,42 @@ class Controller:
             "verbund.verlauf": self._a_vb_verlauf,
             "verbund.pruefen": self._a_vb_pruefen,
             "verbund.schluessel_erzeugen": self._a_vb_schluessel,
+            "sicherung.status": self._a_si_status,
+            "sicherung.liste": self._a_si_liste,
+            "sicherung.starten": self._a_si_starten,
+            "sicherung.wiederherstellen": self._a_si_wiederherstellen,
         }
+
+    # -- Sicherung auf ein anderes Gerät ------------------------------------
+    async def _a_si_status(self, ctx, params):
+        return await asyncio.to_thread(self.sicherung.status)
+
+    async def _a_si_liste(self, ctx, params):
+        """Sicherungen dieser Installation beim Partner (``ziel``, sonst das eingestellte)."""
+        try:
+            return await self.sicherung.liste(str(params.get("ziel") or ""))
+        except VerbundFehler as exc:
+            raise _err(exc) from exc
+
+    async def _a_si_starten(self, ctx, params):
+        """``was``: sichern (jetzt) oder proben (zurückholen und prüfen, ändert nichts)."""
+        was = params.get("was") or "sichern"
+        if was not in ("sichern", "proben"):
+            raise RpcError(protocol.INVALID_PARAMS, "was: sichern oder proben")
+        try:
+            return self.sicherung.starten(was)
+        except VerbundFehler as exc:
+            raise _err(exc) from exc
+
+    async def _a_si_wiederherstellen(self, ctx, params):
+        """Ersetzt den ganzen Stand durch eine Sicherung (``id``, ``ziel``, ``konfiguration``) und startet neu."""
+        if not ID_MUSTER.match(str(params.get("id") or "")):
+            raise RpcError(protocol.INVALID_PARAMS, "id der Sicherung fehlt (siehe sicherung.liste)")
+        try:
+            return self.sicherung.starten("wiederherstellen", id=params["id"], ziel=str(params.get("ziel") or ""),
+                                          konfiguration=params.get("konfiguration") is not False)
+        except VerbundFehler as exc:
+            raise _err(exc) from exc
 
     async def _a_vb_status(self, ctx, params):
         return self.verbund.status()
@@ -1572,12 +1614,15 @@ class Controller:
         except (OSError, ValueError, KeyError):
             pass
 
+    def ortszeit(self) -> datetime:
+        try:
+            return datetime.now(ZoneInfo((self.cfg.data_dir / "zeitzone").read_text()))
+        except (OSError, ValueError, KeyError):
+            return datetime.now()
+
     def jetzt(self) -> str:
         """„Sonntag, 20. Dezember 2026, 09:20 Uhr“ – Ortszeit des Menschen."""
-        try:
-            d = datetime.now(ZoneInfo((self.cfg.data_dir / "zeitzone").read_text()))
-        except (OSError, ValueError, KeyError):
-            d = datetime.now()
+        d = self.ortszeit()
         tag = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")[d.weekday()]
         monat = ("Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember")[d.month - 1]
         return f"{tag}, {d.day}. {monat} {d.year}, {d:%H:%M} Uhr"
@@ -1707,7 +1752,7 @@ class Controller:
     WEB_ABFRAGEN = frozenset({"controller.status", "events.recent", "script.logs", "geist.zustand", "geist.vorgaben", "dashboard.daten",
                               "dialog.verlauf", "freigabe.offen", "update.status", "audit.tail", "llm.verbrauch",
                               "leinwand.laden", "leinwand.nachrichten", "leinwand.zustand", "mikrofon.weckwort_pruefen",
-                              "verbund.status", "verbund.verlauf"})
+                              "verbund.status", "verbund.verlauf", "sicherung.status"})
 
     async def call_admin(self, method: str, params: dict | None = None):
         """Direkter Aufruf (Weboberfläche) mit Audit."""
@@ -1751,6 +1796,7 @@ class Controller:
             "gespraech": self._gespraechsstand(),
             "name": self.cfg.name,
             "verbund": self.verbund.status(),
+            "sicherung": self.sicherung.kurz(),
             "freigaben": self.approvals.pending(),
             "freigabe_aktiv": self.cfg.freigabe.aktiv,
             "scripts": self._scripts_view(),
@@ -2437,7 +2483,7 @@ class Controller:
 
     async def _a_config_set(self, ctx, params):
         try:
-            (new_llm, new_fb, new_nl, new_inet, new_hw, new_fg, new_up, new_gs, new_herkunft, new_name,
+            (new_llm, new_fb, new_nl, new_inet, new_hw, new_fg, new_up, new_gs, new_si, new_herkunft, new_name,
              new_verbund) = settings.save(self.cfg, params)
         except (ValueError, TypeError) as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
@@ -2468,6 +2514,7 @@ class Controller:
         self.cfg.freigabe = new_fg
         self.approvals.cfg = new_fg
         self.cfg.geist = new_gs
+        self.cfg.sicherung = new_si
         self.cfg.name = new_name
         self.cfg.name_herkunft = new_herkunft
         self.cfg.verbund = new_verbund

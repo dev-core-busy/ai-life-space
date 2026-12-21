@@ -105,8 +105,8 @@ Eine Persönlichkeit, die über Monate gewachsen ist, darf nicht an einem defekt
 
 | Kriterium | Zielwert | Messung |
 |---|---|---|
-| Sicherung auf einem anderen Gerät | täglich, höchstens 24 Stunden Verlust | fehlt; heute liegen alle Sicherungen auf demselben Datenträger |
-| Wiederherstellung geprobt | alle 3 Monate, in höchstens 1 Stunde, Gedächtnis danach vollständig | fehlt |
+| Sicherung auf einem anderen Gerät | täglich, höchstens 24 Stunden Verlust | seit 0.11.66 unter Konfiguration → System → Sicherung (größter Abstand der letzten 30 Tage) und im Dashboard |
+| Wiederherstellung geprobt | alle 3 Monate, in höchstens 1 Stunde, Gedächtnis danach vollständig | seit 0.11.66 ebenda; geprobt wird von selbst alle 7 Tage |
 | Wechsel des LLM | Charakter (Ziel 4) und Entwicklungsstufen bleiben erhalten | fehlt |
 
 #### Fremde Bausteine (geprüft am 20.12.2026)
@@ -148,7 +148,7 @@ Nicht verwendbar: Claude Code zerlegen und einbauen (alle Rechte vorbehalten, Be
 * Der Controller mountet vor dem Start der Skripte und hängt auf Anforderung wieder aus. Der Mount-Status wird in der GUI angezeigt.
 * Fehlt der Mount oder bricht er weg, startet der Controller keine Skripte bzw. stoppt laufende, damit nichts in das leere lokale Verzeichnis geschrieben wird.
 * Das Mounten erfordert Root-Rechte: Es erfolgt über ein festes Hilfsskript (`scripts/mount-life-space.sh`) mit einer eng gefassten `sudoers`-Regel oder über eine systemd-Mount-Unit. Der Controller selbst läuft ohne Root.
-* Git-Verzeichnis und Sicherungen bleiben immer lokal in `data/`.
+* Git-Verzeichnis und lokale Sicherungen bleiben immer in `data/`; die tägliche Sicherung auf ein anderes Gerät läuft getrennt davon über den Verbund.
 
 ### 2.3 Python-Pakete
 * In der Sandbox ist kein `pip install` möglich (kein Netzwerk).
@@ -291,7 +291,7 @@ Moderne, reaktionsschnelle Web-GUI (FastAPI-Backend mit WebSockets + cleanes Web
 * **Messungen zu den Leitzielen (Abschnitt 1) nachrüsten**, in der dortigen Reihenfolge – alles, was als „fehlt“ markiert ist.
   Ziel 1 ist seit 0.11.62 im Dashboard, Ziel 2 seit 0.11.65 unter Geist → Verbund.
 * **Verbund als Einheit, Rest:** Bitten eines Partners streicht der Filter gegen fremde Befehle manchmal mit.
-* **Sicherung auf ein anderes Gerät** mit geprobter Wiederherstellung (Ziel 6).
+* **Sicherung auf ein anderes Gerät (Ziel 6), Rest:** gebaut in 0.11.66 (über den Verbund), zwischen den echten Systemen noch nicht erprobt.
 * **SEAL – das eigene Modell lernt dauerhaft aus eigener Erfahrung (Ziel 5, Etappe B).** MIT-Lizenz; erzeugt sich selbst
   Trainingsdaten und trainiert damit nach. Das Original braucht zwei A100/H100, deshalb erst mit der größeren Hardware des Benutzers.
   Vorher zu klären: Grafikspeicher der neuen Hardware, Messung auf Vergessen (eingefrorene Aufgaben vor und nach jedem Training),

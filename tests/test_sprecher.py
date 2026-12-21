@@ -244,6 +244,7 @@ def test_ortszeit_kommt_vom_browser(tmp_path):
     from types import SimpleNamespace
     from controller.app import Controller
     c = SimpleNamespace(cfg=SimpleNamespace(data_dir=tmp_path))
+    c.ortszeit = lambda: Controller.ortszeit(c)
     Controller.zeitzone_merken(c, "../../etc/passwd")
     Controller.zeitzone_merken(c, "Quatsch/Stadt")
     assert not (tmp_path / "zeitzone").exists()

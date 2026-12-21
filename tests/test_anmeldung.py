@@ -160,7 +160,7 @@ GESPERRT = {
     "leinwand.zustand", "llm.test", "mikrofon.test", "mikrofon.weckwort_pruefen", "mikrofon.weckwort_test",
     "modelle.laden", "mount.mount", "mount.umount", "netzfilter.ziele_setzen", "oberstufe.facharbeit_entfernen", "oberstufe.facharbeit_setzen",
     "oberstufe.starten", "optimierung.zuruecknehmen", "packages.install", "personen.benennen", "personen.loeschen",
-    "stimme.anlernen", "stimme.loeschen", "stimme.test", "schule.entfernen", "schule.pruefen", "schule.setzen", "script.pause", "script.resume", "script.start",
+    "sicherung.liste", "sicherung.starten", "sicherung.wiederherstellen", "stimme.anlernen", "stimme.loeschen", "stimme.test", "schule.entfernen", "schule.pruefen", "schule.setzen", "script.pause", "script.resume", "script.start",
     "script.stop", "stt.transkribieren", "stt.zertifikat_holen", "system.fortsetzen", "system.pause",
     "update.installieren", "update.pruefen", "verbund.pruefen", "verbund.wissen_pruefen", "verbund.schluessel_erzeugen", "vision.analysieren",
     "web.fetch", "web.search", "zeitplan.ausfuehren"}

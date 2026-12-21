@@ -161,6 +161,9 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Sicherung auf ein anderes Gerät (0.11.66):** Jede Nacht sichert sich das System bei einem Partner im Verbund, und in
+  festem Abstand probt es selbst, ob sich daraus alles wiederherstellen lässt. Einstellbar unter Konfiguration → System →
+  Sicherung, siehe „Sicherung auf ein anderes Gerät“.
 - **Verbund als Einheit (0.11.65):** Verbundene Installationen teilen jetzt alles Wissen: Erinnerungen, Einsichten, Personen,
   Vorgaben und Fähigkeiten. Alle zwei Minuten holt jede Seite, was beim anderen neu ist (ohne LLM), und bewahrt es als eigene Kopie
   auf – fällt eine Installation aus, bleibt ihr Wissen beim Partner. Nach einem Ausfall wird Versäumtes nachgeholt. Im Gespräch
@@ -474,6 +477,33 @@ gitignored und per `.dockerignore` vom Image ausgeschlossen. Ein Pre-commit-Hook
 (`scripts/git-hooks/pre-commit`, installiert von `scripts/install-hooks.sh`) blockiert jeden
 Commit, der diese Dateien, Werte daraus (Key, URL, Host, Modell) oder Zertifikate enthält.
 
+### Sicherung auf ein anderes Gerät
+Eine zweite Installation im Verbund nimmt die Sicherungen auf; beide brauchen mindestens Version 0.11.66. Eine Netzwerkfreigabe,
+zusätzliche Rechte für den Container oder weitere Öffnungen im Netzfilter sind nicht nötig, weil alles über die signierte
+Verbund-Verbindung läuft.
+
+1. Konfiguration → Verbund: Partner eingetragen, Verbund auf beiden Seiten an.
+2. Konfiguration → System → Sicherung: Ziel wählen, „Täglich sichern“ an, speichern.
+
+Gesichert werden Gedächtnis, Gespräche, Gesichter und Stimme, Skripte samt Versionen, Lernstände und Einstellungen. Nicht
+gesichert wird, was sich neu laden lässt (Modelle, Pakete), außerdem Protokolle und die Datei `.env`. Übertragen werden nur geänderte
+Teile. War der Partner aus, wird die Sicherung nachgeholt.
+
+Die Sicherungen liegen beim Partner **unverschlüsselt** unter `data/fremdsicherungen/`, samt Zugangsdaten. Skripte kommen nicht
+heran, wer Zugriff auf diesen Rechner hat, schon.
+
+Die **Probe** holt die letzte Sicherung vollständig zurück und prüft Prüfsummen, Datenbanken, Zahl der Gedächtniseinträge und
+Einstellungen. Am laufenden System ändert sie nichts.
+
+**Wenn der Rechner verloren ist:**
+1. Neu installieren (`install.sh`) und in `.env` bzw. unter „Interne Ziele“ den Partner freigeben, falls er im eigenen Netz steht.
+2. Konfiguration → Verbund: denselben Namen wie vorher eintragen, dazu den Partner mit dem bisherigen Schlüssel. Er steht noch beim
+   Partner und lässt sich dort mit dem Auge anzeigen.
+3. Konfiguration → System → Sicherung: Ziel wählen, „Sicherungen anzeigen“, „Wiederherstellen“.
+
+Das System prüft die Sicherung, startet neu und setzt sie ein. Der vorige Stand bleibt 30 Tage unter `data/sicherung/vorher-*`.
+Auf der Kommandozeile: `scripts/alsctl sicherung liste --ziel NAME` und `scripts/alsctl sicherung wiederherstellen ID --ziel NAME`.
+
 ## Ohne Docker (Entwicklung)
 
 Voraussetzungen: `sudo apt install bubblewrap python3 python3-venv git`
@@ -486,6 +516,7 @@ scripts/alsctl commit -m "Text"  # Stand von life-space/ sichern   (git-status, 
 scripts/alsctl llm-test          # Testanfrage an das LLM
 scripts/alsctl pip-install numpy # Paket für die Skripte
 scripts/alsctl mount-status      # Netzlaufwerk   (mount, umount)
+scripts/alsctl sicherung         # Sicherung auf ein anderes Gerät (liste, jetzt, probe, wiederherstellen ID)
 scripts/alsctl audit -n 20       # Audit-Log (-t llm_usage | package_log)
 scripts/alsctl passwort          # Passwort der Weboberfläche setzen (--gast: Gast, nur ansehen)
 ```

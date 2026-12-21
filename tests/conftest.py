@@ -75,6 +75,7 @@ def keine_einbettungsschleife(monkeypatch):
     monkeypatch.setattr("controller.schule.Schule.schleife", ruhe)
     monkeypatch.setattr("controller.oberstufe.Oberstufe.schleife", ruhe)
     monkeypatch.setattr("controller.verbundpruefung.Verbundpruefung.schleife", ruhe)
+    monkeypatch.setattr("controller.sicherung.Sicherung.schleife", ruhe)
 
 
 @pytest.fixture

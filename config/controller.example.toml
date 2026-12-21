@@ -168,6 +168,16 @@ runden_max = 6                # Nachrichten je Gesprächsfaden (beide Seiten zus
 # url = "https://rechner.tailnet.ts.net"
 # erlaubt = true
 
+[sicherung]
+# Tägliche Sicherung auf ein anderes Gerät: bei einem Partner im Verbund (in der Oberfläche: Konfiguration → System → Sicherung).
+aktiv = false
+ziel = ""                # Name des Partners, z. B. "ARIS"
+uhrzeit = "03:30"        # Ortszeit; war der Partner aus, wird es nachgeholt
+behalten_tage = 30       # die letzten drei bleiben immer
+probe_tage = 7           # so oft wird die Wiederherstellung geprobt
+annehmen = true          # Sicherungen erlaubter Partner hier ablegen (data/fremdsicherungen)
+annehmen_max_gb = 10     # alle Partner zusammen
+
 [geist]
 eigene_ziele_pro_tag = 10   # selbst gesetzte Ziele je Tag (Schutz vor Rückkopplung; Ziele vom Menschen zählen nicht)
 erzieher = false            # KI-Erzieher übt mit dem Geist, wenn kein Mensch da ist (tagsüber, aktives LLM)
