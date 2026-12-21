@@ -383,8 +383,8 @@
   <!-- Dashboard -->
   <section id="dashboard">
     <div class="cards">
-      <div class="card"><div class="label">LLM</div><div class="value" id="c-llm">–</div></div>
-      <div class="card"><div class="label">LLM-Verbrauch heute</div><div class="value" id="c-usage">–</div></div>
+      <div class="card"><div class="label">LLM</div><div class="value" id="c-llm">–</div>
+        <div class="muted" style="font-size:12px;margin-top:4px" id="c-usage" title="Verbrauch heute über alle Skripte und den Controller">–</div></div>
       <div class="card"><div class="label">Skripte aktiv</div><div class="value" id="c-running">–</div></div>
       <div class="card breit" id="c-cpu-karte"><div class="label">CPU-Auslastung <span class="muted">– letzte 30 min</span>
         <span class="info" title="gesamt: CPU der ganzen Installation (Controller, Hilfsprozesse, Skripte) in Prozent aller verfügbaren Kerne.
@@ -1418,7 +1418,7 @@ function renderStatus() {
   $("#c-llm").innerHTML = (aktiv.provider === "fake" ? "Test-LLM (fake)" : esc(aktiv.model || "?"))
     + (s.llm.fallback ? ` <span class="badge ${s.llm.aktiv === "fallback" ? "warn" : "ok"}">${s.llm.aktiv === "fallback" ? "Fallback" : "Default"}</span>` : "")
     + (s.llm.default_gestoert_bis ? `<div class="muted" style="font-weight:400;font-size:12px">Default nicht erreichbar</div>` : "");
-  const d = s.llm.usage.day; $("#c-usage").textContent = `${d.requests} Anfragen · ${d.tokens.toLocaleString("de-DE")} Tokens`;
+  const d = s.llm.usage.day; $("#c-usage").textContent = `heute ${d.requests.toLocaleString("de-DE")} Anfragen · ${d.tokens.toLocaleString("de-DE")} Tokens`;
   $("#c-running").textContent = `${s.scripts.filter(x => x.running).length} von ${s.scripts.length}`;
   cpuKarte(s.auslastung);
   sicherungKarte(s.sicherung);
