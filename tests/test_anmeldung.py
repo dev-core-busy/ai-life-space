@@ -158,7 +158,7 @@ GESPERRT = {
     "git.rollback", "internet.listen_aktualisieren", "internet.pruefen", "internet.urteil_setzen", "kamera.foto",
     "lautsprecher.sagen", "lautsprecher.stopp", "lautsprecher.testton", "lebenszyklus.pruefen", "leinwand.fehler",
     "leinwand.zustand", "llm.test", "mikrofon.test", "mikrofon.weckwort_pruefen", "mikrofon.weckwort_test",
-    "modelle.laden", "mount.mount", "mount.umount", "netzfilter.ziele_setzen", "oberstufe.facharbeit_entfernen", "oberstufe.facharbeit_setzen",
+    "modelle.laden", "mount.mount", "mount.umount", "netzfilter.ziele_setzen", "oberflaeche.anordnung_setzen", "oberstufe.facharbeit_entfernen", "oberstufe.facharbeit_setzen",
     "oberstufe.starten", "optimierung.zuruecknehmen", "packages.install", "personen.benennen", "personen.loeschen",
     "sicherung.liste", "sicherung.starten", "sicherung.wiederherstellen", "stimme.anlernen", "stimme.loeschen", "stimme.test", "schule.entfernen", "schule.pruefen", "schule.setzen", "script.pause", "script.resume", "script.start",
     "script.stop", "stt.transkribieren", "stt.zertifikat_holen", "system.fortsetzen", "system.pause",

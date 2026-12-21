@@ -10,6 +10,7 @@ genau dort weiter; fällt er ganz aus, bleibt sein Wissen hier erhalten.
   den Partner zurück – auch nicht über einen dritten. Es kann sich also nichts aufschaukeln.
 * Quelltext ist hier nur Text. Ausgeführt wird eine fremde Fähigkeit erst nach der Übernahme (Test und Sandbox wie bei eigenen).
 * Beim Partner Archiviertes kommt auch hier ins Archiv. Verliert er seine Datenbank, bleibt die Kopie stehen.
+* Die Anordnung der Weboberfläche (Kacheln, Breite) gilt im ganzen Verbund: Die jüngere wird übernommen.
 * Gesichter und Stimme kennen kein Archiv: Was der Mensch an einer Stelle löscht, verschwindet im ganzen Verbund
   (``geloescht:gesicht:<id>`` sagt es den anderen – auch wenn sie das Gesicht schon selbst gesehen haben).
 """
@@ -25,16 +26,18 @@ import re
 import time
 from typing import Callable
 
+from . import oberflaeche
 from .store import SHARED, SPIEGEL, Store
 
 log = logging.getLogger("verbund")
 
 ARTEN = {"erinnerungen": "ep:", "einsichten": "einsicht:", "personen": "person:", "vorgaben": "vorgabe:",
          "faehigkeiten": "faehigkeit:", "gesichter": "gesicht:", "stimme": "stimme:"}
-DATEIEN = ("faehigkeit:", "stimme:")                                  # liegen als Dateien vor, nicht im Gedächtnis
+DATEIEN = ("faehigkeit:", "stimme:", "oberflaeche:")                  # liegen als Dateien vor, nicht im Gedächtnis
 GELOESCHT = "geloescht:gesicht:"
 GEDAECHTNIS = (*(p for p in ARTEN.values() if p not in DATEIEN), GELOESCHT)
 STIMME = "stimme:profil"
+ANORDNUNG = "oberflaeche:anordnung"      # Kacheln und Breite der Weboberfläche (controller/oberflaeche.py)
 GESICHT_PROBEN, BILD_MAX = 30, 40_000
 BASE64 = re.compile(r"^[A-Za-z0-9+/]*={0,2}$")
 ABSTAND_S = 120                      # so oft nach Neuem fragen (Ziel: höchstens 10 Minuten)
@@ -70,7 +73,7 @@ def _zahl(x) -> float | None:
 
 
 def bekannt(key) -> bool:
-    return isinstance(key, str) and (key == STIMME or any(m.match(key) for m in (SCHLUESSEL, FAEHIGKEIT, GESICHT)))
+    return isinstance(key, str) and (key in (STIMME, ANORDNUNG) or any(m.match(key) for m in (SCHLUESSEL, FAEHIGKEIT, GESICHT)))
 
 
 def _vektor(x, laengen: range) -> list[float] | None:
@@ -90,6 +93,8 @@ def geprueft(key, wert) -> dict | None:
         if not isinstance(code, str) or not code.strip() or len(code) > CODE_MAX:
             return None
         return {"name": key.partition(":")[2], "beschreibung": str(wert.get("beschreibung") or "")[:500], "code": code}
+    if key == ANORDNUNG:
+        return oberflaeche.pruefen(wert)
     jetzt = time.time()
     if key == STIMME:
         v, angelegt = _vektor(wert.get("vektor"), range(16, 2049)), _zahl(wert.get("angelegt"))
@@ -131,8 +136,9 @@ def geprueft(key, wert) -> dict | None:
 
 class Abgleich:
     def __init__(self, store: Store, faehigkeiten: Callable[[], dict[str, dict]], messen: Callable[[str, float, dict], None],
-                 stimme: Callable[[], dict | None] = lambda: None):
+                 stimme: Callable[[], dict | None] = lambda: None, anordnung: oberflaeche.Anordnung | None = None):
         self.store, self.faehigkeiten, self.messen, self.stimme = store, faehigkeiten, messen, stimme
+        self.anordnung = anordnung
         self._nachschlagen: dict[str, dict] = {}     # Fähigkeiten und Stimmprofil beim letzten Erfassen
         self._partner_hat: dict[str, dict] = {}      # Partner (klein) → bis wohin er meine Änderungen kennt
         self._seit: dict[str, float] = {}            # Partner (klein) → wieder erreichbar seit
@@ -141,8 +147,9 @@ class Abgleich:
 
     # -- Was ich weiß (antwortet dem Partner) -----------------------------------
     def _erfassen(self):
-        stimme = self.stimme()
-        self._nachschlagen = {**{f"faehigkeit:{n}": w for n, w in self.faehigkeiten().items()}, **({STIMME: stimme} if stimme else {})}
+        stimme, anordnung = self.stimme(), self.anordnung.lesen() if self.anordnung else None
+        self._nachschlagen = {**{f"faehigkeit:{n}": w for n, w in self.faehigkeiten().items()}, **({STIMME: stimme} if stimme else {}),
+                              **({ANORDNUNG: anordnung} if anordnung else {})}
         self.store.feed_erfassen(GEDAECHTNIS, summe, self._nachschlagen)
 
     def _paket(self, partner: str, feed: str, seit: int) -> dict:
@@ -225,6 +232,8 @@ class Abgleich:
                 for key, wert in eintraege:
                     if key.startswith(GELOESCHT) and wert:
                         self.gesicht_loeschen(key.removeprefix(GELOESCHT))
+                    elif key == ANORDNUNG and wert and self.anordnung and self.anordnung.uebernehmen(wert):
+                        log.info("Verbund: Anordnung der Oberfläche von %s übernommen", partner)
                 st["neu"] += len(eintraege)
                 if not erg.get("mehr"):
                     break

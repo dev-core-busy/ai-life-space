@@ -50,6 +50,7 @@ from .verbund import FAEHIGKEIT_MUSTER, CODE_MAX, Verbund, VerbundFehler, schlue
 from . import moeglichkeiten as moeglichkeiten_mod
 from .entwicklung import BEZUG_MIN, BEZUG_QUOTE, Entwicklung, bezug
 from .messung import Gespraechsmessung
+from .oberflaeche import Anordnung
 from .erziehung import Erziehung
 from .oberstufe import Oberstufe
 from .schule import SchulFehler, Schule
@@ -156,7 +157,9 @@ class Controller:
         self.admin = RpcServer(cfg.admin_socket, self.admin_methods, mode=0o600,
                                audit=lambda *a: self.audit.ipc("admin", *a[1:]))
         self.anmeldung = Anmeldung(cfg.data_dir)
-        self.abgleich = Abgleich(self.store, self._faehigkeiten_mit_code, self.messung.notieren, self.hardware.sprecher.eigenes)
+        self.anordnung = Anordnung(cfg.data_dir)
+        self.abgleich = Abgleich(self.store, self._faehigkeiten_mit_code, self.messung.notieren, self.hardware.sprecher.eigenes,
+                                 anordnung=self.anordnung)
         self.internet.privat = Privatschutz(self._bekannte_menschen, lambda: settings.geheime_werte(self.cfg),
                                             lambda: (self.store.mem_stand(("person:", "gesicht:")), self.cfg.name, tuple(self.cfg.verbund.partner)))
         self.verbund = Verbund(cfg, self.store, lambda t, d: self.events.publish(t, d, von="controller"),
@@ -1401,6 +1404,7 @@ class Controller:
             "oberstufe.facharbeit_entfernen": self._a_facharbeit_entfernen,
             "oberstufe.starten": self._a_oberstufe_starten,
             "dashboard.daten": self._a_dashboard,
+            "oberflaeche.anordnung_setzen": self._a_anordnung_setzen,
             "geist.ziel": self._a_geist_ziel,
             "geist.aufraeumen": self._a_geist_cleanup,
             "geist.vorgaben": self._a_vorgaben,
@@ -1852,6 +1856,7 @@ class Controller:
             "name": self.cfg.name,
             "verbund": self.verbund.status(),
             "sicherung": self.sicherung.kurz(),
+            "anordnung": self.anordnung.lesen(),
             "freigaben": self.approvals.pending(),
             "freigabe_aktiv": self.cfg.freigabe.aktiv,
             "scripts": self._scripts_view(),
@@ -2165,6 +2170,13 @@ class Controller:
                 "uebersicht": uebersicht.daten(self.store, vorgaben_liste=self.vorgaben.liste(),
                                                freigaben=len(self.approvals.pending()),
                                                schulauftraege=len(self.schule.auftraege(nur_aktiv=True)))}
+
+    async def _a_anordnung_setzen(self, ctx, params):
+        """Reihenfolge der Dashboard-Kacheln bzw. volle Breite speichern – gilt für jeden Browser und im ganzen Verbund."""
+        try:
+            return await asyncio.to_thread(self.anordnung.setzen, params, self.cfg.name)
+        except ValueError as exc:
+            raise RpcError(protocol.INVALID_PARAMS, str(exc)) from exc
 
     async def _a_vorhaben_wiederholen(self, ctx, params):
         """Ein aufgegebenes Vorhaben wieder aufnehmen (nur der Mensch); neugier legt den nächsten Meilenstein an."""
