@@ -106,3 +106,35 @@ def test_belegt_zaehlt_gleichzeitige_einmal(monkeypatch):
         uhr[0] += 1
     uhr[0] += 10
     assert n.belegt_s("geist") == 6 and n.belegt_s("sonst") == 0
+
+
+def test_speicher_des_rechners_und_der_installation(tmp_path):
+    proc, cg = tmp_path / "proc", tmp_path / "cg"
+    proc.mkdir()
+    cg.mkdir()
+    (proc / "meminfo").write_text("MemTotal:  2000000 kB\nMemFree:  100000 kB\nMemAvailable:  1200000 kB\n")
+    assert al.speicher(None, proc) == {"gesamt": 2_048_000_000, "belegt": 819_200_000}
+    (cg / "memory.current").write_text("1300000000\n")
+    (cg / "memory.stat").write_text("anon 300000000\nfile 900000000\ninactive_file 850000000\n")
+    (cg / "memory.max").write_text("8589934592\n")                 # Container darf mehr, als die VM hat: keine Grenze
+    assert al.speicher(cg, proc) == {"gesamt": 2_048_000_000, "belegt": 819_200_000, "installation": 450_000_000}
+    (cg / "memory.max").write_text("1000000000\n")
+    assert al.speicher(cg, proc)["grenze"] == 1_000_000_000
+    (proc / "meminfo").write_text("Quatsch\n")
+    assert al.speicher(cg, proc) is None
+
+
+def test_platten_je_laufwerk(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    p = al.platten({"Daten": tmp_path / "a", "life-space": tmp_path / "b", "weg": tmp_path / "gibts-nicht"})
+    assert len(p) == 1 and p[0]["name"] == "Daten, life-space"       # gleiches Laufwerk: eine Zeile
+    assert p[0]["gesamt"] > 0 and 0 <= p[0]["frei"] <= p[0]["gesamt"] - p[0]["belegt"]
+
+
+def test_belegung_im_stand(tmp_path):
+    a = al.Auslastung(dict, lambda: nz.Nutzung(), cgroup=None, pfade=lambda: {"Daten": tmp_path})
+    assert a.stand()["belegung"] == {}
+    a.belegung_messen()
+    b = a.stand()["belegung"]
+    assert b["speicher"]["gesamt"] > 0 and b["platten"][0]["name"] == "Daten"

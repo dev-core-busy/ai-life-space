@@ -7,6 +7,10 @@ Gemessen alle ``INTERVALL_S`` und nur im Arbeitsspeicher (``FENSTER_S``):
 - ``geist``: davon die Skripte in der Sandbox (Prozessbäume der gestarteten Skripte und Probeläufe), gleiche Einheit.
 - ``denkt``: Anteil der Zeit, in der mindestens ein LLM-Aufruf eines Skripts lief. Das Denken selbst rechnet der
   LLM-Server; auf diesem Rechner kostet es kaum CPU – deshalb eine eigene Linie.
+
+Dazu die Belegung (Kachel „Rechner“): Arbeitsspeicher des Rechners – im Container der Docker-VM bzw. des Hosts, deren Grenze
+oft unter der des Containers liegt – samt dem Anteil dieser Installation (cgroup ohne wieder freigebbaren Dateicache, wie
+``docker stats``) und die Laufwerke mit ``data/`` und ``life-space/``.
 """
 
 from __future__ import annotations
@@ -79,6 +83,46 @@ def prozesse(proc: Path = Path("/proc")) -> dict[int, tuple[int, float]]:
     return out
 
 
+def speicher(cgroup: Path | None, proc: Path = Path("/proc")) -> dict | None:
+    """Arbeitsspeicher in Bytes: ``gesamt``/``belegt`` des Rechners (``MemAvailable`` zählt als frei), mit eigener cgroup
+    ``installation`` und – wenn sie enger ist als der Rechner – ``grenze``."""
+    try:
+        werte = {z.split(":")[0]: int(z.split()[1]) * 1024 for z in (proc / "meminfo").read_text().splitlines()
+                 if z.split(":")[0] in ("MemTotal", "MemAvailable")}
+        out = {"gesamt": werte["MemTotal"], "belegt": max(0, werte["MemTotal"] - werte["MemAvailable"])}
+    except (OSError, KeyError, ValueError, IndexError):
+        return None
+    if cgroup:
+        try:
+            cache = next((int(z.split()[1]) for z in (cgroup / "memory.stat").read_text().splitlines()
+                          if z.startswith("inactive_file ")), 0)
+            out["installation"] = max(0, int((cgroup / "memory.current").read_text()) - cache)
+            grenze = (cgroup / "memory.max").read_text().strip()
+            if grenze != "max" and int(grenze) < out["gesamt"]:
+                out["grenze"] = int(grenze)
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def platten(pfade: dict[str, Path]) -> list[dict]:
+    """Je Laufwerk (nicht je Pfad) ``name``, ``gesamt``, ``belegt``, ``frei`` in Bytes – ``frei`` wie bei ``df`` ohne die
+    für root reservierten Blöcke."""
+    out: dict[int, dict] = {}
+    for name, pfad in pfade.items():
+        try:
+            geraet, v = os.stat(pfad).st_dev, os.statvfs(pfad)
+        except OSError:
+            continue
+        if geraet in out:
+            out[geraet]["name"] += f", {name}"
+            continue
+        gesamt = v.f_blocks * v.f_frsize
+        out[geraet] = {"name": name, "gesamt": gesamt, "belegt": max(0, gesamt - v.f_bfree * v.f_frsize),
+                       "frei": v.f_bavail * v.f_frsize}
+    return list(out.values())
+
+
 def je_wurzel(tabelle: dict[int, tuple[int, float]], wurzeln: dict[int, str]) -> dict[tuple[str, int], float]:
     """CPU-Sekunden je Prozessbaum (Name, Wurzel-PID). Beendete Kinder stecken in den Werten ihrer Eltern."""
     zuordnung: dict[int, int | None] = {}
@@ -109,9 +153,13 @@ def je_wurzel(tabelle: dict[int, tuple[int, float]], wurzeln: dict[int, str]) ->
 
 
 class Auslastung:
-    def __init__(self, wurzeln, nutzung, proc: Path = Path("/proc"), cgroup: Path | None | bool = True):
+    def __init__(self, wurzeln, nutzung, proc: Path = Path("/proc"), cgroup: Path | None | bool = True,
+                 pfade=lambda: {}):
         """``wurzeln()``: PID → Skriptname der laufenden Skripte; ``nutzung()``: die ``Nutzung`` des LLM-Dienstes
-        (als Aufruf, weil der Dienst bei geänderter Konfiguration neu entsteht)."""
+        (als Aufruf, weil der Dienst bei geänderter Konfiguration neu entsteht); ``pfade()``: Name → Verzeichnis, deren
+        Laufwerke die Kachel zeigt."""
+        self._pfade = pfade
+        self.belegung: dict = {}
         self._wurzeln = wurzeln
         self._nutzung = nutzung
         self.proc = proc
@@ -160,7 +208,12 @@ class Auslastung:
         return {"kerne": round(self.kerne, 2), "quelle": "container" if self.cgroup else "rechner",
                 "intervall_s": INTERVALL_S,
                 "reihe": [[round(p["ts"]), r1(p["gesamt"]), r1(p["geist"]), r1(p["denkt"])] for p in self.reihe],
-                "top": [[name, r1(v)] for name, v in self.top]}
+                "top": [[name, r1(v)] for name, v in self.top], "belegung": self.belegung}
+
+    def belegung_messen(self) -> dict:
+        self.belegung = {"ts": round(time.time()), "speicher": speicher(self.cgroup, self.proc),
+                         "platten": platten(self._pfade())}
+        return self.belegung
 
     async def schleife(self):
         while True:
@@ -168,4 +221,8 @@ class Auslastung:
                 await asyncio.to_thread(self.messen, dict(self._wurzeln()), self._nutzung())
             except Exception:  # noqa: BLE001 – Messung darf den Controller nie stören
                 log.exception("CPU-Auslastung")
+            try:
+                await asyncio.to_thread(self.belegung_messen)       # statvfs eines hängenden Netzlaufwerks blockiert
+            except Exception:  # noqa: BLE001
+                log.exception("Speicher- und Plattenbelegung")
             await asyncio.sleep(INTERVALL_S)

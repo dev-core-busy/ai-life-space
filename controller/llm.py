@@ -113,6 +113,11 @@ class RateLimiter:
             out[name] = {"requests": len(recent), "tokens": sum(recent)}
         return out
 
+    def grenzen(self) -> dict:
+        """Eingestellte Grenzen je Zeitfenster (0 = keine) – für die Balken der LLM-Kachel."""
+        return {name: {"requests": getattr(self.limits, f"requests_per_{name}") or 0,
+                       "tokens": getattr(self.limits, f"tokens_per_{name}") or 0} for name in self.WINDOWS}
+
     def check(self, vorrang: bool = False, anteil: float | None = None):
         """Ohne ``vorrang`` gilt nur ``anteil`` (Standard ``HINTERGRUND_ANTEIL``) der Limits – der Rest ist für den Menschen
         reserviert."""
@@ -787,6 +792,7 @@ class LLMService:
                 "default": d,
                 "fallback": self.fallback.status() if self.fallback else None,
                 "usage": self.limiter.usage(),
+                "limits": self.limiter.grenzen(), "hintergrund_anteil": HINTERGRUND_ANTEIL,
                 "sperre": self.limiter.sperre()}
 
     def _order(self) -> list[LLMBackend]:

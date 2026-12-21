@@ -275,6 +275,16 @@
   .uebersicht .fortschritt-bahn { height: 6px; }
   @media (max-width: 560px) { .card.breit { grid-column: auto; } }
   #c-cpu-chart { margin-top: 6px; }
+  /* Waagerechte Balken in Kacheln (Rechner-Belegung, LLM-Grenzen); Strich = Grenze für Hintergrundarbeit */
+  .balken-liste { display: grid; gap: 7px; margin-top: 8px; font-size: 12px; }
+  .balken-kopf { display: flex; justify-content: space-between; gap: 8px; }
+  .balken-kopf > span:first-child { white-space: nowrap; }
+  .balken-kopf > span:last-child { color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+  .balken-bahn { position: relative; height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; margin-top: 3px; }
+  .balken-bahn > div { height: 100%; width: 0; border-radius: 4px; background: var(--accent); transition: width .4s ease; }
+  .balken-bahn.warn > div { background: var(--warn); }
+  .balken-bahn.err > div { background: var(--err); }
+  .balken-bahn > i { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--text); opacity: .45; }
   .panel { margin-bottom: 16px; }
   .panel h2 { font-size: 14px; margin: 0 0 10px; }
   table { width: 100%; border-collapse: collapse; }
@@ -393,7 +403,8 @@
   <section id="dashboard">
     <div class="cards">
       <div class="card"><div class="label">LLM</div><div class="value" id="c-llm">–</div>
-        <div class="muted" style="font-size:12px;margin-top:4px" id="c-usage" title="Verbrauch heute über alle Skripte und den Controller">–</div></div>
+        <div class="muted" style="font-size:12px;margin-top:4px" id="c-usage" title="Verbrauch heute über alle Skripte und den Controller">–</div>
+        <div id="c-llm-grenzen" class="balken-liste" title="Verbrauch je Zeitfenster gegen die eingestellten Grenzen (Konfiguration → LLM). Der Strich markiert, wie viel Hintergrundarbeit nutzen darf – der Rest bleibt für Gespräche. Gezählt wird über alle Skripte und den Controller in einem gleitenden Fenster."></div></div>
       <div class="card"><div class="label">Skripte aktiv</div><div class="value" id="c-running">–</div></div>
       <div class="card breit" id="c-cpu-karte"><div class="label">CPU-Auslastung <span class="muted">– letzte 30 min</span>
         <span class="info" title="gesamt: CPU der ganzen Installation (Controller, Hilfsprozesse, Skripte) in Prozent aller verfügbaren Kerne.
@@ -401,6 +412,12 @@ Geist: davon die Skripte in der Sandbox – der Geist und alles, was er selbst e
 denkt: Anteil der Zeit, in der mindestens ein Skript auf eine Antwort des Sprachmodells wartet. Das Denken rechnet der LLM-Server, deshalb kostet es hier kaum CPU.
 Gemessen alle 15 s, nur im Arbeitsspeicher – nach einem Neustart beginnt die Linie neu.">ⓘ</span></div>
         <div class="value" id="c-cpu">–</div><div class="viz-chart" id="c-cpu-chart"></div><div class="muted" id="c-cpu-top" style="font-size:12px"></div></div>
+      <div class="card" id="c-rechner-karte"><div class="label">Rechner: CPU, RAM, Festplatte
+        <span class="info" title="CPU: zuletzt gemessene Auslastung der ganzen Installation in Prozent aller verfügbaren Kerne (Verlauf in der Kachel CPU-Auslastung).
+RAM: belegter Arbeitsspeicher des Rechners – läuft die Installation in Docker Desktop, ist das die Docker-VM. Wieder freigebbarer Dateicache zählt als frei. „davon diese Installation“: der Container ohne Dateicache.
+Festplatte: das Laufwerk mit den Daten (data/) und life-space/ – bei einem Netzlaufwerk je eine Zeile.
+Gelb ab 80 %, rot ab 95 %. Gemessen alle 15 s.">ⓘ</span></div>
+        <div id="c-rechner" class="balken-liste"><span class="muted">erste Messung läuft …</span></div></div>
       <div class="card"><div class="label">Sicherung auf anderem Gerät</div><div class="value" id="c-sicherung">–</div></div>
       <div class="card breit" id="c-auftraege"><div class="label">Aufgaben, Anweisungen und offene Vorgänge
         <span class="info" title="Aufgaben: offene Ziele des Geistes (offen, in Arbeit, unterbrochen), nach Herkunft.
@@ -1521,6 +1538,8 @@ function renderStatus() {
   const d = s.llm.usage.day; $("#c-usage").textContent = `heute ${d.requests.toLocaleString("de-DE")} Anfragen · ${d.tokens.toLocaleString("de-DE")} Tokens`;
   $("#c-running").textContent = `${s.scripts.filter(x => x.running).length} von ${s.scripts.length}`;
   cpuKarte(s.auslastung, s.llm.sperre);
+  rechnerKarte(s.auslastung);
+  llmGrenzen(s.llm);
   sicherungKarte(s.sicherung);
   $("#sperre").hidden = !s.skripte_gesperrt; $("#sperre").textContent = s.skripte_gesperrt || "";
   const nurSelbst = $("#nur-selbst").checked;
@@ -1772,6 +1791,63 @@ function cpuKarte(a, sp) {
                              {name: "denkt", farbe: "var(--series-3)", punkte: serie(3)}],
          {min: 0, max: 100, hoch: 110, fmt: prozent,
           zeit: ts => new Date(ts * 1000).toLocaleTimeString("de-DE", {hour: "2-digit", minute: "2-digit"})});
+}
+
+// Waagerechter Balken: Name, Text rechts, Anteil 0–1, optional Strich bei „marke“ (0–1)
+function kachelBalken(name, text, anteil, marke, titel) {
+  const a = Math.max(0, Math.min(1, Number(anteil) || 0));
+  const stufe = a >= 0.95 ? " err" : a >= (marke || 0.8) ? " warn" : "";
+  return `<div${titel ? ` title="${esc(titel)}"` : ""}><div class="balken-kopf"><span>${esc(name)}</span><span>${esc(text)}</span></div>`
+    + `<div class="balken-bahn${stufe}"><div style="width:${(a * 100).toFixed(1)}%"></div>`
+    + (marke ? `<i style="left:calc(${(marke * 100).toFixed(1)}% - 1px)"></i>` : "") + `</div></div>`;
+}
+// „270 / 320 Tsd.“: Wert und Grenze in der Einheit der Grenze – passt auch in eine schmale Kachel
+function wertVon(wert, grenze) {
+  const [teiler, einheit] = grenze >= 1e6 ? [1e6, " Mio."] : grenze >= 1e4 ? [1e3, " Tsd."] : [1, ""];
+  const f = v => (v / teiler).toLocaleString("de-DE", {maximumFractionDigits: teiler > 1 && v / teiler < 10 ? 1 : 0});
+  return `${f(wert)} / ${f(grenze)}${einheit}`;
+}
+function groessenVon(belegt, gesamt) {          // „1,2 / 4 GB“
+  const [teiler, einheit] = gesamt >= 1e9 ? [1e9, " GB"] : [1e6, " MB"];
+  const f = v => (v / teiler).toLocaleString("de-DE", {maximumFractionDigits: v / teiler < 100 ? 1 : 0});
+  return `${f(belegt)} / ${f(gesamt)}${einheit}`;
+}
+
+function rechnerKarte(a) {
+  const b = a && a.belegung, r = a && Array.isArray(a.reihe) ? a.reihe : [];
+  if (!b || !b.ts) return;
+  const zeilen = [], cpu = r.length ? r[r.length - 1][1] : null;
+  if (typeof cpu === "number") zeilen.push(kachelBalken("CPU", `${prozent(cpu)} · ${a.kerne} Kerne`, cpu / 100));
+  const m = b.speicher;
+  if (m && m.gesamt) {
+    const titel = m.installation != null ? `davon diese Installation ${groesse(m.installation)}` + (m.grenze ? ` (Grenze ${groesse(m.grenze)})` : "") : "";
+    zeilen.push(kachelBalken("RAM", groessenVon(m.belegt, m.gesamt), m.belegt / m.gesamt, 0, titel));
+    if (titel) zeilen.push(`<div class="muted" style="margin-top:-4px">${esc(titel)}</div>`);
+  }
+  const platten = (Array.isArray(b.platten) ? b.platten : []).filter(p => p.gesamt);
+  for (const p of platten) {
+    zeilen.push(kachelBalken(platten.length > 1 ? `Festplatte ${p.name}` : "Festplatte", groessenVon(p.belegt, p.gesamt),
+                             p.belegt / (p.belegt + p.frei || 1), 0, `${groesse(p.frei)} frei · Laufwerk von ${p.name}`));
+    zeilen.push(`<div class="muted" style="margin-top:-4px">${esc(groesse(p.frei))} frei</div>`);
+  }
+  $("#c-rechner").innerHTML = zeilen.join("") || '<span class="muted">keine Messwerte</span>';
+}
+
+const FENSTER_NAME = {minute: "Minute", hour: "Stunde", day: "Tag"};
+function llmGrenzen(l) {
+  const g = l && l.limits, u = (l && l.usage) || {}, anteil = (l && l.hintergrund_anteil) || 0;
+  if (!g) return;
+  const zeilen = [];
+  for (const f of ["minute", "hour", "day"]) {
+    for (const [art, wort] of [["tokens", "Tokens"], ["requests", "Anfragen"]]) {
+      const grenze = (g[f] || {})[art], wert = ((u[f] || {})[art]) || 0;
+      if (!grenze) continue;
+      zeilen.push(kachelBalken(`${wort} pro ${FENSTER_NAME[f]}`, wertVon(wert, grenze), wert / grenze, anteil,
+                         `${Number(wert).toLocaleString("de-DE")} von ${Number(grenze).toLocaleString("de-DE")} ${wort} in der letzten ${FENSTER_NAME[f]} (gleitend). Hintergrundarbeit darf bis ${Math.round(anteil * 100)} % (Strich), der Rest bleibt für Gespräche.`));
+    }
+  }
+  $("#c-llm-grenzen").innerHTML = zeilen.length ? zeilen.join("")
+    : '<span class="muted">keine Grenzen eingestellt (Konfiguration → LLM)</span>';
 }
 
 // Sicherung auf ein anderes Gerät

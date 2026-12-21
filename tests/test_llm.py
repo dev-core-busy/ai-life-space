@@ -92,3 +92,9 @@ def test_invalid_messages():
     svc = LLMService(LLMConfig(provider="fake"))
     with pytest.raises(ValueError):
         asyncio.run(svc.chat([{"role": "hacker", "content": "x"}]))
+
+
+def test_grenzen_fuer_die_anzeige():
+    rl = RateLimiter(LLMLimits(tokens_per_hour=1000, requests_per_day=50))
+    assert rl.grenzen() == {"minute": {"requests": 0, "tokens": 0}, "hour": {"requests": 0, "tokens": 1000},
+                            "day": {"requests": 50, "tokens": 0}}

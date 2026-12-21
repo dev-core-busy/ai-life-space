@@ -161,6 +161,9 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Belegung auf dem Dashboard (0.11.75):** Die Kachel „Rechner“ zeigt CPU, Arbeitsspeicher (im Container mit dem Anteil der
+  Installation) und Festplatte als Balken; die LLM-Kachel zeigt den Verbrauch gegen jede eingestellte Token- und Anfragegrenze
+  (pro Minute, Stunde, Tag) samt der Grenze für Hintergrundarbeit.
 - **Geordnetes Beenden, Filter im Verbund (0.11.74):** Beim Neustart enden zuerst Weboberfläche, Live-Verbindungen und
   Hintergrundaufgaben, erst danach schließen die Datenbanken. Nachrichten eines Verbundpartners prüft der Filter gegen
   eingeschleuste Befehle als Nachricht an den Geist: Anrede, Bitten und Vorschläge bleiben, Steuerung geht weiter heraus.
