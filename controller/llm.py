@@ -130,6 +130,33 @@ class RateLimiter:
     def record(self, tokens: int):
         self._events.append([time.time(), tokens])
 
+    def sperre(self, anteil: float = HINTERGRUND_ANTEIL, now: float | None = None) -> dict | None:
+        """Ist das Kontingent für Hintergrundarbeit erschöpft? Für die Anzeige: welches Limit, ob auch Gespräche
+        betroffen sind (volles Limit) und wann genug alte Aufrufe aus dem Zeitfenster gefallen sind."""
+        now = now or time.time()
+        self._prune(now)
+        treffer = None
+        for name, secs in self.WINDOWS.items():
+            im_fenster = [(ts, t) for ts, t in self._events if now - ts <= secs]
+            for art, grenze, wert in (("requests", getattr(self.limits, f"requests_per_{name}"), lambda e: 1),
+                                      ("tokens", getattr(self.limits, f"tokens_per_{name}"), lambda e: e[1])):
+                if not grenze:
+                    continue
+                gesamt = summe = sum(wert(e) for e in im_fenster)
+                if gesamt < grenze * anteil:
+                    continue
+                frei = now                 # die ältesten fallen zuerst heraus: bis die Summe unter die Grenze sinkt
+                for e in im_fenster:
+                    summe -= wert(e)
+                    frei = e[0] + secs
+                    if summe < grenze * anteil:
+                        break
+                eintrag = {"fenster": name, "art": art, "grenze": grenze, "anteil": anteil,
+                           "frei_in_s": max(0, round(frei - now)), "auch_gespraeche": gesamt >= grenze}
+                if not treffer or eintrag["frei_in_s"] > treffer["frei_in_s"]:
+                    treffer = eintrag
+        return treffer
+
     def reservieren(self, vorrang: bool = False, anteil: float | None = None) -> list:
         """Prüfen UND sofort verbuchen (Tokens werden nach dem Aufruf nachgetragen): gleichzeitige
         Aufrufe können die Limits so nicht gemeinsam überschreiten."""
@@ -759,7 +786,8 @@ class LLMService:
                 "default_gestoert_bis": self.default_down_until if self.default_down_until > time.time() else None,
                 "default": d,
                 "fallback": self.fallback.status() if self.fallback else None,
-                "usage": self.limiter.usage()}
+                "usage": self.limiter.usage(),
+                "sperre": self.limiter.sperre()}
 
     def _order(self) -> list[LLMBackend]:
         if not self.fallback:

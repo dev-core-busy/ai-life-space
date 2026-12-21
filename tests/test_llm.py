@@ -1,4 +1,5 @@
 import asyncio
+import time
 
 import pytest
 
@@ -57,6 +58,23 @@ def test_rate_limiter_reserve_fuer_gespraeche():
     rl.reservieren(vorrang=True)[1] = 200
     with pytest.raises(RateLimitExceeded):
         rl.check(vorrang=True)
+
+
+def test_sperre_fuer_die_anzeige():
+    """Wann die Hintergrundarbeit gesperrt ist und wann sie wieder frei wird – passend zu ``check``."""
+    rl = RateLimiter(LLMLimits(tokens_per_hour=1000, requests_per_day=0))
+    jetzt = time.time()                                         # check() rechnet mit der echten Uhr
+    assert rl.sperre(now=jetzt) is None
+    rl._events.extend([[jetzt - 3000, 300], [jetzt - 1200, 300], [jetzt - 600, 300]])     # 900 ≥ 800 (80 %)
+    sp = rl.sperre(now=jetzt)
+    assert sp == {"fenster": "hour", "art": "tokens", "grenze": 1000, "anteil": 0.8, "frei_in_s": 600,
+                  "auch_gespraeche": False}                     # der älteste fällt in 600 s heraus → 600 < 800
+    with pytest.raises(RateLimitExceeded):
+        rl.check()
+    rl._events.append([jetzt - 10, 200])                        # 1100: auch das volle Limit ist erreicht
+    sp = rl.sperre(now=jetzt)
+    assert sp["auch_gespraeche"] and sp["frei_in_s"] == 2400     # erst wenn auch der zweite herausfällt: 500
+    assert RateLimiter(LLMLimits(requests_per_minute=1)).sperre() is None
 
 
 def test_fake_stream_matches_content():

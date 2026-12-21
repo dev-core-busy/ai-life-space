@@ -174,6 +174,28 @@ def test_probe_besteht_und_meldet_schaden(paar):
     assert kyma.sicherung.status()["probe"]["ok"]
 
 
+def test_fortschritt_fuer_den_balken(paar, monkeypatch):
+    """Erste Sicherung ohne Schätzung (unbestimmt), danach steigende Anteile 0…1 – auch beim Zurückholen."""
+    kyma, _ = paar
+    werte: list = []
+    original = kyma.sicherung._fortschritt
+
+    def merken(text, anteil=None):
+        original(text, anteil)
+        werte.append((kyma.sicherung.laeuft["was"], kyma.sicherung.laeuft["anteil"]))
+    monkeypatch.setattr(kyma.sicherung, "_fortschritt", merken)
+    kyma.im_hintergrund("sichern")
+    assert werte[0] == ("sichern", 0.01) and ("sichern", None) in werte
+    for was in ("sichern", "proben"):
+        werte.clear()
+        time.sleep(1.05)                                          # neue Kennung für die zweite Sicherung
+        kyma.im_hintergrund(was)
+        anteile = [a for w, a in werte if w == was]
+        assert None not in anteile and anteile == sorted(anteile) and 0 < anteile[-1] <= 1, (was, anteile)
+        assert len(set(anteile)) >= 3, (was, anteile)             # der Balken bewegt sich wirklich
+    assert kyma.sicherung.status()["probe"]["ok"] and kyma.sicherung.laeuft is None
+
+
 def test_unvollstaendige_erinnerungen_fallen_auf(paar):
     kyma, _ = paar
     kyma.tu(kyma.sicherung.sichern())

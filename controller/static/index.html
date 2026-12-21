@@ -1420,7 +1420,7 @@ function renderStatus() {
     + (s.llm.default_gestoert_bis ? `<div class="muted" style="font-weight:400;font-size:12px">Default nicht erreichbar</div>` : "");
   const d = s.llm.usage.day; $("#c-usage").textContent = `heute ${d.requests.toLocaleString("de-DE")} Anfragen · ${d.tokens.toLocaleString("de-DE")} Tokens`;
   $("#c-running").textContent = `${s.scripts.filter(x => x.running).length} von ${s.scripts.length}`;
-  cpuKarte(s.auslastung);
+  cpuKarte(s.auslastung, s.llm.sperre);
   sicherungKarte(s.sicherung);
   $("#sperre").hidden = !s.skripte_gesperrt; $("#sperre").textContent = s.skripte_gesperrt || "";
   const nurSelbst = $("#nur-selbst").checked;
@@ -1648,11 +1648,17 @@ $("#sb-save").onclick = async () => {
 // CPU-Auslastung und wie beschäftigt der Geist ist (Messung im Controller alle 15 s)
 const CPU = {letzt: null};
 const prozent = v => v == null ? "–" : `${(+v).toLocaleString("de-DE", {maximumFractionDigits: v < 10 ? 1 : 0})} %`;
-function cpuKarte(a) {
+const FENSTER = {minute: "pro Minute", hour: "pro Stunde", day: "pro Tag"};
+function cpuKarte(a, sp) {
   if (!a) return;
   const r = Array.isArray(a.reihe) ? a.reihe : [], l = r[r.length - 1];
-  $("#c-cpu").innerHTML = !l ? '<span class="muted" style="font-weight:400">erste Messung läuft …</span>'
-    : `${prozent(l[1])} <span class="muted" style="font-weight:400;font-size:12px">· Geist ${prozent(l[2])} · denkt ${prozent(l[3])} der Zeit</span>`;
+  // Erschöpftes LLM-Kontingent erklärt ein „denkt 0 %“: Der Controller lehnt Hintergrundaufrufe dann sofort ab
+  const sperre = sp && typeof sp === "object" ? `<div style="margin-top:4px;font-weight:400;font-size:12px" title="${esc(
+      `Das ${sp.art === "tokens" ? "Token" : "Anfrage"}-Limit ${FENSTER[sp.fenster] || sp.fenster} (${Number(sp.grenze).toLocaleString("de-DE")}) ist zu ${Math.round(sp.anteil * 100)} % verbraucht – so viel darf Hintergrundarbeit nutzen, der Rest bleibt für Gespräche. Bis genug ältere Aufrufe aus dem Zeitfenster gefallen sind, lehnt der Controller die LLM-Aufrufe der Skripte ab. Einstellbar unter Konfiguration → LLM.`)}">`
+      + `<span class="badge ${sp.auch_gespraeche ? "err" : "warn"}">LLM-Kontingent ${sp.auch_gespraeche ? "ganz " : ""}erschöpft</span> `
+      + `<span class="muted">${sp.auch_gespraeche ? "auch Gespräche warten" : "der Geist wartet"} · ${esc(FENSTER[sp.fenster] || sp.fenster)}, frei in ca. ${sp.frei_in_s >= 5400 ? Math.round(sp.frei_in_s / 3600) + " h" : sp.frei_in_s >= 90 ? Math.round(sp.frei_in_s / 60) + " min" : "1 min"}</span></div>` : "";
+  $("#c-cpu").innerHTML = (!l ? '<span class="muted" style="font-weight:400">erste Messung läuft …</span>'
+    : `${prozent(l[1])} <span class="muted" style="font-weight:400;font-size:12px">· Geist ${prozent(l[2])} · denkt ${prozent(l[3])} der Zeit</span>`) + sperre;
   $("#c-cpu-top").textContent = (a.top || []).length
     ? `am meisten: ${a.top.map(([n, v]) => `${n} ${prozent(v)}`).join(", ")} · ${a.kerne} Kerne${a.quelle === "rechner" ? " (ganzer Rechner)" : ""}`
     : `${a.kerne} Kerne${a.quelle === "rechner" ? " (ganzer Rechner)" : ""}`;
@@ -1684,7 +1690,16 @@ function sicherungKarte(x) {
 function sicherungZeigen(s) {
   const z = [], l = s.letzte, p = s.probe, w = s.wiederherstellung;
   const zeile = (name, wert) => z.push(`<tr><td style="width:210px">${name}</td><td class="umbruch">${wert}</td></tr>`);
-  if (s.laeuft) zeile("Läuft gerade", `<span class="badge warn">${esc({sichern: "Sicherung", proben: "Probe", wiederherstellen: "Wiederherstellung"}[s.laeuft.was] || s.laeuft.was)}</span> ${esc(s.laeuft.text)}`);
+  if (s.laeuft) {
+    // Balken wie bei der Aktualisierung; ohne bekannte Größe (erste Sicherung) läuft er unbestimmt
+    const lf = s.laeuft, bekannt = typeof lf.anteil === "number" && isFinite(lf.anteil);
+    const p = bekannt ? Math.round(Math.max(0, Math.min(1, lf.anteil)) * 100) : 0;
+    const sek = lf.seit ? Math.max(0, Math.round(Date.now() / 1000 - lf.seit)) : null;
+    zeile("Läuft gerade", `<div class="fortschritt${bekannt ? "" : " unbestimmt"}" style="margin-top:0" role="progressbar" aria-valuemin="0" aria-valuemax="100"${bekannt ? ` aria-valuenow="${p}"` : ""}>
+      <div class="fortschritt-text"><span><span class="badge warn">${esc({sichern: "Sicherung", proben: "Probe", wiederherstellen: "Wiederherstellung"}[lf.was] || lf.was)}</span> ${esc(lf.text)}${bekannt ? ` · ${p} %` : ""}</span>`
+      + `<span class="muted">${sek === null ? "" : `${Math.floor(sek / 60)}:${String(sek % 60).padStart(2, "0")} min`}</span></div>
+      <div class="fortschritt-bahn"><div style="width:${p}%"></div></div></div>`);
+  }
   zeile("Letzte Sicherung", l ? `${fmtTime(l.ts)} bei ${esc(l.ziel)} <span class="muted">– ${Number(l.erinnerungen).toLocaleString("de-DE")} Gedächtniseinträge, ${Number(l.dateien).toLocaleString("de-DE")} Dateien, ${groesse(l.bytes)}, davon ${groesse(l.uebertragen)} übertragen in ${dauer(l.dauer_s)}</span>`
       + (l.uebergangen_anzahl ? `<div class="muted">${Number(l.uebergangen_anzahl)} Einträge ausgelassen (Verweise, nicht lesbar): ${esc((l.uebergangen || []).join(", "))}</div>` : "")
     : '<span class="badge">noch keine</span>');

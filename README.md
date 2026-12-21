@@ -161,6 +161,8 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Kontingent und Sicherungsfortschritt (0.11.70):** Die CPU-Kachel zeigt, wenn das LLM-Kontingent für Hintergrundarbeit
+  erschöpft ist und wann es wieder frei wird. Eine laufende Sicherung, Probe oder Wiederherstellung zeigt einen Fortschrittsbalken.
 - **CPU-Auslastung im Dashboard (0.11.68):** Statt der Netzlaufwerk-Kachel zeigt das Dashboard die CPU der letzten
   30 Minuten: gesamt, davon die Skripte des Geistes, und wie viel Zeit der Geist auf das Sprachmodell wartet („denkt“ –
   das rechnet der LLM-Server, nicht dieser Rechner). Gemessen alle 15 s, nur im Arbeitsspeicher.

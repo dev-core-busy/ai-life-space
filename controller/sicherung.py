@@ -580,7 +580,7 @@ class Sicherung:
             raise VerbundFehler(f"Es läuft schon: {self.laeuft['was']}", 409)
         if not (kw.get("ziel") or self.cfg.sicherung.ziel):
             raise VerbundFehler("Kein Ziel gewählt (Konfiguration → System → Sicherung)")
-        self.laeuft = {"was": was, "text": "beginnt", "seit": time.time()}
+        self.laeuft = {"was": was, "text": "beginnt", "seit": time.time(), "anteil": 0.0}
         self._aufgabe = asyncio.create_task(self._ausfuehren(was, kw), name="sicherung-" + was)
         return {"gestartet": was}
 
@@ -600,9 +600,11 @@ class Sicherung:
         finally:
             self.laeuft = None
 
-    def _fortschritt(self, text: str):
+    def _fortschritt(self, text: str, anteil: float | None = None):
+        """``anteil`` 0…1 für den Balken der Oberfläche; None = unbestimmt (noch keine Größe bekannt)."""
         if self.laeuft:
             self.laeuft["text"] = text
+            self.laeuft["anteil"] = None if anteil is None else round(max(0.0, min(1.0, anteil)), 3)
 
     async def _schicken(self, ziel: str, bloecke: dict[str, bytes]) -> int:
         """Überträgt, was dem Partner fehlt. Rückgabe: gepackte Bytes."""
@@ -627,16 +629,20 @@ class Sicherung:
         stand = await self._frage(ziel, aktion="beginn", behalten_tage=self.cfg.sicherung.behalten_tage)
         zwischen = self.basis / "aufnahme"
         a = Aufnahme(self.cfg, zwischen)
+        # Größe der vorigen Sicherung als Schätzung für den Balken; ohne sie bleibt er unbestimmt
+        erwartet = int((self.stand().get("letzte") or {}).get("bytes") or 0)
         try:
-            self._fortschritt("Datenbanken festhalten")
+            self._fortschritt("Datenbanken festhalten", 0.01)
             await asyncio.to_thread(a.vorbereiten)
             async with self.git_sperre:
                 await asyncio.to_thread(a.versionen_ablegen)
             erinnerungen = await asyncio.to_thread(erinnerungen_zaehlen, zwischen / "lifespace.sqlite")
+            self._fortschritt("Dateien lesen", 0.05 if erwartet else None)
             uebertragen = 0
             while bloecke := await asyncio.to_thread(a.paket):
                 uebertragen += await self._schicken(ziel, bloecke)
-                self._fortschritt(f"{a.bytes / 1e6:.0f} MB gelesen, {uebertragen / 1e6:.1f} MB übertragen")
+                self._fortschritt(f"{a.bytes / 1e6:.0f} MB gelesen, {uebertragen / 1e6:.1f} MB übertragen",
+                                  0.05 + 0.9 * min(0.99, a.bytes / erwartet) if erwartet else None)
         finally:
             await asyncio.to_thread(shutil.rmtree, zwischen, True)
         kennung = datetime.fromtimestamp(beginn).strftime("%Y%m%d-%H%M%S")
@@ -645,6 +651,7 @@ class Sicherung:
         roh = json.dumps(v, ensure_ascii=False, separators=(",", ":")).encode()
         teile = [roh[i:i + BLOCK] for i in range(0, len(roh), BLOCK)]
         summen = [hashlib.sha256(t).hexdigest() for t in teile]
+        self._fortschritt("Verzeichnis übertragen", 0.96)
         uebertragen += await self._schicken(ziel, dict(zip(summen, teile)))
         await self._frage(ziel, aktion="abschluss", id=kennung, verzeichnis=summen)
         erg = {**{k: v[k] for k in KOPF}, "ziel": ziel, "uebertragen": uebertragen, "dauer_s": round(time.time() - beginn, 1),
@@ -668,11 +675,12 @@ class Sicherung:
             raise VerbundFehler("ungültige Kennung")
         kopf = (await self._frage(ziel, aktion="holen", id=kennung)).get("sicherung") or {}
         lager = _ordner(self.basis / "bloecke")
-        geholt = 0
+        geholt, zaehler = 0, {"fertig": 0, "gesamt": 0}
 
         async def holen(summen: list[str]):
             nonlocal geholt
             offen = [s for s in dict.fromkeys(summen) if not (lager / s).is_file()]
+            zaehler["gesamt"] += len(offen)
             while offen:
                 antwort = (await self._frage(ziel, aktion="holen", summen=offen[:500])).get("bloecke") or {}
                 if not any(s in antwort for s in offen[:500]):
@@ -688,15 +696,20 @@ class Sicherung:
                             n += len(gepackt)
                     return n
                 geholt += await asyncio.to_thread(ablegen)
+                zaehler["fertig"] += sum(1 for s in offen if s in antwort)
                 offen = [s for s in offen if s not in antwort]
-                self._fortschritt(f"{geholt / 1e6:.1f} MB zurückgeholt")
+                # Das Verzeichnis (erste Runde) ist klein – der Balken zählt erst die Blöcke der Dateien
+                self._fortschritt(f"{geholt / 1e6:.1f} MB zurückgeholt",
+                                  0.8 * zaehler["fertig"] / zaehler["gesamt"] if dateien else 0.02)
+        dateien = False
         summen = _summen(kopf.get("verzeichnis"), VERZEICHNIS_MAX // BLOCK)
         await holen(summen)
         v = verzeichnis_lesen(b"".join(_entpacken((lager / s).read_bytes(), s) for s in summen))
         if shutil.disk_usage(self.basis).free < 2 * int(v.get("bytes") or 0) + 500 * 1024 ** 2:
             raise VerbundFehler("Zu wenig freier Platz, um die Sicherung zurückzuholen", 507)
+        dateien, zaehler["fertig"], zaehler["gesamt"] = True, 0, 0
         await holen([b for e in v["eintraege"] for b in e.get("b", ())])
-        self._fortschritt("wird zusammengesetzt")
+        self._fortschritt("wird zusammengesetzt", 0.82)
         await asyncio.to_thread(self._zusammensetzen, v, lager, ordner)
         return v
 
@@ -729,7 +742,7 @@ class Sicherung:
         ziel, beginn = ziel or self.cfg.sicherung.ziel, time.time()
         try:
             v = await self._zurueckholen(ziel, id, self.basis / "probe")
-            self._fortschritt("wird geprüft")
+            self._fortschritt("wird geprüft", 0.9)
             schritte = await asyncio.to_thread(pruefen, self.basis / "probe", v)
         finally:
             await asyncio.to_thread(self._aufraeumen, "probe", "bloecke")
@@ -750,7 +763,7 @@ class Sicherung:
             v = await self._zurueckholen(ziel, id, self.basis / "neu")
             if _version(v.get("version")) > _version(self.version):
                 raise VerbundFehler(f"Die Sicherung stammt von Version {v.get('version')}, hier läuft {self.version} – erst aktualisieren")
-            self._fortschritt("wird geprüft")
+            self._fortschritt("wird geprüft", 0.9)
             schlecht = [s for s in await asyncio.to_thread(pruefen, self.basis / "neu", v) if not s["ok"]]
             if schlecht:
                 raise VerbundFehler("Sicherung unbrauchbar – " + "; ".join(f"{s['was']}: {s['text']}" for s in schlecht))
@@ -761,7 +774,7 @@ class Sicherung:
         auftrag = {"id": v["id"], "ziel": ziel, "ts": beginn, "konfiguration": bool(konfiguration),
                    "erinnerungen": v.get("erinnerungen"), "sicherung_ts": v.get("ts"), "vorher": time.strftime("vorher-%Y%m%d-%H%M%S")}
         _json_schreiben(self.basis / "auftrag.json", auftrag)
-        self._fortschritt("Neustart")
+        self._fortschritt("Neustart", 1.0)
         log.warning("Sicherung %s ist geprüft – Neustart zum Wiederherstellen", v["id"])
         self.neustart()
         return auftrag
