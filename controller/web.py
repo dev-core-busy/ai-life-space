@@ -333,6 +333,9 @@ def create_app(controller) -> FastAPI:
             await ws.send_json(fuer_gast(daten) if gast else daten)
         try:
             while True:
+                if controller.beendet:            # Controller beendet sich: vor dem Schließen der Datenbanken gehen
+                    await ws.close(code=1012)     # „Dienst startet neu“ – die Seite verbindet sich von selbst wieder
+                    break
                 if controller.dialog_nr != gesendet:
                     gesendet = controller.dialog_nr
                     await senden({"dialog": controller.live_dialog()})

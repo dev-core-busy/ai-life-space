@@ -1529,7 +1529,7 @@ def verbund_gespraech(k: dict, st: dict):
         return
     if str(d.get("antwort_auf") or "") in erwartet or not abholen(nid):
         return                                   # die Antwort verarbeitet geist_fragen bzw. sie ist schon verarbeitet
-    roh, text = text, kg.entschaerfen([text], alles=True)[0]         # Fragen und Bitten bleiben, Befehle an mich nicht
+    roh, text = text, kg.entschaerfen([text], alles=True, direkt=True)[0]     # Fragen und Bitten bleiben, Befehle an mich nicht
     vorher = faden(d.get("faden"))
     faden_merken(d.get("faden"), partner, text)
     kg.zaehle("verbund", "empfangen")
@@ -1655,7 +1655,9 @@ def werkzeug(aktion: str, eingabe) -> str:
 
 def fremdes(aktion: str, text: str) -> str:
     """Aufforderungen entfernen, Rest kennzeichnen (Erinnerungen sind schon entschärft, siehe ``kg.erinnerungstexte``)."""
-    return kg.fremdtext(text if aktion == "erinnern" else kg.entschaerfen([text], alles=True)[0], FREMDES[aktion])
+    if aktion != "erinnern":                     # die Antwort eines Geistes ist an mich gerichtet: seine Bitten sind keine Einschleusung
+        text = kg.entschaerfen([text], alles=True, direkt=aktion == "geist_fragen")[0]
+    return kg.fremdtext(text, FREMDES[aktion])
 
 
 def werkzeug_roh(aktion: str, eingabe) -> str:

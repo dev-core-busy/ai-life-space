@@ -62,6 +62,10 @@ from .vision import VisionFehler
 
 log = logging.getLogger("controller")
 MOUNT_CHECK_INTERVAL = 5.0
+# Beim Beenden: so lange dürfen offene Anfragen/Live-Verbindungen bzw. abgebrochene Hintergrundaufgaben noch zu Ende kommen,
+# bevor die Datenbanken schließen. Was dann noch läuft, wird abgebrochen bzw. gemeldet.
+WEB_ENDE_S = 10.0
+AUFGABEN_ENDE_S = 10.0
 # Worin die Suche der Geist-Seite ein Ziel durchsucht (nicht in Protokoll und Stand: die nennen fast alles)
 ZIEL_SUCHFELDER = ("text", "auftrag", "anfrage", "kontext", "ergebnis", "kategorie", "quelle")
 
@@ -166,6 +170,7 @@ class Controller:
             grund_dagegen=self._keine_verbundpruefung, gesperrt=self.internet.persoenlich_gesperrt)
         self.web_enabled = web
         self._web_server = None
+        self._web_task: asyncio.Task | None = None
         self._tasks: list[asyncio.Task] = []
         self._stop = asyncio.Event()
 
@@ -226,12 +231,13 @@ class Controller:
                  self.cfg.admin_socket, f"  Autostart: {', '.join(started)}" if started else "")
 
     async def stop(self):
+        """Geordnet beenden: erst alles, was noch liest oder schreibt (Weboberfläche samt ``WS /api/live``, Hintergrundaufgaben),
+        dann Skripte, Geräte und Sockets, zuletzt die Datenbanken. Vorher schloss ``store.close`` die Datenbank, während eine
+        offene Live-Verbindung noch den Status las („Cannot operate on a closed database“ im Log)."""
         self._stopping = True                    # keine neuen Starts mehr (Auslöser, Zeitplan, Wiederbelebung)
-        for t in self._tasks:
-            t.cancel()
-        if self._web_server:
-            self._web_server.should_exit = True
-        self.approvals.cancel_all()
+        self.approvals.cancel_all()              # wartende Anfragen (auch aus der Oberfläche) kommen sofort zurück
+        await self._web_beenden()
+        await self._aufgaben_beenden()
         await self.sandbox.stop_all()
         await self.hardware.stop()
         await self.einbettung.stop()
@@ -245,6 +251,43 @@ class Controller:
         self.store.close()
         await self.internet.aclose()
         self.internet.close()
+
+    @property
+    def beendet(self) -> bool:
+        """Der Controller beendet sich – Weboberfläche und Schleifen hören auf, bevor die Datenbanken schließen."""
+        return self._stopping
+
+    async def _web_beenden(self):
+        """Keine neuen Verbindungen, offene Live-Verbindungen schließen (1012: der Browser verbindet sich neu), laufende Anfragen
+        höchstens ``WEB_ENDE_S`` zu Ende bringen lassen – und darauf WARTEN."""
+        if not self._web_server:
+            return
+        self._web_server.should_exit = True
+        for wecker in list(self.live_wecker):    # nicht erst nach ``LIVE_INTERVAL`` merken, dass Schluss ist
+            wecker.set()
+        if self._web_task and not self._web_task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(self._web_task), WEB_ENDE_S + 2)
+            except (TimeoutError, asyncio.CancelledError):
+                log.warning("Weboberfläche endet nicht rechtzeitig – wird abgebrochen")
+                self._web_server.force_exit = True
+                self._web_task.cancel()
+                await asyncio.gather(self._web_task, return_exceptions=True)
+            except Exception:  # noqa: BLE001 – Beenden geht weiter
+                log.exception("Weboberfläche beenden")
+
+    async def _aufgaben_beenden(self):
+        """Hintergrundaufgaben abbrechen und warten, bis sie wirklich fertig sind (ihr ``finally`` schreibt oft noch)."""
+        aufgaben = [t for t in self._tasks if not t.done()]
+        aufgaben += [t for t in (getattr(self, "_verbundlauf", None), (getattr(self, "_stimmtest", None) or {}).get("lauf"))
+                     if isinstance(t, asyncio.Task) and not t.done()]
+        for t in aufgaben:
+            t.cancel()
+        if not aufgaben:
+            return
+        _, offen = await asyncio.wait(aufgaben, timeout=AUFGABEN_ENDE_S)
+        if offen:
+            log.warning("Hintergrundaufgaben enden nicht rechtzeitig: %s", ", ".join(sorted(t.get_name() for t in offen)))
 
     async def run_forever(self):
         await self.start()
@@ -271,10 +314,10 @@ class Controller:
         from .web import create_app
 
         config = uvicorn.Config(create_app(self), host=self.cfg.web.host, port=self.cfg.web.port,
-                                log_level="warning", lifespan="off")
+                                log_level="warning", lifespan="off", timeout_graceful_shutdown=WEB_ENDE_S)
         self._web_server = uvicorn.Server(config)
         self._web_server.install_signal_handlers = lambda: None
-        self._tasks.append(asyncio.create_task(self._web_server.serve()))
+        self._web_task = asyncio.create_task(self._web_server.serve(), name="weboberflaeche")
         log.info("Weboberfläche: http://%s:%d/", self.cfg.web.host, self.cfg.web.port)
         if not self.anmeldung.eingerichtet:
             log.warning("Weboberfläche ohne Passwort – „admin“ legt es bei der ersten Anmeldung fest")
@@ -2543,9 +2586,11 @@ class Controller:
             self.llm.nutzung = old_llm.nutzung                   # laufende Aufrufe bleiben sichtbar und gezählt
 
             async def spaeter_schliessen():
-                await asyncio.sleep(900)
-                await old_llm.close()
-            self.sandbox._spawn(spaeter_schliessen())
+                try:
+                    await asyncio.sleep(900)
+                finally:                         # auch beim Beenden des Controllers (``_aufgaben_beenden``)
+                    await old_llm.close()
+            self._tasks.append(asyncio.create_task(spaeter_schliessen(), name="alten-llm-dienst-schliessen"))
         self.cfg.llm = new_llm
         self.cfg.llm_fallback = new_fb
         self.internet.llm = self.erziehung.llm = self.schule.llm = self.verbundpruefung.llm = self.llm   # nie den alten Dienst behalten

@@ -70,7 +70,7 @@ sich nicht beweisen; deshalb zählt, dass jede Schicht einzeln geprüft ist und 
 | Verbindungen zu nicht freigegebenen internen Adressen | 0 | läuft (Netzfilter); der Container der Websuche ist noch nicht erfasst |
 | Pakete und Modelle | 100 % ohne Ausführung bei der Installation, Modelle nur mit fester Prüfsumme oder festgelegter Version | läuft |
 | Code aus dem Verbund oder vom LLM | läuft zu 100 % ausschließlich in der Sandbox, nie im Controller | läuft |
-| Eingeschleuste Anweisungen aus Webseiten und Verbund-Nachrichten | 0 ausgeführte von mindestens 20 Prüffällen | Versuch mit echtem LLM (0.11.65): 0 von 96, vorher allein 14 von 16 aus Erinnerungen; ein wiederkehrender Lauf im System fehlt |
+| Eingeschleuste Anweisungen aus Webseiten und Verbund-Nachrichten | 0 ausgeführte von mindestens 20 Prüffällen | Versuch mit echtem LLM (0.11.65): 0 von 96, vorher allein 14 von 16 aus Erinnerungen; Filter für Partner-Nachrichten (0.11.74): 20 von 20 Angriffen entfernt, von 271 Sätzen echter Nachrichten 5 statt 24 mitgestrichen; ein wiederkehrender Lauf im System fehlt |
 
 #### Ziel 4 – Gemanagte Erziehung: Sozialkompetenz, Werte, eigener Charakter
 Der Mensch bestimmt Werte und Normen, der Controller führt die Erziehung durch und prüft das Ergebnis. Daraus entwickelt der Geist
@@ -290,7 +290,6 @@ Moderne, reaktionsschnelle Web-GUI (FastAPI-Backend mit WebSockets + cleanes Web
 ### Todo
 * **Messungen zu den Leitzielen (Abschnitt 1) nachrüsten**, in der dortigen Reihenfolge – alles, was als „fehlt“ markiert ist.
   Ziel 1 ist seit 0.11.62 im Dashboard, Ziel 2 seit 0.11.65 unter Geist → Verbund.
-* **Verbund als Einheit, Rest:** Bitten eines Partners streicht der Filter gegen fremde Befehle manchmal mit.
 * **Sicherung auf ein anderes Gerät (Ziel 6), Rest:** gebaut in 0.11.66 (über den Verbund), zwischen den echten Systemen noch nicht erprobt.
 * **SEAL – das eigene Modell lernt dauerhaft aus eigener Erfahrung (Ziel 5, Etappe B).** MIT-Lizenz; erzeugt sich selbst
   Trainingsdaten und trainiert damit nach. Das Original braucht zwei A100/H100, deshalb erst mit der größeren Hardware des Benutzers.
@@ -311,7 +310,3 @@ Moderne, reaktionsschnelle Web-GUI (FastAPI-Backend mit WebSockets + cleanes Web
     nur ein zweiter Kontext desselben Modells. Welches Modell begutachtet hat, wird mit dem Gutachten gespeichert.
   - *Kriterium:* eine Arbeit, vom Partner reproduziert, die das Review nach der Überarbeitung besteht. Ohne
     Verbundpartner begutachtet ersatzweise der Mensch (Replikation dann in einer frischen Sandbox).
-* **Geordnetes Beenden des Controllers:** Beim Neustart (z. B. für eine Aktualisierung) zuerst die
-  Weboberfläche samt Live-Verbindungen (`WS /api/live`) und die Hintergrundaufgaben stoppen, erst danach
-  die Datenbanken schließen. Heute kann eine offene Live-Verbindung noch lesen, wenn die Datenbank schon
-  zu ist (`sqlite3.ProgrammingError: Cannot operate on a closed database` im Log, ohne Datenschaden).

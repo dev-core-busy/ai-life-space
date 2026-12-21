@@ -25,7 +25,7 @@ SCHLUESSEL = "a" * 64
 def ohne_pruefendes_llm(monkeypatch):
     """Das Entfernen von Aufforderungen braucht ein LLM – geprüft in ``test_einschleusung.py``."""
     from lifespace import kognition
-    monkeypatch.setattr(kognition, "entschaerfen", lambda texte, alles=False: list(texte))
+    monkeypatch.setattr(kognition, "entschaerfen", lambda texte, alles=False, direkt=False: list(texte))
 
 
 class Installation:
