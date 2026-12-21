@@ -21,18 +21,37 @@ class Nutzung:
     def __init__(self):
         self._laufend: list[dict] = []
         self._zuletzt: dict | None = None
+        self._belegt: dict[str, list] = {}      # Art → [laufende Aufrufe, seit (monotonic), Summe in s]
 
     @contextmanager
-    def lauf(self, wer: str | None, was: str = ""):
-        """``wer``: Skriptname (ohne Zusatz nach „@“) oder Teil des Controllers."""
+    def lauf(self, wer: str | None, was: str = "", art: str | None = None):
+        """``wer``: Skriptname (ohne Zusatz nach „@“) oder Teil des Controllers. ``art``: zählt die Zeit, in der
+        mindestens ein Aufruf dieser Art läuft (gleichzeitige nur einmal), für ``belegt_s``."""
         eintrag = {"wer": kurz((wer or "Controller").split("@")[0], 40), "was": was, "seit": time.time()}
         self._laufend.append(eintrag)
+        if art:
+            b = self._belegt.setdefault(art, [0, 0.0, 0.0])
+            if not b[0]:
+                b[1] = time.monotonic()
+            b[0] += 1
         try:
             yield
         finally:
             # nach Identität entfernen: zwei gleichzeitige Aufrufe können gleich aussehen
             self._laufend = [e for e in self._laufend if e is not eintrag]
             self._zuletzt = {**eintrag, "ende": time.time()}
+            if art:
+                b = self._belegt[art]
+                b[0] -= 1
+                if not b[0]:
+                    b[2] += time.monotonic() - b[1]
+
+    def belegt_s(self, art: str) -> float:
+        """Sekunden, in denen mindestens ein Aufruf der Art lief – laufende eingerechnet, stetig steigend."""
+        b = self._belegt.get(art)
+        if not b:
+            return 0.0
+        return b[2] + (time.monotonic() - b[1] if b[0] else 0.0)
 
     @property
     def anzahl(self) -> int:

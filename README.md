@@ -161,6 +161,9 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **CPU-Auslastung im Dashboard (0.11.68):** Statt der Netzlaufwerk-Kachel zeigt das Dashboard die CPU der letzten
+  30 Minuten: gesamt, davon die Skripte des Geistes, und wie viel Zeit der Geist auf das Sprachmodell wartet („denkt“ –
+  das rechnet der LLM-Server, nicht dieser Rechner). Gemessen alle 15 s, nur im Arbeitsspeicher.
 - **Ortszeit und Skript-Limits (0.11.67):** Der Container läuft in UTC; jetzt gilt überall die Zeitzone, die der Browser
   meldet – in Logs, Prompts, Stundenregeln und in jeder Sandbox. Die Grenzen für Skripte (Arbeitsspeicher, Rechenzeit,
   Prozesse, Dateigröße, Priorität und die Höchstzahl selbst entwickelter Skripte) sind einstellbar unter

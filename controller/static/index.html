@@ -197,10 +197,10 @@
     .untermenue button.active { box-shadow: inset 0 -3px 0 var(--accent); }
     #p-dialog #chat { height: calc(100dvh - 418px) !important; }   /* Kopfzeile mehrzeilig, Untermenü als Leiste */
   }
-  :root { --series-1: #257de0; --series-2: #f47230; --st-gut: #1f8a4c; --st-warn: #b7791f; --st-krit: #c0392b; --st-leer: #9aa3af; }
-  :root[data-theme="dark"] { --series-1: #338ced; --series-2: #e76624; --st-gut: #0aac23; --st-warn: #d28e05; --st-krit: #eb6263; --st-leer: #6b7280; }
+  :root { --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --st-gut: #1f8a4c; --st-warn: #b7791f; --st-krit: #c0392b; --st-leer: #9aa3af; }
+  :root[data-theme="dark"] { --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --st-gut: #0aac23; --st-warn: #d28e05; --st-krit: #eb6263; --st-leer: #6b7280; }
   @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) { --series-1: #338ced; --series-2: #e76624; --st-gut: #0aac23; --st-warn: #d28e05; --st-krit: #eb6263; --st-leer: #6b7280; }
+    :root:not([data-theme="light"]) { --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --st-gut: #0aac23; --st-warn: #d28e05; --st-krit: #eb6263; --st-leer: #6b7280; }
   }
   .viz-hero { display: grid; grid-template-columns: 260px 1fr; gap: 20px; align-items: center; }
   .viz-zahl { font-size: 44px; font-weight: 700; line-height: 1; }
@@ -263,6 +263,9 @@
   .card, .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
   .card .label { color: var(--muted); font-size: 12px; }
   .card .value { font-size: 15px; font-weight: 600; margin-top: 2px; overflow-wrap: anywhere; }
+  .card.breit { grid-column: span 2; }
+  @media (max-width: 560px) { .card.breit { grid-column: auto; } }
+  #c-cpu-chart { margin-top: 6px; }
   .panel { margin-bottom: 16px; }
   .panel h2 { font-size: 14px; margin: 0 0 10px; }
   table { width: 100%; border-collapse: collapse; }
@@ -383,7 +386,12 @@
       <div class="card"><div class="label">LLM</div><div class="value" id="c-llm">–</div></div>
       <div class="card"><div class="label">LLM-Verbrauch heute</div><div class="value" id="c-usage">–</div></div>
       <div class="card"><div class="label">Skripte aktiv</div><div class="value" id="c-running">–</div></div>
-      <div class="card"><div class="label">Netzlaufwerk</div><div class="value" id="c-mount">–</div></div>
+      <div class="card breit" id="c-cpu-karte"><div class="label">CPU-Auslastung <span class="muted">– letzte 30 min</span>
+        <span class="info" title="gesamt: CPU der ganzen Installation (Controller, Hilfsprozesse, Skripte) in Prozent aller verfügbaren Kerne.
+Geist: davon die Skripte in der Sandbox – der Geist und alles, was er selbst entwickelt hat.
+denkt: Anteil der Zeit, in der mindestens ein Skript auf eine Antwort des Sprachmodells wartet. Das Denken rechnet der LLM-Server, deshalb kostet es hier kaum CPU.
+Gemessen alle 15 s, nur im Arbeitsspeicher – nach einem Neustart beginnt die Linie neu.">ⓘ</span></div>
+        <div class="value" id="c-cpu">–</div><div class="viz-chart" id="c-cpu-chart"></div><div class="muted" id="c-cpu-top" style="font-size:12px"></div></div>
       <div class="card"><div class="label">Sicherung auf anderem Gerät</div><div class="value" id="c-sicherung">–</div></div>
     </div>
     <div class="panel" id="p-bewusstsein">
@@ -1412,9 +1420,7 @@ function renderStatus() {
     + (s.llm.default_gestoert_bis ? `<div class="muted" style="font-weight:400;font-size:12px">Default nicht erreichbar</div>` : "");
   const d = s.llm.usage.day; $("#c-usage").textContent = `${d.requests} Anfragen · ${d.tokens.toLocaleString("de-DE")} Tokens`;
   $("#c-running").textContent = `${s.scripts.filter(x => x.running).length} von ${s.scripts.length}`;
-  const m = s.netzlaufwerk;
-  $("#c-mount").innerHTML = !m.aktiv ? '<span class="badge">nicht verwendet</span>'
-    : m.eingehaengt ? `<span class="badge ok">eingehängt</span>` : `<span class="badge err">fehlt</span>`;
+  cpuKarte(s.auslastung);
   sicherungKarte(s.sicherung);
   $("#sperre").hidden = !s.skripte_gesperrt; $("#sperre").textContent = s.skripte_gesperrt || "";
   const nurSelbst = $("#nur-selbst").checked;
@@ -1639,6 +1645,29 @@ $("#sb-save").onclick = async () => {
     loadConfig("sandbox");
 };
 
+// CPU-Auslastung und wie beschäftigt der Geist ist (Messung im Controller alle 15 s)
+const CPU = {letzt: null};
+const prozent = v => v == null ? "–" : `${(+v).toLocaleString("de-DE", {maximumFractionDigits: v < 10 ? 1 : 0})} %`;
+function cpuKarte(a) {
+  if (!a) return;
+  const r = Array.isArray(a.reihe) ? a.reihe : [], l = r[r.length - 1];
+  $("#c-cpu").innerHTML = !l ? '<span class="muted" style="font-weight:400">erste Messung läuft …</span>'
+    : `${prozent(l[1])} <span class="muted" style="font-weight:400;font-size:12px">· Geist ${prozent(l[2])} · denkt ${prozent(l[3])} der Zeit</span>`;
+  $("#c-cpu-top").textContent = (a.top || []).length
+    ? `am meisten: ${a.top.map(([n, v]) => `${n} ${prozent(v)}`).join(", ")} · ${a.kerne} Kerne${a.quelle === "rechner" ? " (ganzer Rechner)" : ""}`
+    : `${a.kerne} Kerne${a.quelle === "rechner" ? " (ganzer Rechner)" : ""}`;
+  // nur bei neuem Messpunkt neu zeichnen – sonst verschwindet alle 2 s der Tooltip unter der Maus
+  const stand = `${l ? l[0] : 0}:${$("#c-cpu-chart").clientWidth}`;
+  if (stand === CPU.letzt) return;
+  CPU.letzt = stand;
+  const serie = i => r.filter(p => typeof p[i] === "number").map(p => [p[0], p[i]]);
+  linien($("#c-cpu-chart"), [{name: "gesamt", farbe: "var(--series-1)", punkte: serie(1)},
+                             {name: "Geist", farbe: "var(--series-2)", punkte: serie(2)},
+                             {name: "denkt", farbe: "var(--series-3)", punkte: serie(3)}],
+         {min: 0, max: 100, hoch: 110, fmt: prozent,
+          zeit: ts => new Date(ts * 1000).toLocaleTimeString("de-DE", {hour: "2-digit", minute: "2-digit"})});
+}
+
 // Sicherung auf ein anderes Gerät
 const SI = {laeuft: "", uhr: 0};
 const vorZeit = ts => { const m = Math.max(0, Date.now() / 1000 - ts) / 60; return m < 90 ? `vor ${Math.round(m)} min` : m < 2880 ? `vor ${Math.round(m / 60)} h` : `vor ${Math.round(m / 1440)} Tagen`; };
@@ -1844,6 +1873,7 @@ function linien(el, serien, opt = {}) {
   const pad = (y1 - y0) * 0.08; if (opt.min == null) y0 -= pad; if (opt.max == null) y1 += pad;
   const x = t => L + (t1 === t0 ? (W - L - R) / 2 : (t - t0) / (t1 - t0) * (W - L - R));
   const y = v => T + (1 - (v - y0) / (y1 - y0)) * (H - T - B);
+  const zf = opt.zeit || zeitFmt;
   const fmt = opt.fmt || (v => (Math.abs(v) >= 1000 ? Math.round(v).toLocaleString("de-DE") : (+v.toFixed(3)).toString()));
   let svg = `<svg viewBox="0 0 ${W} ${H}" height="${H}">`;
   for (let i = 0; i <= 2; i++) {
@@ -1851,7 +1881,7 @@ function linien(el, serien, opt = {}) {
     svg += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)" stroke-width="1"/>`
          + `<text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${fmt(v)}</text>`;
   }
-  svg += `<text x="${L}" y="${H - 6}">${zeitFmt(t0)}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${zeitFmt(t1)}</text>`;
+  svg += `<text x="${L}" y="${H - 6}">${zf(t0)}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${zf(t1)}</text>`;
   if (opt.ref != null) svg += `<line x1="${L}" x2="${W - R}" y1="${y(opt.ref)}" y2="${y(opt.ref)}" stroke="var(--muted)" stroke-width="1" stroke-dasharray="4 4"/>`
        + `<text x="${W - R - 4}" y="${y(opt.ref) - 4}" text-anchor="end">${esc(opt.refName || "")}</text>`;
   // Endbeschriftungen: nach Höhe sortieren und mindestens 12 px auseinanderschieben
@@ -1878,7 +1908,7 @@ function linien(el, serien, opt = {}) {
     });
     const px = x(zeilen[0][1][0]);
     kreuz.setAttribute("x1", px); kreuz.setAttribute("x2", px); kreuz.setAttribute("visibility", "visible");
-    tip(ev, `<b>${zeitFmt(zeilen[0][1][0])}</b>` + zeilen.map(([s, p]) =>
+    tip(ev, `<b>${zf(zeilen[0][1][0])}</b>` + zeilen.map(([s, p]) =>
       `<div><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${s.farbe};margin-right:5px"></i>${esc(s.name)}: ${fmt(p[1])}</div>`).join(""));
   };
   flaeche.onmouseleave = () => { kreuz.setAttribute("visibility", "hidden"); tip(null); };

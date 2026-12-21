@@ -1,0 +1,171 @@
+"""CPU-Auslastung und wie stark der Geist beschäftigt ist – für die Kachel auf dem Dashboard.
+
+Gemessen alle ``INTERVALL_S`` und nur im Arbeitsspeicher (``FENSTER_S``):
+
+- ``gesamt``: CPU der ganzen Installation in Prozent aller verfügbaren Kerne. Im Container aus der eigenen cgroup
+  (``cpu.stat``, enthält Controller, Hilfsprozesse und alle Skripte), sonst aus ``/proc/stat`` (ganzer Rechner).
+- ``geist``: davon die Skripte in der Sandbox (Prozessbäume der gestarteten Skripte und Probeläufe), gleiche Einheit.
+- ``denkt``: Anteil der Zeit, in der mindestens ein LLM-Aufruf eines Skripts lief. Das Denken selbst rechnet der
+  LLM-Server; auf diesem Rechner kostet es kaum CPU – deshalb eine eigene Linie.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import time
+from collections import deque
+from pathlib import Path
+
+log = logging.getLogger(__name__)
+
+INTERVALL_S = 15
+FENSTER_S = 1800
+TOP_MAX = 3
+TICK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+
+
+def kerne(cgroup: Path | None = None) -> float:
+    """Verfügbare Kerne: Kontingent der cgroup (``cpu.max``), sonst die erlaubten CPUs dieses Prozesses."""
+    try:
+        n = float(len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        n = float(os.cpu_count() or 1)
+    if cgroup:
+        try:
+            quote, periode = (cgroup / "cpu.max").read_text().split()[:2]
+            if quote != "max":
+                n = min(n, int(quote) / int(periode))
+        except (OSError, ValueError):
+            pass
+    return max(n, 0.01)
+
+
+def eigene_cgroup(proc: Path = Path("/proc"), wurzel: Path = Path("/sys/fs/cgroup")) -> Path | None:
+    """Die cgroup des Containers – nur wenn sie dem Controller allein gehört (eigener cgroup-Namensraum: Pfad „/“).
+    Außerhalb eines Containers wäre es die Sitzung des Benutzers mit allem, was er sonst laufen hat."""
+    try:
+        for zeile in (proc / "self" / "cgroup").read_text().splitlines():
+            if zeile.startswith("0::") and zeile[3:].strip() == "/" and (wurzel / "cpu.stat").is_file():
+                return wurzel
+    except OSError:
+        pass
+    return None
+
+
+def cpu_zeit(cgroup: Path | None, proc: Path = Path("/proc")) -> tuple[float, float | None]:
+    """(belegte CPU-Sekunden, Kapazität in CPU-Sekunden oder None = aus der Uhrzeit rechnen)."""
+    if cgroup:
+        for zeile in (cgroup / "cpu.stat").read_text().splitlines():
+            if zeile.startswith("usage_usec "):
+                return int(zeile.split()[1]) / 1e6, None
+    felder = [int(x) for x in (proc / "stat").read_text().splitlines()[0].split()[1:9]]
+    leerlauf = felder[3] + felder[4]                        # idle + iowait
+    return (sum(felder) - leerlauf) / TICK, sum(felder) / TICK
+
+
+def prozesse(proc: Path = Path("/proc")) -> dict[int, tuple[int, float]]:
+    """PID → (Eltern-PID, CPU-Sekunden einschließlich beendeter, abgewarteter Kinder)."""
+    out = {}
+    for d in proc.iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            rest = (d / "stat").read_text().rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            continue                                        # inzwischen beendet
+        out[int(d.name)] = (int(rest[1]), sum(int(x) for x in rest[11:15]) / TICK)
+    return out
+
+
+def je_wurzel(tabelle: dict[int, tuple[int, float]], wurzeln: dict[int, str]) -> dict[tuple[str, int], float]:
+    """CPU-Sekunden je Prozessbaum (Name, Wurzel-PID). Beendete Kinder stecken in den Werten ihrer Eltern."""
+    zuordnung: dict[int, int | None] = {}
+
+    def wurzel(pid: int) -> int | None:
+        weg = []
+        while pid not in zuordnung:
+            if pid in wurzeln:
+                zuordnung[pid] = pid
+                break
+            weg.append(pid)
+            eltern = tabelle.get(pid)
+            if not eltern or eltern[0] <= 1 or len(weg) > 64:
+                zuordnung[pid] = None
+                break
+            pid = eltern[0]
+        for p in weg:
+            zuordnung[p] = zuordnung[pid]
+        return zuordnung[pid]
+
+    summe: dict[tuple[str, int], float] = {}
+    for pid, (_, sek) in tabelle.items():
+        w = wurzel(pid)
+        if w is not None:
+            schluessel = (wurzeln[w], w)
+            summe[schluessel] = summe.get(schluessel, 0.0) + sek
+    return summe
+
+
+class Auslastung:
+    def __init__(self, wurzeln, nutzung, proc: Path = Path("/proc"), cgroup: Path | None | bool = True):
+        """``wurzeln()``: PID → Skriptname der laufenden Skripte; ``nutzung()``: die ``Nutzung`` des LLM-Dienstes
+        (als Aufruf, weil der Dienst bei geänderter Konfiguration neu entsteht)."""
+        self._wurzeln = wurzeln
+        self._nutzung = nutzung
+        self.proc = proc
+        self.cgroup = eigene_cgroup(proc) if cgroup is True else (cgroup or None)
+        self.kerne = kerne(self.cgroup)
+        self.reihe: deque = deque(maxlen=FENSTER_S // INTERVALL_S + 1)
+        self.top: list = []
+        self._vorher: dict | None = None
+
+    def messen(self, wurzeln: dict | None = None, nutzung=None) -> dict | None:
+        """Ein Messpunkt gegen den vorigen Stand (der erste setzt nur den Ausgangswert). ``wurzeln``/``nutzung``
+        holt ``schleife`` vorab im Ereignis-Thread – die Skriptliste ändert sich dort."""
+        wurzeln = self._wurzeln() if wurzeln is None else wurzeln
+        nutzung = self._nutzung() if nutzung is None else nutzung
+        jetzt = {"t": time.monotonic(), "cpu": cpu_zeit(self.cgroup, self.proc),
+                 "skripte": je_wurzel(prozesse(self.proc), wurzeln), "nutzung": nutzung, "denkt": nutzung.belegt_s("geist")}
+        vorher = self._vorher
+        self._vorher = jetzt
+        if not vorher:
+            return None
+        dt = jetzt["t"] - vorher["t"]
+        if dt <= 0:
+            return None
+        (b1, k1), (b0, k0) = jetzt["cpu"], vorher["cpu"]
+        kapazitaet = (k1 - k0) if k1 is not None and k0 is not None else dt * self.kerne
+        if kapazitaet <= 0:
+            return None
+        anteil = lambda sek: max(0.0, min(100.0, sek / kapazitaet * 100))        # noqa: E731
+        # nur Bäume, die es in beiden Ständen gibt: Ein beendetes Skript nimmt seine Zeit mit
+        je_skript: dict[str, float] = {}
+        for k, sek in jetzt["skripte"].items():
+            if k in vorher["skripte"]:
+                je_skript[k[0]] = je_skript.get(k[0], 0.0) + max(0.0, sek - vorher["skripte"][k])
+        denkt = jetzt["denkt"] - vorher["denkt"] if jetzt["nutzung"] is vorher["nutzung"] else None
+        gesamt = anteil(b1 - b0)
+        punkt = {"ts": time.time(), "gesamt": gesamt, "geist": min(gesamt, anteil(sum(je_skript.values()))),
+                 "denkt": max(0.0, min(100.0, denkt / dt * 100)) if denkt is not None else None}
+        self.reihe.append(punkt)
+        self.top = sorted(((name, anteil(sek)) for name, sek in je_skript.items() if sek > 0),
+                          key=lambda x: -x[1])[:TOP_MAX]
+        return punkt
+
+    def stand(self) -> dict:
+        """Für den Status: Reihe als [ts, gesamt, geist, denkt] mit einer Nachkommastelle (klein, alle 2 s gesendet)."""
+        r1 = lambda v: None if v is None else round(v, 1)          # noqa: E731
+        return {"kerne": round(self.kerne, 2), "quelle": "container" if self.cgroup else "rechner",
+                "intervall_s": INTERVALL_S,
+                "reihe": [[round(p["ts"]), r1(p["gesamt"]), r1(p["geist"]), r1(p["denkt"])] for p in self.reihe],
+                "top": [[name, r1(v)] for name, v in self.top]}
+
+    async def schleife(self):
+        while True:
+            try:
+                await asyncio.to_thread(self.messen, dict(self._wurzeln()), self._nutzung())
+            except Exception:  # noqa: BLE001 – Messung darf den Controller nie stören
+                log.exception("CPU-Auslastung")
+            await asyncio.sleep(INTERVALL_S)

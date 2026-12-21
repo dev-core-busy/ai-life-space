@@ -22,6 +22,7 @@ from . import HOME, ROOT, __version__, netz, settings, zeitzone
 from .abgleich import GELOESCHT, GESICHT, Abgleich
 from .anmeldung import Anmeldung
 from .approvals import ApprovalManager
+from .auslastung import Auslastung
 from .audit import Audit
 from .config import Config
 from .cron import naechster as naechster_lauf
@@ -91,6 +92,7 @@ class Controller:
         self.pause_datei = cfg.data_dir / "pause.json"
         self.pause = self._lade_pause()
         self.sandbox = SandboxManager(cfg, start_guard=self._start_block)
+        self.auslastung = Auslastung(self._skript_wurzeln, lambda: self.llm.nutzung)
         self.git = LifeSpaceGit(cfg.git_dir, cfg.life_space_dir)
         self.store = Store(cfg.data_dir / "lifespace.sqlite")
         self.vorgaben = Vorgaben(self.store)
@@ -198,6 +200,7 @@ class Controller:
         self._tasks.append(asyncio.create_task(self.updater.loop(), name="aktualisierung"))
         self._tasks.append(asyncio.create_task(self._dauerbetrieb(), name="dauerbetrieb"))
         self._tasks.append(asyncio.create_task(self._messreihen(), name="messreihen"))
+        self._tasks.append(asyncio.create_task(self.auslastung.schleife(), name="auslastung"))
         self._tasks.append(asyncio.create_task(self._vorgaben_pruefen(), name="vorgaben-pruefen"))
         self._tasks.append(asyncio.create_task(self._selbstkenntnis(), name="selbstkenntnis"))
         self._tasks.append(asyncio.create_task(self.entwicklung.schleife(), name="entwicklung"))
@@ -1273,7 +1276,7 @@ class Controller:
         kennung = (ctx.conn, ctx.request_id)
         lauf = asyncio.ensure_future(self.llm.chat(
             params.get("messages"), params.get("tools"), params.get("max_tokens"), on_delta if stream else None,
-            vorrang=vorrang, wer=ctx.script, denken=denken, sofort=sofort, genau=params.get("genau") is True,
+            vorrang=vorrang, wer=ctx.script, denken=denken, sofort=sofort, genau=params.get("genau") is True, skript=True,
             anteil=self.werkstatt.llm_anteil(ctx.script)))
         self._llm_laufend[kennung] = lauf
         try:
@@ -1796,6 +1799,7 @@ class Controller:
             "llm": self.llm.status(),
             "internet": self.internet.kurzstatus(),
             "netzlaufwerk": self.mount.status(),
+            "auslastung": self.auslastung.stand(),
             "skripte_gesperrt": self._start_block(),
             "hardware": self.hardware.status(),
             "gespraech": self._gespraechsstand(),
@@ -1806,6 +1810,12 @@ class Controller:
             "freigabe_aktiv": self.cfg.freigabe.aktiv,
             "scripts": self._scripts_view(),
         }
+
+    def _skript_wurzeln(self) -> dict[int, str]:
+        """PID → Skript für die CPU-Messung: laufende Skripte und Probeläufe (Werkstatt, Selbstoptimierung)."""
+        out = {run.proc.pid: name for name, run in list(self.sandbox.runs.items()) if run.running}
+        out.update({pid: str(k).split("@")[0] for pid, k in list(self.sandbox.probes.items())})
+        return out
 
     def _scripts_view(self) -> list[dict]:
         """Skriptliste mit Startart (dauerhaft, Zeitplan, Ereignis, nur von Hand) und Herkunft
@@ -2498,6 +2508,7 @@ class Controller:
             old_llm = self.llm
             self.llm = LLMService(new_llm, new_fb)
             self.llm.limiter._events = old_llm.limiter._events  # Verbrauch bleibt erhalten
+            self.llm.nutzung = old_llm.nutzung                   # laufende Aufrufe bleiben sichtbar und gezählt
 
             async def spaeter_schliessen():
                 await asyncio.sleep(900)

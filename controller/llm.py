@@ -770,17 +770,19 @@ class LLMService:
 
     async def chat(self, messages, tools=None, max_tokens=None, on_delta: OnDelta = None, *,
                    vorrang: bool = False, wer: str | None = None, denken: bool | None = None,
-                   sofort: bool = False, anteil: float | None = None, genau: bool = False) -> dict:
+                   sofort: bool = False, anteil: float | None = None, genau: bool = False,
+                   skript: bool = False) -> dict:
         """``vorrang``: ein Mensch wartet auf das Ergebnis – darf die für Gespräche reservierten Limits nutzen.
         ``wer``: Aufrufer für die Anzeige in der Kopfzeile. ``denken=False``: ohne stilles Nachdenken antworten
         (Gespräch: erster Satz nach 0,2 statt 4 s). ``sofort``: Ein Mensch wartet JETZT – Hintergrundarbeit tritt
         zurück (beginnt später, auf einem belegten Server wird sie angehalten und danach wiederholt). ``anteil``: so viel
-        der Limits darf dieser Hintergrundaufruf nutzen (Standard ``HINTERGRUND_ANTEIL``). ``genau``: Temperatur 0."""
+        der Limits darf dieser Hintergrundaufruf nutzen (Standard ``HINTERGRUND_ANTEIL``). ``genau``: Temperatur 0.
+        ``skript``: Aufruf eines Skripts (des Geistes) – zählt für die Anzeige, wie viel Zeit der Geist mit Denken verbringt."""
         if not self.cfg.aktiv:
             raise LLMError("Das LLM ist abgeschaltet (Schalter in der Kopfzeile der Oberfläche)")
         messages = validate_messages(messages)
         tools = validate_tools(tools)
-        with self.nutzung.lauf(wer, "im Gespräch" if vorrang else ""):
+        with self.nutzung.lauf(wer, "im Gespräch" if vorrang else "", art="geist" if skript else None):
             args = (messages, tools, max_tokens, on_delta, vorrang, denken, anteil)
             marke = GENAU.set(genau)
             try:
