@@ -941,9 +941,9 @@ def test_altes_im_verlauf_traegt_sein_alter(g):
 
 def test_ansagen_gehoeren_zum_gespraech(g):
     """Live: „Bitte bestätige per Ja oder Nein“ kam aus dem Lautsprecher, sein „ja“ wurde als Spielstart verstanden."""
-    g.ansage_merken({"von": "waechter", "data": {"text": "Soll ich das ausschalten?", "ansage": True}})
-    g.ansage_merken({"von": g.ICH, "data": {"text": "eigene – schon gemerkt", "ansage": True}})
-    g.ansage_merken({"von": "waechter", "data": {"text": "eine gewöhnliche Antwort"}})
+    g.ansage_merken({"topic": "lautsprecher.ansage", "von": "waechter", "data": {"text": "Soll ich das ausschalten?"}})
+    g.ansage_merken({"topic": "lautsprecher.ansage", "von": g.ICH, "data": {"text": "eigene – schon gemerkt"}})
+    g.ansage_merken({"topic": "lautsprecher.ansage", "von": "waechter", "data": {"text": "  "}})
     assert [m["content"] for m in g.verlauf_lesen()] == ["Soll ich das ausschalten?"]
 
 

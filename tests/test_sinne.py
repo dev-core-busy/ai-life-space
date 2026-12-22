@@ -296,7 +296,8 @@ def test_sdk_sagen_und_vision_melden_klare_fehler(ctl):
     assert lifespace.vision.aehnlichkeit([1, 0], [1, 0]) == 1.0
 
 
-def test_gesprochenes_steht_auch_im_dialog(ctl, monkeypatch):
+def test_ansagen_stehen_nicht_im_dialog(ctl, monkeypatch):
+    """Benutzer, 22.12.: Der Dialog ist das Gespräch zwischen Mensch und Geist – Lautsprecher-Ansagen gehören nicht hinein."""
     rc = ctl(lautsprecher=LautsprecherConfig(aktiv=True, quelle="sim"), tts=TTSConfig(aktiv=True))
     c = rc.controller
 
@@ -310,12 +311,54 @@ def test_gesprochenes_steht_auch_im_dialog(ctl, monkeypatch):
     ansage = "Hallo, ich habe heute etwas Neues gelernt. Und das ist der zweite Satz."
     c._gespraech = {"stand": "denkt", "text": "Frage", "seit": time.time()}
     assert lifespace.lautsprecher.sagen(ansage)["gesprochen"]
-    (d,) = gezeigt(ansage)                                      # genau einmal, obwohl zwei Sätze
-    assert d["kanal"] == "sprache" and d["an"] == "mensch" and d["ansage"] is True
+    assert not gezeigt(ansage)
+    gemeldet = [e for e in c.events.recent if e["topic"] == "lautsprecher.ansage" and e["data"]["text"] == ansage]
+    assert len(gemeldet) == 1                                   # genau einmal, obwohl zwei Sätze
     assert c._gespraech                                         # die eigentliche Antwort steht noch aus
     lifespace.lautsprecher.sagen("Steht schon im Chat, nur gesprochen.", dialog=False)
     assert not gezeigt("Steht schon im Chat, nur gesprochen.")
+    assert not [e for e in c.events.recent if e["topic"] == "lautsprecher.ansage" and "Steht schon" in e["data"]["text"]]
     assert not lifespace.lautsprecher.sagen("🙂")["gesprochen"] and not gezeigt("🙂")    # nichts zu hören
+    # alte Ansagen (bis 0.11.76 im Dialog, ältere Skripte) werden weder gespeichert noch beim Start behalten
+    rc.run(c.events.publish("dialog.antwort", {"text": "Alte Ansage", "an": "mensch", "ansage": True}, von="geist"))
+    assert not gezeigt("Alte Ansage")
+    c.store.dialog_add({"topic": "dialog.antwort", "ts": time.time(), "data": {"text": "Alte Ansage", "ansage": True}})
+    assert c.store.dialog_ansagen_entfernen() == 1 and not gezeigt("Alte Ansage")
+
+
+def test_dialog_wird_bei_lautsprecher_vorgelesen(ctl, monkeypatch):
+    """Benutzer, 22.12.: Im Dialog wird genau dann gesprochen, wenn der Lautsprecher an ist – nicht nur geschrieben."""
+    rc = ctl(lautsprecher=LautsprecherConfig(aktiv=True, quelle="sim"), tts=TTSConfig(aktiv=True))
+    c = rc.controller
+    gesagt = []
+
+    async def sagen(text, script, *a, **kw):
+        gesagt.append(text)
+        return {"gesprochen": True}
+    monkeypatch.setattr(c.hardware, "sagen", sagen)
+
+    def gezeigt(text):
+        return [e["data"] for e in c.store.dialog() if e["topic"] == "dialog.antwort" and e["data"].get("text") == text]
+
+    def senden(**d):
+        rc.run(c.events.publish("dialog.antwort", {"an": "mensch", "anteil_geist": None, **d}, von="geist"))
+    senden(text="Ich habe ein Vorhaben abgeschlossen.", rueckmeldung=True)
+    senden(text="Selbst Satz für Satz gesprochen.", vorlesen=False)
+    senden(text="Schon zu hören gewesen.", vorgelesen=True)
+    senden(text="Gesprochene Antwort.", kanal="sprache")
+    senden(text="Prüfantwort", an="pruefstand")
+    for _ in range(50):
+        if gesagt:
+            break
+        time.sleep(0.05)
+    time.sleep(0.1)
+    assert gesagt == ["Ich habe ein Vorhaben abgeschlossen."]
+    assert gezeigt("Ich habe ein Vorhaben abgeschlossen.")[0]["vorgelesen"] is True
+    assert "vorgelesen" not in gezeigt("Selbst Satz für Satz gesprochen.")[0]
+    c.cfg.hardware.lautsprecher.aktiv = False                  # Lautsprecher aus: nur geschrieben
+    senden(text="Nur zu lesen.")
+    time.sleep(0.1)
+    assert gesagt == ["Ich habe ein Vorhaben abgeschlossen."] and "vorgelesen" not in gezeigt("Nur zu lesen.")[0]
 
 
 def test_personen_verwalten_und_anwesenheit_zaehlt_fuer_freigaben(ctl):
@@ -966,11 +1009,11 @@ def test_werkzeug_sprechen_spricht_wirklich_oder_nennt_grund(geist, monkeypatch)
     monkeypatch.setattr(g.lifespace.lautsprecher, "sagen", kaputt)
     g.im_auftrag["person"] = "mensch"                          # im Gespräch: die Antwort selbst steht ja im Chat
     assert g.werkzeug("sprechen", {"text": "Hallo"}) == "NICHT gesprochen – Lautsprecher ist nicht aktiviert"
-    g.im_auftrag["person"] = None                              # von selbst gesagt: dann wenigstens als Text
+    g.im_auftrag["person"] = None                              # auch von selbst gesagt: nie als Ersatz in den Dialog
     gezeigt = []
-    monkeypatch.setattr(g.lifespace.events, "publish", lambda t, d: gezeigt.append((t, d["text"], d["an"])))
-    assert "steht aber im Dialog" in g.werkzeug("sprechen", {"text": "Hallo"})
-    assert gezeigt == [("dialog.antwort", "Hallo", "mensch")]
+    monkeypatch.setattr(g.lifespace.events, "publish", lambda t, d: gezeigt.append(t))
+    assert g.werkzeug("sprechen", {"text": "Hallo"}) == "NICHT gesprochen – Lautsprecher ist nicht aktiviert"
+    assert gezeigt == []
     assert "sprechen" in g.DIALOG_AKTIONEN and "sprechen" in g.ZIEL_AKTIONEN
 
 

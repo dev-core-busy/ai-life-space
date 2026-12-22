@@ -161,6 +161,11 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Der Dialog ist nur das Gespräch (0.11.77):** Was Skripte von sich aus über den Lautsprecher sagen, steht nicht mehr im
+  Dialog (Ereignis `lautsprecher.ansage`, zu sehen unter Logs); alte Ansagen entfernt der Controller beim Start. Ist der
+  Lautsprecher an, wird jede Nachricht an den Menschen im Dialog auch gesprochen – Antworten des Geistes wie bisher Satz für
+  Satz, Rückmeldungen, Nachträge und Freigabefragen liest der Controller vor. Selbst gesetzte Ziele und der Unterricht ohne
+  Menschen sprechen gar nicht mehr; laut sagen dürfen nur Aufträge des Menschen.
 - **Volle Breite und eigene Anordnung (0.11.76):** Der Knopf ⤢ im Menü schaltet alle Seiten auf volle Fensterbreite (ohne Rand
   links und rechts). Kacheln, Container und Diagramme des Dashboards lassen sich am Griff oben in der Mitte verschieben (Maus,
   Finger oder Pfeiltasten). Anordnung und Breite speichert der Controller – jeder Browser zeigt dasselbe, und im Verbund gilt die
@@ -279,9 +284,7 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   erreichen nur öffentliche Adressen – auch nicht über Weiterleitungen oder umgebogene Namen. Benutzt das eigene Netz intern
   öffentliche Adressen, gehört es unter Konfiguration → Internet in die zusätzlich gesperrten Netze; Ausnahmen setzt nur der
   Mensch.
-- **Gesprochenes auch im Dialog (0.11.46):** Was ein Skript über den Lautsprecher sagt, zeigt der Controller auch als Text
-  im Dialog, sobald es zu hören ist (`lifespace.lautsprecher.sagen(text, dialog=False)`, wenn das Skript den Text dort
-  schon selbst zeigt). Selbst gesetzte Ziele melden sich höchstens zweimal. Scheitert dieselbe Paketinstallation
+- **Paketfehlschläge (0.11.46):** Scheitert dieselbe Paketinstallation
   zweimal, lehnt der Controller sie für Skripte 24 Stunden ab (bis zum Neustart) und nennt den Grund in einem Satz; von
   Hand geht sie weiter. Hängt ein Meilenstein an diesem Paket, wird sofort umgeplant. Unterbrochene Zielrunden gehen mit
   den schon verbrauchten Schritten weiter. Dass das System Gesichter wiedererkennt, steht jetzt in seinen Möglichkeiten.

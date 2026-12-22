@@ -176,6 +176,7 @@ class Controller:
         self._web_server = None
         self._web_task: asyncio.Task | None = None
         self._tasks: list[asyncio.Task] = []
+        self._vorlesen: asyncio.Queue[str] = asyncio.Queue(maxsize=self.VORLESEN_MAX)
         self._stop = asyncio.Event()
 
     # -- Lebenszyklus -------------------------------------------------------
@@ -201,12 +202,18 @@ class Controller:
         if self.mount.enabled:
             self._tasks.append(asyncio.create_task(self._watch_mount(), name="mount-watch"))
         self._tasks.append(asyncio.create_task(self._scheduler(), name="zeitplan"))
+        self._tasks.append(asyncio.create_task(self._vorlesen_schleife(), name="vorlesen"))
         self._tasks.append(asyncio.create_task(self.lernstaende_aufraeumen(), name="lernstaende-aufraeumen"))
         try:
             if n := self.store.ep_zusammenlegen(SHARED):
                 log.info("Gedächtnis: %d gleichlautende Erinnerungen zusammengelegt, die älteren sind im Archiv", n)
         except Exception:  # noqa: BLE001 – Aufräumen darf den Start nie verhindern
             log.exception("Gleichlautende Erinnerungen zusammenlegen")
+        try:
+            if n := self.store.dialog_ansagen_entfernen():
+                log.info("Dialog: %d Lautsprecher-Ansagen entfernt (gehören nicht ins Gespräch)", n)
+        except Exception:  # noqa: BLE001
+            log.exception("Ansagen aus dem Dialog entfernen")
         self._tasks.append(asyncio.create_task(self.updater.loop(), name="aktualisierung"))
         self._tasks.append(asyncio.create_task(self._dauerbetrieb(), name="dauerbetrieb"))
         self._tasks.append(asyncio.create_task(self._messreihen(), name="messreihen"))
@@ -375,6 +382,32 @@ class Controller:
             return
         self._live_melden()
 
+    VORLESEN_MAX = 20          # so viele Nachrichten warten höchstens aufs Vorlesen – mehr fallen still weg
+
+    def _vorzulesen(self, d: dict) -> bool:
+        """Nachricht im Dialog an einen Menschen, die noch niemand gesprochen hat, bei eingeschaltetem Lautsprecher:
+        einreihen. Der Geist spricht seine Antworten selbst Satz für Satz (``kanal``/``vorgelesen``, ``vorlesen: false``);
+        alles andere – Rückmeldungen, Nachträge, Freigabefragen – liest der Controller vor."""
+        text = str(d.get("text") or "").strip()
+        if (not text or d.get("an") in kognition.INTERNE_PARTNER or d.get("kanal") == "sprache" or d.get("vorgelesen")
+                or d.get("vorlesen") is False or not self.hardware.kann_sprechen()):
+            return False
+        try:
+            self._vorlesen.put_nowait(text[:20000])
+        except asyncio.QueueFull:
+            return False
+        return True
+
+    async def _vorlesen_schleife(self):
+        while True:
+            text = await self._vorlesen.get()
+            try:
+                await self.hardware.sagen(text, "dialog", prioritaet=2, warten=True)
+            except HardwareError as exc:
+                log.info("Vorlesen nicht möglich: %s", exc)
+            except Exception:  # noqa: BLE001 – die Schleife darf nicht sterben
+                log.exception("Vorlesen")
+
     def _gespraechsstand(self) -> dict | None:
         g = self._gespraech
         return g if g and time.time() - g["seit"] < self.GESPRAECH_ANZEIGE_S[g["stand"]] else None
@@ -395,6 +428,9 @@ class Controller:
             await self.hardware.unterbrechen()       # schreibt der Mensch dazwischen, ist das auch ein Einwurf
         # Erzieher und Schule haben eigene Verläufe (Tabellen erziehung, schule_pruefung) – nie im Dialog
         intern = bool({"erzieher", "schule"} & {d.get("von"), d.get("an")})
+        intern = intern or bool(d.get("ansage"))     # Ansagen (ältere Skripte): kein Gespräch, nicht in den Dialog
+        if event["topic"] == "dialog.antwort" and not intern and self._vorzulesen(d):
+            d["vorgelesen"] = True                   # Lautsprecher an → jede Nachricht an den Menschen ist auch zu hören
         if event["topic"] in ("dialog.eingabe", "dialog.antwort") and not intern:
             try:
                 self.store.dialog_add(event, self.cfg.data_dir / "dialog-bilder")
@@ -848,17 +884,16 @@ class Controller:
         return await self._hw_sagen(ctx, {**params, "dialog": False})      # Probe aus der Oberfläche
 
     async def _hw_sagen(self, ctx, params):
-        """Text sprechen. Was ein Skript laut sagt, steht auch im Dialog – sobald es zu hören ist; ``dialog: false``,
-        wenn das Skript den Text dort schon selbst zeigt (gesprochene Antworten des Geistes)."""
+        """Text sprechen. Der Dialog ist das Gespräch zwischen Mensch und Geist: Was ein Skript von sich aus laut sagt,
+        steht dort NIE (Benutzer, 22.12.), sondern geht als Ereignis ``lautsprecher.ansage`` hinaus – sobald es zu
+        hören ist (Logs, Gesprächsverlauf des Geistes). ``dialog: false``: Teil einer Antwort im Dialog, kein Ereignis."""
         self._mark(ctx, "Lautsprecher")
         text = str(params.get("text") or "").strip()
         if not text:
             raise RpcError(protocol.INVALID_PARAMS, "text fehlt")
 
         async def zeigen():
-            await self.events.publish("dialog.antwort", {
-                "text": text[:20000], "an": "mensch", "auf": "", "anteil_geist": None, "kanal": "sprache",
-                "ansage": True, "bilder": []}, von=ctx.script)
+            await self.events.publish("lautsprecher.ansage", {"text": text[:20000]}, von=ctx.script)
         try:
             return await self.hardware.sagen(text[:20000], ctx.script or "web", int(params.get("prioritaet", 3)),
                                              bool(params.get("warten", True)),

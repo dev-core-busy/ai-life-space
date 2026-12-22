@@ -300,20 +300,15 @@ def sprechen(text: str) -> bool:
 
 
 def laut_sagen(text: str) -> str:
-    """Werkzeug: Text wirklich über den Lautsprecher sprechen – Ergebnis mit Grund bei Fehlschlag. Im Dialog zeigt
-    ihn der Controller; war nichts zu hören, schreibe ich ihn (außerhalb eines Gesprächs) selbst hinein."""
+    """Werkzeug: Text wirklich über den Lautsprecher sprechen – Ergebnis mit Grund bei Fehlschlag. Gesprochenes steht
+    NICHT im Dialog (der ist nur das Gespräch mit dem Menschen); der Controller meldet es als ``lautsprecher.ansage``."""
     text = text.strip()
     if not text:
         return "Nichts zu sprechen (leerer Text)"
     try:
         r = lifespace.lautsprecher.sagen(text, prioritaet=2, warten=True, timeout=300)
     except lifespace.LifespaceError as exc:
-        if im_auftrag.get("person"):
-            return f"NICHT gesprochen – {exc.message}"
-        lifespace.events.publish("dialog.antwort", {"text": text, "an": "mensch", "auf": "", "anteil_geist": None,
-                                                    "ansage": True, "bilder": []})
-        verlauf_merken([{"role": "assistant", "content": text[:VERLAUF_TEXT]}])
-        return f"NICHT gesprochen – {exc.message}; der Text steht aber im Dialog"
+        return f"NICHT gesprochen – {exc.message}"
     if not r.get("gesprochen"):
         return "NICHT gesprochen – nach dem Entfernen von Formatierung blieb kein Text übrig"
     stimme["zuletzt"] = time.time()
@@ -395,8 +390,8 @@ def lern_werkzeuge(wer: str, daten: dict) -> tuple[str | None, set | None]:
     """Schulprüfung: nur das eigene Gedächtnis – nicht nachschlagen. Unterricht und Rückmeldung: Gelerntes ablegen."""
     if wer == "schule" and isinstance(daten.get("pruefung"), dict) or wer == "pruefstand" and daten.get("wissensfrage"):
         return PRUEFUNG_WERKZEUGE, {"erinnern"}
-    if wer in ("erzieher", "schule"):
-        return DIALOG_WERKZEUGE + MERKEN_WERKZEUG, DIALOG_AKTIONEN | {"merken"}
+    if wer in ("erzieher", "schule"):          # (ohne „sprechen“: niemand im Raum, der Unterricht läuft im Text)
+        return UNTERRICHT_WERKZEUGE + MERKEN_WERKZEUG, DIALOG_AKTIONEN - {"sprechen"} | {"merken"}
     return None, None
 
 
@@ -956,7 +951,7 @@ def ansage_merken(ev: dict):
     """Was ich (oder eines meiner Skripte) von mir aus laut gesagt habe, gehört ins Gespräch: Live fragte ich „Bitte bestätige per Ja
     oder Nein“, er sagte „ja“ – und ich eröffnete eine Go-Partie."""
     d = ev.get("data") if isinstance(ev.get("data"), dict) else {}
-    if d.get("ansage") is True and isinstance(d.get("text"), str) and d["text"].strip() and ev.get("von") != ICH:
+    if isinstance(d.get("text"), str) and d["text"].strip() and ev.get("von") != ICH:
         verlauf_merken([{"role": "assistant", "content": d["text"].strip()[:VERLAUF_TEXT]}])
 
 
@@ -1107,6 +1102,8 @@ def _dialog(k: dict, st: dict):
     antwort_senden({"text": antwort, "an": wer, "auf": text, "anteil_geist": anteil, "auf_ts": k.get("eingang"),
                     **({"kanal": "sprache"} if gesprochen else {}),
                     **({"vorgelesen": True} if vortrag and vortrag.zu_hoeren() else {}),
+                    # (selbst Satz für Satz gesprochen – oder unterbrochen: der Controller liest sie nicht noch einmal vor)
+                    **({"vorlesen": False} if vortrag and vortrag.gesprochen else {}),
                     **({"unterbrochen": True} if vortrag and vortrag.unterbrochen else {}),
                     **({"stoerung": True} if antwort.startswith("(Ich kann gerade nicht denken") else {})})
     gemalt = "".join(f"\n[Leinwand „{g['titel']}“ gezeichnet, id {g['id']}]" for g in gezeichnet)
@@ -1606,7 +1603,10 @@ def verbund_gespraech(k: dict, st: dict):
 
 
 # --------------------------------------------------------------------------- Ziele (ReAct)
-WERKZEUGE = """Werkzeuge (genau eines je Schritt):
+SPRECHEN_WERKZEUG = """- sprechen: meinem Menschen etwas laut sagen (nur zu hören, steht NICHT im Dialog), eingabe = Text. Kurz und in
+  einfachen Worten, mit Namen statt „Supervisor“, ohne Fehlermeldungen und Fachwörter
+"""
+WERKZEUGE_VORLAGE = """Werkzeuge (genau eines je Schritt):
 - suchen: Websuche, eingabe = Suchbegriff
 - lesen: Webseite lesen, eingabe = URL
 - erinnern: im eigenen Gedächtnis suchen, eingabe = Stichworte
@@ -1616,10 +1616,7 @@ WERKZEUGE = """Werkzeuge (genau eines je Schritt):
 - bild_ansehen: Bild aus dem Internet laden und ansehen, eingabe = {"url": …, "frage": "was soll ich darauf erkennen"}
 - kamera_foto: Foto der angeschlossenen Kamera aufnehmen und ansehen, eingabe = Frage an das Bild
 - kamera_analyse: Kamerabild ohne LLM auswerten – Personen und Gesichter mit Boxen [x, y, b, h] als JSON, eingabe = leer
-- sprechen: meinem Menschen etwas laut sagen (erscheint auch als Text im Dialog), eingabe = Text. Kurz und in einfachen
-  Worten, mit Namen statt „Supervisor“, ohne Fehlermeldungen und Fachwörter. Um Hilfe nur EINMAL bitten und nur, wenn
-  kein eigener Weg bleibt – dann sagen, wofür ich sie brauche und was genau zu tun ist
-- faehigkeit_lernen: neue Fähigkeit (Python-Funktion, darf Netz, LLM und Pakete nutzen) lernen lassen, wartet auf das
+{sprechen}- faehigkeit_lernen: neue Fähigkeit (Python-Funktion, darf Netz, LLM und Pakete nutzen) lernen lassen, wartet auf das
   Ergebnis; eingabe = Beschreibung – oder {"beschreibung": …, "verbessern": "name"}, um eine vorhandene zu verfeinern
 - paket_installieren: Python-Paket installieren (für Fähigkeiten und Skripte), eingabe = Paketname, z. B. "python-chess"
 - skript_anlegen: eigenes neues Skript (dauerhafte Aufgabe, eigenes Modul) entwickeln und starten,
@@ -1628,6 +1625,18 @@ WERKZEUGE = """Werkzeuge (genau eines je Schritt):
 Nichts vorschnell für unmöglich erklären: Fehlt ein Weg, lerne eine Fähigkeit, installiere ein Paket oder lege ein
 Skript an. Es gelten nur die Grenzen des Controllers (gesperrte Seiten, LLM-Kontingent) – erfinde keine eigenen.
 „erreicht“ ist ein Ziel erst, wenn ein echter Werkzeugschritt es belegt; das wird unabhängig geprüft."""
+WERKZEUGE = WERKZEUGE_VORLAGE.replace("{sprechen}", SPRECHEN_WERKZEUG)
+
+
+def darf_sprechen(z: dict) -> bool:
+    """Laut sprechen dürfen nur Ziele, die der Mensch gesetzt hat (Benutzer, 22.12.: ein eigenes Vorhaben sprach nachts
+    viermal eine erfundene „Live-Demo“ in den leeren Raum). Was ein eigenes Ziel dem Menschen sagen muss, geht als
+    Rückmeldung in den Dialog."""
+    return z.get("quelle") in ("mensch", "admin")
+
+
+def ziel_werkzeuge(z: dict) -> str:
+    return WERKZEUGE if darf_sprechen(z) else WERKZEUGE_VORLAGE.replace("{sprechen}", "")
 
 
 URL_RE = re.compile(r"https?://[^\s'\"<>()\]}]+")
@@ -2322,6 +2331,8 @@ def werkzeug_zeile(name: str, beschreibung: str, angaben: dict) -> str:
 DIALOG_WERKZEUGE = "\n".join(werkzeug_zeile(n, *w) for n, w in GESPRAECH_WERKZEUGE.items()) \
     + "\n- antworten: nichts (mehr) zu tun – jetzt antworten"
 DIALOG_AKTIONEN = set(GESPRAECH_WERKZEUGE)
+UNTERRICHT_WERKZEUGE = "\n".join(werkzeug_zeile(n, *w) for n, w in GESPRAECH_WERKZEUGE.items() if n != "sprechen") \
+    + "\n- antworten: nichts (mehr) zu tun – jetzt antworten"
 
 
 def werkzeug_schema(name: str, beschreibung: str, angaben: dict) -> dict:
@@ -2551,7 +2562,6 @@ ZIEL_AKTIONEN = ("suchen", "lesen", "erinnern", "merken", "faehigkeit", "bild_su
                  "kamera_analyse", "sprechen",
                  "faehigkeit_lernen", "paket_installieren", "skript_anlegen", "geist_fragen", "geist_wissen",
                  "wissen_uebernehmen", "fertig")
-SPRECHEN_JE_ZIEL = 2      # so oft spricht ein selbst gesetztes Ziel (über alle Runden) – sonst Dauerdurchsagen
 MERKEN_FREI = 2           # so oft darf ein Ziel je Runde etwas merken, ohne dass es einen Schritt kostet
 ZIEL_RUNDEN = 3           # ohne „fertig“ nach so vielen Runden gilt ein Ziel als gescheitert …
 BONUS_RUNDEN = 2          # … außer die letzte Runde brachte messbar Neues: dann bis zu so viele Zusatzrunden
@@ -2670,7 +2680,7 @@ def ziel_verfolgen(k: dict, st: dict):
                      f"Meilensteine:\n{vorhaben_text}\n" if vorhaben_text else "")
                   + (f"Gesprächszusammenhang, aus dem das Ziel stammt:\n{kontext[:KONTEXT_ZEICHEN]}\n" if kontext else "")
                   + (f"Erfolgskriterium: {str(z['erfolgskriterium'])[:300]}\n" if z.get("erfolgskriterium") else "")
-                  + f"\n{WERKZEUGE}\n" + (f"{vw}\n" if (vw := verbund_werkzeuge()) else "")
+                  + f"\n{ziel_werkzeuge(z)}\n" + (f"{vw}\n" if (vw := verbund_werkzeuge()) else "")
                   + (f"{mb}\n" if (mb := kg.moeglichkeiten_block(kurz=True)) else "")
                   + f"Vorhandene Fähigkeiten: {', '.join(f.get('name', '') for f in faehigkeiten) or 'keine'}\n\n"
                   + (f"{neuversuch[:2000]}\nNutze das Neue – wiederhole nicht, was schon gescheitert ist.\n\n"
@@ -2716,6 +2726,11 @@ def ziel_verfolgen(k: dict, st: dict):
             fertig = True
             z["gewissheit"] = plan.get("gewissheit")
             break
+        if aktion == "sprechen" and not darf_sprechen(z):
+            kg.zaehle("ziele", "sprechen_gesperrt")
+            protokoll.append("(sprechen gibt es nur für Aufträge meines Menschen – Ergebnisse gehören in „fertig“; "
+                             "kostet keinen Schritt)")
+            continue
         if aktion == "merken":
             gemerkt += 1
             if gemerkt > MERKEN_FREI:
@@ -2725,13 +2740,6 @@ def ziel_verfolgen(k: dict, st: dict):
                 continue
         else:
             schritte += 1
-        if aktion == "sprechen" and z.get("quelle") not in ("mensch", "admin"):
-            gesprochen = int(zahl(z.get("gesprochen"), 0))
-            if gesprochen >= SPRECHEN_JE_ZIEL:
-                protokoll.append(f"{schritte}. sprechen gesperrt: zu diesem Ziel habe ich mich schon {gesprochen}× gemeldet – "
-                                 "geh einen eigenen Weg oder schließe mit „fertig“ ab")
-                continue
-            z["gesprochen"] = gesprochen + 1
         beobachtung = werkzeug(aktion, plan.get("eingabe"))
         kern = str(beobachtung).strip()[:120]
         if aktion != "merken" and kern and not LEER.match(kern) and kern not in bekannt:
@@ -3207,7 +3215,7 @@ def main():
     global gespraech, nachher
     gespraech, nachher = queue.Queue(), queue.Queue()
     lifespace.events.subscribe("gespraech.unterbrochen", ins_wort_gefallen)
-    lifespace.events.subscribe("dialog.antwort", ansage_merken)
+    lifespace.events.subscribe("lautsprecher.ansage", ansage_merken)
     verlauf_aufbauen()
     for schleife in (gespraech_schleife, nachher_schleife):
         threading.Thread(target=schleife, name=schleife.__name__, daemon=True).start()

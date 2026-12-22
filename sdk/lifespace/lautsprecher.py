@@ -28,8 +28,9 @@ def sagen(text: str, prioritaet: int = 3, warten: bool = True, timeout: float | 
     ``warten``: erst zurückkehren, wenn alles gesprochen ist. Während der Ausgabe hört das Mikrofon
     nicht auf mich (keine Rückkopplung) – fällt mir aber jemand ins Wort, verstumme ich und im Ergebnis steht
     ``unterbrochen``. ``sitzung``: Kennung einer Antwort, die Satz für Satz in mehreren Aufrufen kommt
-    (``warten=False``; danach ``ausgesprochen(sitzung)``). Das Gesagte erscheint auch als Text im Dialog der Oberfläche; ``dialog=False``
-    nur, wenn das Skript denselben Text dort selbst zeigt (``dialog.antwort``)."""
+    (``warten=False``; danach ``ausgesprochen(sitzung)``). Das Gesagte steht NICHT im Dialog (der ist das Gespräch zwischen
+    Mensch und Geist); der Controller meldet es als Ereignis ``lautsprecher.ansage``. ``dialog=False``: Teil einer Antwort,
+    die im Dialog steht (``dialog.antwort``) – dann ohne dieses Ereignis."""
     return default_client().call("lautsprecher.sagen", {"text": text, "prioritaet": prioritaet,
                                                         "warten": warten, "dialog": dialog,
                                                         **({"sitzung": sitzung} if sitzung else {})}, timeout)

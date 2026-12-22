@@ -707,6 +707,13 @@ class Store:
                     (bilder / name).unlink(missing_ok=True)
         return True
 
+    def dialog_ansagen_entfernen(self) -> int:
+        """Lautsprecher-Ansagen von Skripten standen bis 0.11.76 im Dialog – sie sind kein Gespräch (Benutzer, 22.12.).
+        Beim Start entfernen; Ansagen haben keine Bilder."""
+        with self._lock:
+            return self._db.execute("DELETE FROM dialog WHERE topic = 'dialog.antwort' AND json_valid(daten) "
+                                    "AND json_extract(daten, '$.ansage') = 1").rowcount
+
     @staticmethod
     def dialog_ordnen(eintraege: list[dict]) -> list[dict]:
         """Für die Anzeige: Jede Antwort steht unter ihrer Frage, die Paare nach dem Zeitpunkt der Frage – auch wenn die

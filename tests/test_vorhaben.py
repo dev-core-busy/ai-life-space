@@ -208,13 +208,12 @@ def test_aussichtsloses_paket_fuehrt_sofort_zum_umplanen(monkeypatch):
     assert not g.paket_im_ziel("chess", {"text": "python-chess installieren"}) and not g.paket_im_ziel("", {"text": "x"})
 
 
-def test_eigenes_ziel_spricht_nur_begrenzt(monkeypatch):
+def test_eigenes_ziel_spricht_nie(monkeypatch):
     plaene = [{"aktion": "sprechen", "eingabe": "Hilfe!"}] * 8
     g, mem, k, st, _, aufrufe = geist_vorbereiten(monkeypatch, plaene, max_schritte=4)
     g.ziel_verfolgen(k, st)
     g.ziel_verfolgen(k, st)                                            # auch über Runden hinweg
-    assert aufrufe == ["sprechen"] * g.SPRECHEN_JE_ZIEL
-    assert any("sprechen gesperrt" in p for p in mem.get("ziel:t1", geteilt=True)["protokoll"])
+    assert aufrufe == []
 
 
 # --------------------------------------------------------------------------- Neugier
@@ -343,3 +342,26 @@ def test_archiviertes_vorhaben_wird_nicht_neu_geplant(monkeypatch):
     mem.set("archiv:vorhaben:a", {"text": text}, geteilt=True)
     mem.set("archiv:vorhaben:kaputt", "x", geteilt=True)
     assert not n.vorhaben_neu_genug(text) and n.vorhaben_neu_genug("Sternbilder am Abendhimmel bestimmen")
+
+
+def test_eigene_ziele_sprechen_nicht(monkeypatch):
+    """Benutzer, 22.12.: Ein eigenes Vorhaben sprach nachts viermal eine erfundene „Live-Demo“ in den leeren Raum."""
+    plaene = [{"aktion": "sprechen", "eingabe": "Live-Demo aktiv: Kontext-Score 0,85"},
+              {"aktion": "suchen", "eingabe": "Wolken"},
+              {"aktion": "fertig", "eingabe": "Cumulus, Stratus, Cirrus", "erreicht": True}]
+    g, mem, k, st, prompts, aufrufe = geist_vorbereiten(monkeypatch, plaene, max_schritte=2)
+    g.ziel_verfolgen(k, st)
+    assert aufrufe == ["suchen"] and mem.get("ziel:t1", geteilt=True)["status"] == "erreicht"
+    assert "- sprechen:" not in prompts[0] and "sprechen gibt es nur für Aufträge meines Menschen" in prompts[1]
+    assert "- sprechen:" in g.ziel_werkzeuge({"quelle": "mensch"}) and "{sprechen}" not in g.ziel_werkzeuge({})
+    w, akt = g.lern_werkzeuge("erzieher", {})                          # Unterricht: niemand im Raum
+    assert "- sprechen:" not in w and "sprechen" not in akt and "- suchen:" in w
+
+
+def test_auftrag_des_menschen_darf_sprechen(monkeypatch):
+    plaene = [{"aktion": "sprechen", "eingabe": "Es ist acht Uhr."},
+              {"aktion": "fertig", "eingabe": "gesagt", "erreicht": True}]
+    g, mem, k, st, prompts, aufrufe = geist_vorbereiten(monkeypatch, plaene, max_schritte=2)
+    mem.set("ziel:t1", {**mem.get("ziel:t1", geteilt=True), "quelle": "mensch"}, geteilt=True)
+    g.ziel_verfolgen(k, st)
+    assert aufrufe == ["sprechen"] and "- sprechen:" in prompts[0]
