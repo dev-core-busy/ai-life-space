@@ -172,13 +172,13 @@ class _Modul(types.ModuleType):
 sys.modules[__name__].__class__ = _Modul
 
 
-def frage_json(prompt: str, standard=None, system: str | None = None, max_tokens: int = TOKENS):
+def frage_json(prompt: str, standard=None, system: str | None = None, max_tokens: int = TOKENS, denken: bool | None = None):
     """LLM fragen und eine JSON-Antwort erwarten; bei Fehlern ``standard``. Ob das LLM gar nicht erreichbar
     war (z. B. Token-Limit), steht danach in ``llm_fehler`` – das ist kein schlechter Plan, sondern Warten."""
     msgs = [{"role": "system", "content": system}] if system else []
     msgs.append({"role": "user", "content": prompt + "\n\nAntworte ausschließlich mit JSON."})
     try:
-        text = antwort(msgs, max_tokens)
+        text = antwort(msgs, max_tokens, **({} if denken is None else {"denken": denken}))
     except Exception as exc:  # noqa: BLE001 – ein Denkfehler darf kein Skript beenden
         print(f"[kognition] LLM-Fehler: {exc}", flush=True)
         _faden.llm_fehler = str(exc)[:300] or type(exc).__name__

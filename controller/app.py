@@ -2557,10 +2557,11 @@ class Controller:
 
     async def _lw_erstellen(self, ctx, params):
         """Neue Leinwand (HTML-Dokument); erscheint im Chat, wenn ihre ID in ``dialog.antwort`` unter
-        ``leinwaende`` steht. ``ersetzt``: ID einer eigenen Leinwand, deren neue Fassung dies ist."""
+        ``leinwaende`` steht. ``ersetzt``: ID einer eigenen Leinwand, deren neue Fassung dies ist,
+        ``zustand_uebernehmen``: mit deren gespeichertem Zustand beginnen."""
         lid = self._lw(self.store.leinwand_anlegen, (ctx.script or "").split("@")[0] or None,
                        str(params.get("titel") or ""), str(params.get("schnittstelle") or ""), params.get("html"),
-                       params.get("ersetzt") or None)
+                       params.get("ersetzt") or None, params.get("zustand_uebernehmen") is True)
         return {"id": lid, "url": f"/api/leinwand/{lid}"}
 
     async def _lw_senden(self, ctx, params):

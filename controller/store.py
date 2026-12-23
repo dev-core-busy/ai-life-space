@@ -802,7 +802,7 @@ class Store:
         return [{**json.loads(d), "pruefung": p, "ts": ts, "durchgang": art} for p, ts, art, d in rows]
 
     # -- Leinwände: vom Geist gezeichnete, interaktive Darstellungen im Chat (controller/leinwand.py) -------
-    LEINWAND_MAX = 300                    # älteste fallen mitsamt Nachrichten weg
+    LEINWAND_MAX = 100                    # je Skript; älteste fallen mitsamt Nachrichten weg
     LEINWAND_NACHRICHTEN_MAX = 2000       # je Leinwand
     LEINWAND_HTML_MAX = 400_000
     LEINWAND_ZUSTAND_MAX = 256 * 1024
@@ -815,9 +815,10 @@ class Store:
         return lid
 
     def leinwand_anlegen(self, von: str | None, titel: str, schnittstelle: str, html: str,
-                         ersetzt: str | None = None) -> str:
+                         ersetzt: str | None = None, zustand_uebernehmen: bool = False) -> str:
         """``ersetzt``: ID der Leinwand, deren neue Fassung (Reparatur, Änderung) dies ist – die Oberfläche zeigt
-        die alte dann nicht mehr an. Nur eine Leinwand desselben Absenders lässt sich ersetzen."""
+        die alte dann nicht mehr an. Nur eine Leinwand desselben Absenders lässt sich ersetzen. ``zustand_uebernehmen``: deren
+        gespeicherten Zustand in die neue Fassung kopieren (die laufende Partie geht weiter)."""
         import secrets
         if not isinstance(html, str) or not html.strip():
             raise StoreError("html fehlt")
@@ -835,8 +836,12 @@ class Store:
                              "VALUES (?,?,?,?,?,?,?)",
                              (lid, time.time(), von, str(titel or "Leinwand").strip()[:120] or "Leinwand",
                               str(schnittstelle or "").strip()[:4000], html, ersetzt or None))
-            alte = [r[0] for r in self._db.execute("SELECT id FROM leinwand ORDER BY ts DESC, rowid DESC "
-                                                   "LIMIT -1 OFFSET ?", (self.LEINWAND_MAX,))]
+            if ersetzt and zustand_uebernehmen:
+                self._db.execute("UPDATE leinwand SET zustand=(SELECT a.zustand FROM leinwand a WHERE a.id=?) WHERE id=?",
+                                 (ersetzt, lid))
+            # Je Skript: Live verdrängten die Probe-Leinwände zweier Skripte (292 von 300) die Spiele aus dem Dialog
+            alte = [r[0] for r in self._db.execute("SELECT id FROM leinwand WHERE von IS ? ORDER BY ts DESC, rowid DESC "
+                                                   "LIMIT -1 OFFSET ?", (von, self.LEINWAND_MAX))]
             for a in alte:
                 self._db.execute("DELETE FROM leinwand WHERE id=?", (a,))
                 self._db.execute("DELETE FROM leinwand_nachricht WHERE leinwand=?", (a,))

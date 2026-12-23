@@ -391,7 +391,9 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Simulation, Rechner, Quiz. Er schreibt dafür ein vollständiges HTML-Dokument (Werkzeug `zeichnen`, Ändern/Reparieren mit
   `basis`), das unter seiner Antwort läuft. Was du darin tust (Zug, Knopf, eigene Zeichnung), bekommt er
   still mit und kennt den Stand, wenn du danach fragst; im Dialog steht davon nichts. Nur wenn das Dokument es verlangt
-  (`antwort: true`), antwortet er – in der Leinwand (`leinwand_senden`). Spielregeln und Computergegner stecken im Dokument,
+  (`antwort: true`), antwortet er – in der Leinwand (`leinwand_senden`). Bleibt die Antwort aus (Token-Limit, Neustart, nichts Brauchbares), merkt er sie
+  sich und holt sie nach; einen ungültigen Zug darf die Leinwand ablehnen. Eine neue Fassung übernimmt den gespeicherten Stand,
+  außer der Mensch will neu beginnen. Spielregeln und Computergegner stecken im Dokument,
   der Stand übersteht Neuladen, Fehler der Leinwand erscheinen darunter („Dem Geist melden“). Sicherheit: jede
   Leinwand läuft in einem `sandbox`-iframe mit eigenem, undurchsichtigem Ursprung (kein Zugriff auf Sitzung, Cookies
   oder `/api`), Netz nur zu cdn.jsdelivr.net, unpkg.com, cdnjs.cloudflare.com und esm.sh (CSP), keine Formulare;

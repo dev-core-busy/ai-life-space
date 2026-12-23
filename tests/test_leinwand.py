@@ -296,8 +296,11 @@ setTimeout(async () => {                       // erst nachdem die Brücke (unte
   let ausEmpfang = null;
   lw().empfangen(n => { ausEmpfang = lw().senden("Antwort auf " + n.zug, {}); });
   feuer("message", {source: oben, data: {lifespace: 1, typ: "nachricht", seq: 1, nachricht: {zug: "Q16"}}});
-  const ergebnis = {beimLaden, unecht, nachKlick, ausEmpfang: await ausEmpfang,
-                    texte: gesendet().map(p => [p.text, p.nutzer, p.antwort])};
+  const texte = gesendet().map(p => [p.text, p.nutzer, p.antwort]);
+  const abgelehnt = [];                          // ungültiger Zug des Geistes: ablehnen darf sie, aber nicht endlos
+  lw().empfangen(n => { if (n.ungueltig) abgelehnt.push(lw().senden("Feld besetzt", {}, {antwort: true})); });
+  for (let i = 2; i < 2 + @MAX@ + 2; i++) feuer("message", {source: oben, data: {lifespace: 1, typ: "nachricht", seq: i, nachricht: {ungueltig: 1}}});
+  const ergebnis = {beimLaden, unecht, nachKlick, ausEmpfang: await ausEmpfang, texte, abgelehnt: await Promise.all(abgelehnt)};
   process.stdout.write(JSON.stringify(ergebnis));
   process.exit(0);                             // offener 4-s-Zeitgeber der Brücke
 }, 0);
@@ -310,11 +313,12 @@ def test_bruecke_sendet_nur_nach_handlung_des_menschen(tmp_path):
     sonst löst jedes Öffnen des Chats Antworten aus, und Geist und Leinwand schaukeln sich auf."""
     import json
     js = re.search(r"<script>(.*)</script>", leinwand.BRUECKE, re.S).group(1)
-    (tmp_path / "t.js").write_text(BRUECKE_TEST + js)
+    (tmp_path / "t.js").write_text(BRUECKE_TEST.replace("@MAX@", str(leinwand.ABLEHNEN_MAX)) + js)
     aus = subprocess.run(["node", str(tmp_path / "t.js")], check=True, capture_output=True, text=True, timeout=30)
     e = json.loads(aus.stdout)
     assert e == {"beimLaden": False, "unecht": False, "nachKlick": True, "ausEmpfang": False,
-                 "texte": [["Zug D4", True, False], ["Beurteile das", True, True]]}
+                 "texte": [["Zug D4", True, False], ["Beurteile das", True, True]],
+                 "abgelehnt": [True] * leinwand.ABLEHNEN_MAX + [False] * 2}
 
 
 SENDEN_TEST = r"""
@@ -366,7 +370,9 @@ def test_geist_antwortet_auf_zuege_nur_wenn_verlangt_und_nie_im_dialog(monkeypat
     g = lade_geist()
     lid, gesendet, veroeffentlicht, gemerkt, fragen = "f" * 16, [], [], [], []
     monkeypatch.setattr(g, "gespraech", queue.Queue())
-    monkeypatch.setattr(g.kg, "selbst", lambda f, d=None: [{"id": lid, "titel": "Go"}] if f == "leinwaende" else d)
+    selbst = {"leinwaende": [{"id": lid, "titel": "Go"}]}
+    monkeypatch.setattr(g.kg, "selbst", lambda f, d=None: selbst.get(f, d))
+    monkeypatch.setattr(g.kg, "setze_selbst", lambda f, w: selbst.__setitem__(f, w))
     monkeypatch.setattr(g.kg, "hauptperson", lambda: "Kim")
     monkeypatch.setattr(g.kg, "merke", lambda *a, **k: gemerkt.append(a))
     monkeypatch.setattr(g.lifespace.events, "publish", lambda t, d=None: veroeffentlicht.append(t))
@@ -393,6 +399,133 @@ def test_geist_antwortet_auf_zuege_nur_wenn_verlangt_und_nie_im_dialog(monkeypat
     g.gespraech_schritt(0.1)
     assert gesendet == [(lid, {"urteil": "gut"})] and len(fragen) == 1 and "Text 2" in fragen[0][0]
     assert not gemerkt and not [t for t in veroeffentlicht if t.startswith("dialog.")]
+
+
+BRETT = {"brett": ["..X..", ".OXO.", ".OX.X", "...X.", "..X.."], "amZug": "geist"}
+
+
+def geist_mit_partie(monkeypatch, llm):
+    """Geist mit einer laufenden Partie; ``llm(msgs, **k)`` antwortet bzw. wirft."""
+    import queue
+    g = lade_geist()
+    lid, selbst, gesendet = "f" * 16, {}, []
+    selbst["leinwaende"] = [{"id": lid, "titel": "Go 5x5", "schnittstelle": "versteht {zug}"}]
+    monkeypatch.setattr(g, "gespraech", queue.Queue())
+    monkeypatch.setattr(g.kg, "selbst", lambda f, d=None: selbst.get(f, d))
+    monkeypatch.setattr(g.kg, "setze_selbst", lambda f, w: selbst.__setitem__(f, w))
+    monkeypatch.setattr(g.kg, "zaehle", lambda *a, **k: None)
+    monkeypatch.setattr(g.kg, "hauptperson", lambda: "Kim")
+    monkeypatch.setattr(g.lifespace.llm, "chat", llm)
+    monkeypatch.setattr(g.lifespace.leinwand, "senden", lambda i, n: gesendet.append((i, n)) or 1)
+    monkeypatch.setattr(g.lifespace.leinwand, "lesen", lambda i, mit_html=False: {
+        "titel": "Go 5x5", "schnittstelle": "versteht {zug}", "zustand": BRETT, "fehler": None, "ersetzt_durch": None, "html": GO})
+
+    def zug(text="Kim setzt A3"):
+        g.einlassen({"topic": "leinwand.eingabe", "von": "admin", "ts": time.time(), "data": {
+            "text": text, "leinwand": {"id": lid}, "leinwand_daten": BRETT, "antwort": True}})
+    return g, lid, selbst, gesendet, zug
+
+
+def test_zug_wird_nach_token_limit_und_neustart_nachgeholt(monkeypatch):
+    """Live: Ein ausgefallener Zug galt als „nichts zu tun“, das Brett stand für immer auf „denkt …“."""
+    def limit(msgs, **k):
+        raise lifespace.LifespaceError(-32001, "Token-Limit pro hour erreicht (1000000)")
+    g, lid, selbst, gesendet, zug = geist_mit_partie(monkeypatch, limit)
+    zug()
+    g.gespraech_schritt(0.05)
+    offen = selbst["leinwand_offen"][lid]
+    assert not gesendet and "Token-Limit" in offen["grund"] and offen["versuche"] == 0 and offen["ab"] > time.time() + 30
+    g.gespraech_schritt(0.05)                                               # noch nicht wieder fällig
+    assert not gesendet
+
+    fragen = []
+    neu, lid, _, gesendet, _ = geist_mit_partie(monkeypatch, lambda msgs, **k: fragen.append(msgs[-1]["content"]) or {
+        "content": '{"aktion": "leinwand_senden", "eingabe": {"nachricht": {"zug": "A2"}}}', "stop_reason": "stop"})
+    monkeypatch.setattr(neu.kg, "selbst", lambda f, d=None: selbst.get(f, d))      # neu gestartet, gleiches Gedächtnis
+    monkeypatch.setattr(neu.kg, "setze_selbst", lambda f, w: selbst.__setitem__(f, w))
+    offen["ab"] = 0
+    neu.gespraech_schritt(0.05)
+    assert gesendet == [(lid, {"zug": "A2"})] and "Kim setzt A3" in fragen[0] and ".OXO." in fragen[0]
+    assert selbst["leinwand_offen"] == {}
+    neu.gespraech_schritt(0.05)
+    assert len(gesendet) == 1                                               # kein zweiter Zug
+
+
+def test_zu_langes_nachdenken_endet_mit_einem_zug(monkeypatch):
+    """Live: 8000 und dann 16000 Tokens nur Nachdenken, 107 Sekunden, kein Zug. Jetzt schnell zuerst, gründlich im zweiten Anlauf."""
+    aufrufe = []
+
+    def llm(msgs, max_tokens=0, denken=None, **k):
+        aufrufe.append((max_tokens, denken))
+        return {"content": "Hm.", "stop_reason": "stop"} if denken is False else {
+            "content": '{"aktion": "leinwand_senden", "eingabe": {"nachricht": {"zug": "A2"}}}', "stop_reason": "stop"}
+    g, lid, selbst, gesendet, zug = geist_mit_partie(monkeypatch, llm)
+    zug()
+    g.gespraech_schritt(0.05)
+    assert not gesendet and g.leinwand_faellig()                            # gleich noch einmal
+    g.gespraech_schritt(0.05)
+    assert gesendet == [(lid, {"zug": "A2"})] and aufrufe == [(g.kg.TOKENS, False), (g.kg.TOKENS, None)]
+    # Gar nichts Brauchbares: bleibt offen, mit wachsendem Abstand und begrenzt
+    monkeypatch.setattr(g.lifespace.llm, "chat", lambda msgs, **k: {"content": "", "stop_reason": "length"})
+    zug("Kim setzt E5")
+    g.gespraech_schritt(0.05)
+    for _ in range(20):
+        if lid in selbst["leinwand_offen"]:
+            selbst["leinwand_offen"][lid]["ab"] = 0
+        g.leinwand_nachholen()
+    assert selbst["leinwand_offen"][lid]["versuche"] == g.LEINWAND_VERSUCHE and len(gesendet) == 1
+    # Ehrlich nicht am Zug: erledigt
+    monkeypatch.setattr(g.lifespace.llm, "chat", lambda msgs, **k: {"content": '{"aktion": "nichts"}', "stop_reason": "stop"})
+    zug("Kim passt")
+    g.gespraech_schritt(0.05)
+    assert selbst["leinwand_offen"] == {} and len(gesendet) == 1
+
+
+def test_laufende_partie_wird_im_gespraech_nicht_vergessen_oder_geleert(monkeypatch):
+    """Live: „spielen wir hier weiter?“ → „Das Brett ist leer“, danach ersetzte ein leeres Brett die laufende Partie."""
+    def limit(msgs, **k):
+        raise lifespace.LifespaceError(-32001, "Token-Limit")
+    g, lid, selbst, gesendet, zug = geist_mit_partie(monkeypatch, limit)
+    zug()
+    g.gespraech_schritt(0.05)
+    g.leinwand_stand.clear()                                                # Neustart: der flüchtige Stand ist weg
+    assert ".OXO." in g.leinwand_kontext({"text": "spielen wir hier weiter?"})
+    hinweis = g.gemessen("spielen wir irgendwann hier weiter ?", False)
+    assert "Kim setzt A3" in hinweis and ".OXO." in hinweis and "NICHT leer" in hinweis
+    assert g.leinwand_faellig()                                             # er ist da: sofort wieder versuchen
+
+    erg, _ = g.gespraech_werkzeug("leinwand_senden", {"id": lid, "nachricht": {"zug": "C2"}}, "spielen wir weiter?", "", set())
+    assert "Noch NICHT geschickt" in erg and not gesendet                   # den Zug macht der geprüfte Weg gleich danach
+    monkeypatch.setattr(g, "zeichnen_nebenher", lambda e: "gezeichnet")
+    for frage, erlaubt in (("das Spielfeld ist NICHT leer, wir hatten gespielt", False), ("lass uns hier weiterspielen", False),
+                           ("fang ein neues Spiel an", True), ("lass uns 9x9 spielen", True), ("ja", True)):
+        erg, _ = g.gespraech_werkzeug("zeichnen", {"auftrag": "leeres Brett", "basis": lid}, frage, "", set())
+        assert (erg == "gezeichnet") is erlaubt, frage
+
+    # Eine Reparatur übernimmt Stand und ausstehenden Zug, ein Neubeginn beides nicht
+    erstellt, prompts = [], []
+    monkeypatch.setattr(g.lifespace.llm, "chat", lambda msgs, **k: prompts.append(msgs[-1]["content"]) or {"content": GO, "stop_reason": "stop"})
+    monkeypatch.setattr(g.lifespace.leinwand, "erstellen", lambda titel, html, schnitt="", **k: erstellt.append(k)
+                        or {"id": f"{len(erstellt):016x}"})
+    assert "Stand ist übernommen" in g.zeichnen({"auftrag": "größer", "basis": lid})
+    assert erstellt[-1] == {"ersetzt": lid, "zustand_uebernehmen": True} and "MUSS damit" in prompts[-1]
+    assert list(selbst["leinwand_offen"]) == [f"{1:016x}"]
+    g.zeichnen({"auftrag": "neues Spiel", "basis": f"{1:016x}", "neu_beginnen": "ja"})
+    assert erstellt[-1] == {"ersetzt": f"{1:016x}"} and "MUSS damit" not in prompts[-1] and selbst["leinwand_offen"] == {}
+
+
+def test_neue_fassung_erbt_zustand_und_skripte_verdraengen_sich_nicht(tmp_path, monkeypatch):
+    st = Store(tmp_path / "s.sqlite")
+    monkeypatch.setattr(Store, "LEINWAND_MAX", 3)
+    partie = st.leinwand_anlegen("geist", "Go", "", GO)
+    st.leinwand_zustand(partie, BRETT, 5)
+    for i in range(10):                                                     # live: 292 von 300 Plätzen belegten Probe-Leinwände
+        st.leinwand_anlegen("probe", f"P{i}", "", "<div>")
+    assert st.leinwand(partie)["zustand"] == BRETT
+    neu = st.leinwand_anlegen("geist", "Go", "", GO, ersetzt=partie, zustand_uebernehmen=True)
+    leer = st.leinwand_anlegen("geist", "Go", "", GO, ersetzt=neu)
+    assert st.leinwand(neu)["zustand"] == BRETT and st.leinwand(leer)["zustand"] is None
+    st.close()
 
 
 GROESSE_TEST = r"""

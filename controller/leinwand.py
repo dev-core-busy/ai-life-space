@@ -22,6 +22,8 @@ Die Brücke (``BRUECKE``) wird vor den Inhalt gesetzt und stellt im Dokument ``l
 ``senden`` gilt nur als Folge einer echten Handlung des Menschen in der Leinwand (Klick, Berührung, Taste in den
 letzten ``SENDEN_NACH_HANDLUNG_MS``) und nie aus ``empfangen`` heraus. Sonst schickt jede Leinwand beim Öffnen des
 Chats „Spiel bereit“ an den Geist, und Zug des Geistes → Meldung der Leinwand → Zug des Geistes … wird zur Schleife.
+Einzige Ausnahme: Aus ``empfangen`` heraus darf eine Leinwand mit ``antwort: true`` eine Nachricht des Geistes ablehnen
+(ungültiger Zug), höchstens ``ABLEHNEN_MAX``-mal je Handlung des Menschen – sonst wartet sie ewig auf den nächsten Zug.
 
 Was in einer Leinwand geschieht, steht nie im Dialog (Benutzer, 23.12.: ein Go-Brett schrieb jeden Zug hinein, und der
 Geist antwortete auf jeden, bis das Token-Limit erreicht war): Es geht als Ereignis ``leinwand.eingabe`` an den Geist, der
@@ -33,6 +35,7 @@ from __future__ import annotations
 import re
 
 SENDEN_NACH_HANDLUNG_MS = 10000
+ABLEHNEN_MAX = 4
 
 BIBLIOTHEKEN = ("https://cdn.jsdelivr.net", "https://unpkg.com", "https://cdnjs.cloudflare.com", "https://esm.sh")
 
@@ -59,13 +62,13 @@ def csp(meta: bool = False) -> str:
 BRUECKE = r"""<script>/* lifespace-Brücke (vom Controller eingefügt) */
 (function () {
   "use strict";
-  var SENDEN_MS = @SENDEN_MS@;
+  var SENDEN_MS = @SENDEN_MS@, ABLEHNEN_MAX = @ABLEHNEN_MAX@, abgelehnt = 0;
   var oben = window.parent !== window ? window.parent : null;
   var post = function (m) { if (oben) { m.lifespace = 1; oben.postMessage(m, "*"); } };
   var bereitFns = [], empfFns = [], schlange = [], geladen = false, seq = 0, fehlerN = 0, init = null;
   var handlung = 0, imEmpfang = false;          // senden nur nach echter Handlung des Menschen, nie aus empfangen
   ["pointerdown", "mousedown", "touchstart", "keydown"].forEach(function (t) {
-    window.addEventListener(t, function (e) { if (e.isTrusted) handlung = Date.now(); }, true);
+    window.addEventListener(t, function (e) { if (e.isTrusted) { handlung = Date.now(); abgelehnt = 0; } }, true);
   });
   var melde = function (text) {
     if (fehlerN++ < 5) post({typ: "fehler", text: String(text).slice(0, 1000)});
@@ -115,7 +118,9 @@ BRUECKE = r"""<script>/* lifespace-Brücke (vom Controller eingefügt) */
       return true;
     },
     senden: function (text, daten, optionen) {
-      if (imEmpfang || !handlung || Date.now() - handlung > SENDEN_MS) {
+      var ablehnung = imEmpfang && !!optionen && optionen.antwort === true && abgelehnt < ABLEHNEN_MAX;
+      if (ablehnung) abgelehnt++;
+      else if (imEmpfang || !handlung || Date.now() - handlung > SENDEN_MS) {
         try { console.warn("[Leinwand] senden verworfen: nur direkt nach einer Handlung des Menschen erlaubt"); } catch (e) {}
         return Promise.resolve(false);
       }
@@ -202,7 +207,7 @@ BRUECKE = r"""<script>/* lifespace-Brücke (vom Controller eingefügt) */
   post({typ: "hallo"});
 })();
 </script>
-""".replace("@SENDEN_MS@", str(SENDEN_NACH_HANDLUNG_MS))
+""".replace("@SENDEN_MS@", str(SENDEN_NACH_HANDLUNG_MS)).replace("@ABLEHNEN_MAX@", str(ABLEHNEN_MAX))
 
 _DOCTYPE = re.compile(r"^﻿?\s*<!doctype[^>]*>", re.IGNORECASE)
 _DOKUMENT = re.compile(r"<html[\s>]|<head[\s>]|<body[\s>]", re.IGNORECASE)

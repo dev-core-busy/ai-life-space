@@ -429,6 +429,7 @@ class LLMBackend:
         self.models_error = ""
         self.last_error = ""
         self._ohne_vorlage = False            # Server kennt chat_template_kwargs nicht (einmal abgelehnt)
+        self._nur_vorlage = False             # Server kennt es, lehnt aber die Denktiefe „minimal“ daneben ab
 
     def status(self) -> dict:
         c = self.cfg
@@ -629,6 +630,8 @@ class LLMBackend:
             return
         if effort == "off" and self.cfg.provider == "openai_compatible" and not self._ohne_vorlage:
             body["chat_template_kwargs"] = {"enable_thinking": False}
+            if self._nur_vorlage:
+                return
         if self.cfg.provider == "openrouter":
             body["reasoning"] = {"enabled": False} if effort == "off" else {"effort": _OPENAI_EFFORT[effort]}
         else:
@@ -662,10 +665,23 @@ class LLMBackend:
             except LLMError as exc:
                 if "chat_template_kwargs" not in body or not abgelehnt(exc):
                     raise
-                log.info("LLM: chat_template_kwargs abgelehnt, Wiederholung ohne")
-                body.pop("chat_template_kwargs")
-                result = await self._openai_stream(url, headers, body, forward, state)
-                self._ohne_vorlage = True          # erst jetzt steht fest, dass es an diesem Feld lag
+                result = None
+                if "reasoning_effort" in body and "chat_template" not in str(exc).lower():
+                    # Live ab 22.12. (Qwen4): Der Server kennt den Schalter, aber nicht die Denktiefe „minimal“. Beides zu streichen
+                    # hieß: Jede Antwort „ohne Nachdenken“ dachte voll nach, bis das Budget leer war.
+                    try:
+                        result = await self._openai_stream(url, headers, {k: v for k, v in body.items() if k != "reasoning_effort"},
+                                                           forward, state)
+                        self._nur_vorlage = True
+                        log.info("LLM: reasoning_effort abgelehnt, das Denken schaltet hier allein chat_template_kwargs ab")
+                    except LLMError as exc2:
+                        if not abgelehnt(exc2):
+                            raise
+                if result is None:
+                    log.info("LLM: chat_template_kwargs abgelehnt, Wiederholung ohne")
+                    body.pop("chat_template_kwargs")
+                    result = await self._openai_stream(url, headers, body, forward, state)
+                    self._ohne_vorlage = True          # erst jetzt steht fest, dass es an diesem Feld lag
         except LLMError as exc:
             optional = [k for k in ("reasoning_effort", "reasoning", "temperature") if k in body]
             if optional and abgelehnt(exc):

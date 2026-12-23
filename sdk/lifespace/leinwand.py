@@ -17,13 +17,16 @@ from __future__ import annotations
 from .client import default_client
 
 
-def erstellen(titel: str, html: str, schnittstelle: str = "", ersetzt: str = "") -> dict:
+def erstellen(titel: str, html: str, schnittstelle: str = "", ersetzt: str = "", zustand_uebernehmen: bool = False) -> dict:
     """Legt eine Leinwand an → ``{"id", "url"}``. ``schnittstelle``: welche Nachrichten sie sendet/versteht.
     ``ersetzt``: ID einer eigenen Leinwand, deren neue Fassung (Reparatur, Änderung) dies ist – die alte zeigt
-    der Chat dann nicht mehr an."""
+    der Chat dann nicht mehr an. ``zustand_uebernehmen``: Die neue Fassung startet mit dem gespeicherten Zustand der alten
+    (``bereit(zustand)``), eine laufende Partie geht also weiter."""
     params = {"titel": titel, "html": html, "schnittstelle": schnittstelle}
     if ersetzt:
         params["ersetzt"] = ersetzt
+        if zustand_uebernehmen:
+            params["zustand_uebernehmen"] = True
     return default_client().call("leinwand.erstellen", params)
 
 

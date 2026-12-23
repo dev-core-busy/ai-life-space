@@ -280,6 +280,21 @@ def test_server_ohne_chatvorlage_wird_nur_einmal_gefragt():
     assert server.requests[1]["reasoning_effort"] == "minimal"          # die Denktiefe selbst bleibt erhalten
 
 
+def test_abgelehnte_denktiefe_schaltet_das_denken_nicht_wieder_ein():
+    """Live (Qwen4): Der Server kennt enable_thinking, aber nicht „minimal“. Beides fiel weg, jede schnelle Antwort dachte voll nach."""
+    ab = (400, '{"error": {"message": "Unexpected reasoning effort minimal. Supported efforts are xhigh, high, low and off."}}')
+    ok = (200, sse(text_chunk("a", "stop")))
+    server = FakeServer(ab, ok, ok)
+    svc = service(server)
+
+    async def go():
+        for _ in range(2):
+            assert (await svc.chat([{"role": "user", "content": "x"}], denken=False))["content"] == "a"
+    asyncio.run(go())
+    assert [r.get("chat_template_kwargs") for r in server.requests] == [{"enable_thinking": False}] * 3
+    assert ["reasoning_effort" in r for r in server.requests] == [True, False, False]      # danach nur noch eine Anfrage je Aufruf
+
+
 def test_abgebrochener_aufruf_zaehlt_auf_das_limit():
     svc = service(FakeServer())
 

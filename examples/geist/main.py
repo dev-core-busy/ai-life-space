@@ -722,6 +722,8 @@ def gemessen(frage: str, vorlesen: bool) -> str:
     if TATEN_FRAGE.search(frage):
         teile.append("Was du in den letzten Stunden wirklich getan hast (alles andere wäre erfunden; erzähle das Wichtigste in "
                      "einfachen Worten):\n" + (taten() or "nichts aufgezeichnet – sag das offen"))
+    if (ausstehend := leinwand_ausstehend()):
+        teile.append(ausstehend)
     return "\n\n(Vom System gemessen, nicht vom Menschen gesagt: " + "\n".join(teile) + ")" if teile else ""
 
 
@@ -803,7 +805,14 @@ def gespraech_werkzeug(name: str, argumente: dict, frage: str, kontext: str, sch
         return "Schon in dieser Antwort geschehen – nicht noch einmal.", eingabe
     if name == "nachdenken":
         return nachdenken(str(eingabe or "") or frage, kontext), eingabe
+    if name == "leinwand_senden" and isinstance(eingabe, dict) and (offen := leinwand_offene()) \
+            and str(eingabe.get("id") or next(iter(offen))) in offen:      # (nebenbei gezogen war es live ein besetztes Feld oder „passe“)
+        return ("Noch NICHT geschickt: Deine ausstehende Antwort dort holst du gleich nach diesem Beitrag in Ruhe von selbst nach. "
+                "Sag ihm nur, dass sie jetzt kommt."), eingabe
     if name == "zeichnen":
+        if isinstance(eingabe, dict) and str(eingabe.get("basis") or "") in leinwand_offene() and not NEU_WUNSCH.search(frage):
+            return ("NICHT gezeichnet: In dieser Leinwand läuft noch etwas, und der Mensch wartet dort auf deine Antwort. Sie bleibt, wie "
+                    "sie ist; deine Antwort holst du gleich nach diesem Beitrag von selbst nach. Sag ihm das."), eingabe
         return zeichnen_nebenher(eingabe), eingabe
     return werkzeug(name, eingabe), eingabe
 
@@ -2145,6 +2154,7 @@ Im Dokument gibt es bereits das Objekt `lifespace` (nicht selbst definieren):
   Menschen ist zu beurteilen), nie bei jedem Klick und nie für Spielzüge, die sich berechnen lassen.
   NUR direkt als Folge einer Handlung des Menschen (Klick, Berührung, Taste): beim Laden, in bereit(), per Timer oder
   aus empfangen heraus verwirft die Brücke es – also nie „bereit“, „Spiel gestartet“ oder deinen eigenen Zug melden.
+  Einzige Ausnahme: Ist eine Nachricht von dir ungültig (z. B. Feld besetzt), in empfangen mit antwort: true ablehnen, samt Grund.
   text = kurze, für Menschen lesbare Beschreibung; daten = JSON mit allem, was du zum Antworten brauchst
   (z. B. das ganze Brett als Textraster mit Koordinaten, die bisherigen Züge, wer am Zug ist). Nur mit antwort: bild = ein
   <canvas>-Element (WebGL nur mit preserveDrawingBuffer: true), damit du das Bild ansehen kannst. Nie in Schleifen senden.
@@ -2153,7 +2163,7 @@ Im Dokument gibt es bereits das Objekt `lifespace` (nicht selbst definieren):
 
 Spiele und Werkzeuge: Regeln und Prüfungen (gültige Züge, Schlagen, Punkte, Spielende …) vollständig in JavaScript
 umsetzen, auch die Züge des Gegners: Den Computergegner rechnet das Dokument selbst, sofort und ohne auf dich zu warten. Eine ungültige Nachricht von dir freundlich anzeigen und mit
-lifespace.senden samt Grund zurückmelden. Deutlich zeigen, wer am Zug ist. Gut bedienbar mit Maus und Touch, sauber und
+lifespace.senden(…, {antwort: true}) samt Grund zurückmelden. Deutlich zeigen, wer am Zug ist. Gut bedienbar mit Maus und Touch, sauber und
 ansprechend gestaltet, deutsche Beschriftung. Lieber schlicht und fehlerfrei als überladen.
 
 Beginne das Dokument mit einem Kommentar, der die Schnittstelle beschreibt:
@@ -2223,7 +2233,7 @@ def zeichnen(e) -> str:
     titel = (str(e.get("titel") or "").strip() or auftrag[:60] or "Leinwand")[:120]
     if not auftrag:
         return "KEINE Leinwand gezeichnet – der Auftrag fehlt"
-    vorlage, basis = "", str(e.get("basis") or e.get("id") or "")
+    vorlage, basis, behalten = "", str(e.get("basis") or e.get("id") or ""), False
     if not LEINWAND_ID.match(basis) and leinwand_jetzt.get("aus_eingabe"):
         basis = str(leinwand_jetzt.get("id") or "")       # Eingabe kommt aus einer Leinwand: diese ändern, keine neue
     ersetzt = ""
@@ -2232,9 +2242,14 @@ def zeichnen(e) -> str:
             alt = lifespace.leinwand.lesen(basis, mit_html=True)
             fehler = alt.get("fehler") or ("das Dokument bricht mittendrin ab, sein Skript läuft deshalb nicht"
                                            if leinwand_abgebrochen(alt.get("html")) else "keiner")
+            behalten = alt.get("zustand") is not None and not wahr(e.get("neu_beginnen"))
             vorlage = (f"\n\nÄndere bzw. repariere diese bestehende Leinwand „{alt.get('titel')}“ (zuletzt gemeldeter "
                        f"Fehler: {fehler}; gespeicherter Zustand: "
-                       f"{json.dumps(alt.get('zustand'), ensure_ascii=False)[:1500]}). Bisheriges Dokument:\n"
+                       f"{json.dumps(alt.get('zustand'), ensure_ascii=False)[:3000]}). "
+                       + ("Dort ist etwas im Gange: Deine Fassung bekommt genau diesen Zustand in bereit(zustand) und MUSS damit "
+                          "weitermachen. Behalte sein Format bei, verwirf ihn nicht und beginne nicht von vorn – auch wenn der "
+                          "Auftrag von einem leeren oder neuen Anfang spricht. " if behalten else "")
+                       + "Bisheriges Dokument:\n"
                        f"{str(alt.get('html') or '')[:60000]}")
             ersetzt = basis
         except lifespace.LifespaceError as exc:
@@ -2248,7 +2263,8 @@ def zeichnen(e) -> str:
     if not html:
         return f"KEINE Leinwand gezeichnet – {grund}"
     try:
-        lw = lifespace.leinwand.erstellen(titel, html, schnittstelle, ersetzt=ersetzt)
+        lw = lifespace.leinwand.erstellen(titel, html, schnittstelle, ersetzt=ersetzt,
+                                          **({"zustand_uebernehmen": True} if behalten else {}))
     except lifespace.LifespaceError as exc:
         if not ersetzt:
             return f"KEINE Leinwand gezeichnet – {exc.message}"
@@ -2258,11 +2274,14 @@ def zeichnen(e) -> str:
             return f"KEINE Leinwand gezeichnet – {exc2.message}"
     gezeichnet.append({"id": lw["id"], "titel": titel})
     leinwand_jetzt.update(id=lw["id"], titel=titel)
+    if ersetzt:                                    # eine ausstehende Antwort zieht mit um – oder ist mit dem Neubeginn hinfällig
+        offene_aendern(lambda o: o.update({lw["id"]: alt_offen}) if (alt_offen := o.pop(ersetzt, None)) and behalten else None)
     kg.setze_selbst("leinwaende", [x for x in leinwaende_bisher() if x["id"] != ersetzt][-4:]
                     + [{"id": lw["id"], "titel": titel, "zeit": kg.jetzt(), "schnittstelle": schnittstelle[:1500]}])
     kg.zaehle("dialog", "gezeichnet")
     return (f"Leinwand „{titel}“ (id {lw['id']}) gezeichnet"
             + (f" – neue Fassung, sie ersetzt die Leinwand {ersetzt} im Chat" if ersetzt else "")
+            + (", der bisherige Stand ist übernommen" if ersetzt and behalten else "")
             + f" – sie erscheint im Chat unter deiner Antwort (selbst angesehen hast du sie nicht). "
               f"Schnittstelle: {schnittstelle[:800] or 'nicht beschrieben'}")
 
@@ -2277,11 +2296,93 @@ def leinwand_senden(e) -> str:
     if nachricht in (None, "", {}):
         return "Fehler: nachricht fehlt"
     seq = lifespace.leinwand.senden(lid, nachricht)
+    offene_aendern(lambda o: o.pop(lid, None))
     return f"Nachricht an die Leinwand {lid} geschickt (Nr. {seq}): {json.dumps(nachricht, ensure_ascii=False)[:300]}"
 
 
 LEINWAND_FRISCH_S = 3600                 # so lange gehört der zuletzt gemeldete Stand noch zum Gespräch
 leinwand_stand: dict[str, dict] = {}     # id → letzte Eingabe des Menschen darin {text, daten, zeit}; nur im Arbeitsspeicher
+
+
+# Antworten, auf die der Mensch in einer Leinwand noch wartet: id → {text, daten, zeit, versuche, grund, ab}. Dauerhaft im Gedächtnis.
+# Live am 23.12.: Das Nachdenken über einen Go-Zug sprengte zweimal das Budget, die leere Antwort galt als „nichts zu tun“ – das Brett
+# stand 40 Minuten auf „denkt …“, und im Gespräch behauptete ich, es sei leer, und begann eine neue Partie.
+LEINWAND_OFFEN_S = 86400
+LEINWAND_VERSUCHE = 6                    # ohne brauchbare Antwort; ein nicht erreichbares LLM (Token-Limit) zählt nicht
+_offene_sperre = threading.Lock()
+
+
+def leinwand_offene() -> dict[str, dict]:
+    o = kg.selbst("leinwand_offen", {})                # geteiltes Gedächtnis – fremdbeschreibbar: Typen prüfen
+    return {k: v for k, v in o.items() if LEINWAND_ID.match(str(k)) and isinstance(v, dict)} if isinstance(o, dict) else {}
+
+
+def offene_aendern(aendern):
+    """Gespräch, Zeichnen und Ereignisse laufen in verschiedenen Fäden. Scheitert das Speichern, darf das den Zug nicht verhindern."""
+    try:
+        with _offene_sperre:
+            alt = leinwand_offene()
+            neu = {k: dict(v) for k, v in alt.items()}
+            aendern(neu)
+            if neu != alt:
+                kg.setze_selbst("leinwand_offen", dict(list(neu.items())[-10:]))
+    except lifespace.LifespaceError as exc:
+        print(f"Ausstehende Leinwand-Antworten nicht gespeichert: {exc.message}", flush=True)
+
+
+def leinwand_bleibt_offen(lid: str, zeit: float, grund: str, zaehlt: bool):
+    """Die Antwort kam nicht zustande: vormerken und nachholen – nach einem Token-Limit jede Minute, sonst einmal sofort (dann
+    gründlich), danach immer seltener."""
+    def aendern(o):
+        if lid in o and zahl(o[lid].get("zeit"), 0) <= zeit:           # (sonst ist der Mensch schon weiter)
+            n = int(zahl(o[lid].get("versuche"), 0)) + (1 if zaehlt else 0)
+            o[lid].update(versuche=n, grund=grund[:200], ab=time.time() + (60 if not zaehlt else 0 if n == 1 else 60 * 2 ** min(n, 6)))
+    offene_aendern(aendern)
+    print(f"Leinwand {lid}: Antwort steht noch aus ({grund[:200]})", flush=True)
+
+
+def leinwand_faellig() -> list[tuple[str, dict]]:
+    jetzt = time.time()
+    return sorted(((lid, o) for lid, o in leinwand_offene().items() if zahl(o.get("ab"), 0) <= jetzt
+                   and zahl(o.get("versuche"), 0) < LEINWAND_VERSUCHE), key=lambda x: zahl(x[1].get("zeit"), 0))
+
+
+def leinwand_nachholen():
+    """Eine ausstehende Antwort nachholen (je Runde höchstens eine, damit das Gespräch nicht wartet) – auch nach einem Neustart."""
+    offene_aendern(lambda o: [o.pop(lid) for lid in list(o) if time.time() - zahl(o[lid].get("zeit"), 0) > LEINWAND_OFFEN_S])
+    for lid, o in leinwand_faellig():
+        zeit = zahl(o.get("zeit"), 0)
+        try:
+            ersetzt = lifespace.leinwand.lesen(lid).get("ersetzt_durch")
+        except lifespace.LifespaceError as exc:
+            leinwand_bleibt_offen(lid, zeit, f"nicht lesbar: {exc.message}", True)
+            continue
+        if ersetzt:                                  # der Mensch sieht längst eine neuere Fassung
+            offene_aendern(lambda offen: offen.pop(lid, None))
+            continue
+        leinwand_antworten({"inhalt": str(o.get("text") or ""), "eingang": zeit, "topic": "leinwand.eingabe",
+                            "daten": {"leinwand": {"id": lid}, "leinwand_daten": o.get("daten")}})
+        return
+
+
+def leinwand_ausstehend() -> str:
+    """Für das Gespräch, direkt an der Frage: worauf der Mensch in einer Leinwand noch wartet. Er ist da – also gleich danach nachholen."""
+    if not (offen := leinwand_offene()):
+        return ""
+    offene_aendern(lambda o: [v.update(ab=0, versuche=min(int(zahl(v.get("versuche"), 0)), LEINWAND_VERSUCHE - 1)) for v in o.values()])
+    lid, o = max(offen.items(), key=lambda x: zahl(x[1].get("zeit"), 0))
+    titel = next((str(x.get("titel")) for x in leinwaende_bisher() if x["id"] == lid), "Leinwand")
+    return (f"In deiner Leinwand „{titel[:80]}“ wartet der Mensch seit {vor(time.time() - zahl(o.get('zeit'), time.time()))} auf DICH. Er hat "
+            f"dort zuletzt: „{str(o.get('text') or '')[:200]}“. Deine Antwort blieb aus ({str(o.get('grund') or 'noch in Arbeit')[:150]}). "
+            f"Der Stand dort ist gespeichert und NICHT leer: {json.dumps(o.get('daten'), ensure_ascii=False)[:1200]}\n"
+            "Du holst sie gleich nach diesem Beitrag von selbst nach, sie erscheint dann dort. Geht es ihm darum: Sag in ein, zwei Sätzen "
+            "ehrlich, dass du sie schuldig geblieben bist und dass sie jetzt kommt. Nenne noch keinen Zug, behaupte nicht, sie sei schon da, "
+            "benutze dafür kein Werkzeug, zeichne nichts neu und fang nicht von vorn an.")
+
+
+# Der Mensch will ausdrücklich etwas Neues („neues Spiel“, „von vorn“, „lass uns 5x5 spielen“) bzw. stimmt einem Vorschlag zu
+NEU_WUNSCH = re.compile(r"\bneu(?:e[nmrs]?|start\w*)?\b|\bvon vorn|\bnoch ?mal\b|\bandere[nsr]?\b|\bzurücksetzen\b|\d ?[x×] ?\d|\blass\w* uns\b(?!.*\bweiter)|^\W*(?:ja|ok(?:ay)?|gern\w*|mach)\b",
+                        re.IGNORECASE)
 
 
 def leinwand_eingabe(ev: dict):
@@ -2296,24 +2397,51 @@ def leinwand_eingabe(ev: dict):
     leinwand_stand[lid] = {"text": str(d.get("text") or "")[:500], "daten": d.get("leinwand_daten"), "zeit": zeit}
     for alt in list(leinwand_stand)[:-10]:
         leinwand_stand.pop(alt, None)
-    if d.get("antwort") is True and gespraech is not None:
+    antworten = d.get("antwort") is True and gespraech is not None
+    if antworten or lid in leinwand_offene():    # (ein stiller Stand bringt nur eine schon ausstehende Antwort auf den neuesten Stand)
+        daten = d.get("leinwand_daten")
+        offene_aendern(lambda o: o.update({lid: {
+            "text": leinwand_stand[lid]["text"], "daten": daten if len(json.dumps(daten, ensure_ascii=False)) <= 20000 else None,
+            "zeit": zeit, "versuche": 0, "grund": "", "ab": zeit}}))
+    if antworten:
         gespraech.put({"_k": {**kandidat(ev), "typ": "leinwand", "eingang": zeit}})
 
 
 def leinwand_antworten(k: dict):
     """Eine Nachricht an die Leinwand, sonst nichts – was darin geschieht, steht nie im Dialog."""
     lid = k["daten"]["leinwand"]["id"]
-    if leinwand_stand.get(lid, {}).get("zeit", 0) > k["eingang"]:
-        return                                   # der Mensch ist schon weiter: nur auf den neuesten Stand antworten
-    gesehen.clear()
-    gezeichnet.clear()
-    im_zug.clear()
+    def ueberholt() -> bool:                     # der Mensch ist schon weiter: nur auf den neuesten Stand antworten
+        return leinwand_stand.get(lid, {}).get("zeit", 0) > k["eingang"]
+    if ueberholt():
+        return
+    # Schnell und mit kurzer sichtbarer Prüfung; jeder zweite Anlauf gründlich. Gemessen an der Go-Stellung vom 23.12. (Qwen4): so 11 von 16
+    # Zügen gültig in 2 s mit ~150 Tokens, ohne die Prüfung 6 von 16, mit stillem Nachdenken 4 von 6 in 12–120 s mit bis zu 8000 Tokens.
+    # Einen ungültigen Zug lehnt die Leinwand ab, dann kommt sofort der nächste.
+    gruendlich = int(zahl(leinwand_offene().get(lid, {}).get("versuche"), 0)) % 2 == 1
     with lifespace.llm.vorrang(sofort=True):
-        getan = handeln_sicher(k["inhalt"], kg.hauptperson() or "mensch", [], leinwand_kontext(k["daten"]), 1,
-                               "- leinwand_senden: " + GESPRAECH_WERKZEUGE["leinwand_senden"][0]
-                               + ', eingabe = {"id": "…", "nachricht": {…}}', {"leinwand_senden"})
-    if not any(g.startswith("leinwand_senden(") for g in getan):
-        print(f"Leinwand {lid}: keine Antwort ({'; '.join(getan)[:300] or 'nichts zu tun'})", flush=True)
+        plan = kg.frage_json(
+            f"{leinwand_kontext(k['daten'])}\n\n{kg.hauptperson() or 'Der Mensch'} hat dort gerade: {k['inhalt']}\n\n"
+            "Die Leinwand wartet auf deine Antwort (z. B. deinen Zug). Sie muss im jetzigen Stand gültig sein. Lege dich fest – eine "
+            "ordentliche Antwort jetzt ist besser als die perfekte nie.\n"
+            'JSON, die Felder in genau dieser Reihenfolge: {"pruefung": "1–3 kurze Sätze: was dort gerade gilt und welche Antworten '
+            'überhaupt möglich sind", "aktion": "leinwand_senden", "eingabe": {"nachricht": {… gemäß Schnittstelle …}}} – oder, nur '
+            'wenn du dort wirklich nicht am Zug bist: {"aktion": "nichts"}', None, denken=None if gruendlich else False)
+        fehler = kg.llm_fehler
+    if ueberholt():
+        return
+    aktion = plan.get("aktion") if isinstance(plan, dict) else None
+    if aktion == "leinwand_senden":
+        eingabe = plan.get("eingabe") if isinstance(plan.get("eingabe"), dict) else {"nachricht": plan.get("eingabe")}
+        erg = werkzeug("leinwand_senden", {**eingabe, "id": lid})
+        if erg.startswith("Fehler"):
+            leinwand_bleibt_offen(lid, k["eingang"], erg, True)
+    elif aktion in ("nichts", "antworten"):
+        offene_aendern(lambda o: o.pop(lid, None))
+        print(f"Leinwand {lid}: nichts zu antworten", flush=True)
+    elif fehler:
+        leinwand_bleibt_offen(lid, k["eingang"], f"LLM nicht erreichbar: {fehler}", False)
+    else:
+        leinwand_bleibt_offen(lid, k["eingang"], "keine verwertbare Antwort zustande gebracht", True)
 
 
 def leinwand_zuletzt(lid: str) -> str:
@@ -2322,6 +2450,16 @@ def leinwand_zuletzt(lid: str) -> str:
     if not s or time.time() - s["zeit"] > LEINWAND_FRISCH_S:
         return ""
     return f"; zuletzt dort ({vor(time.time() - s['zeit'])}): {s['text']} – {json.dumps(s['daten'], ensure_ascii=False)[:1500]}"
+
+
+def leinwand_gespeichert(lid: str) -> str:
+    """Was die Leinwand selbst gespeichert hat – im Gegensatz zu ``leinwand_stand`` auch nach Stunden und Neustarts."""
+    try:
+        info = lifespace.leinwand.lesen(lid)
+    except lifespace.LifespaceError:
+        return ""
+    return ((f"; gespeicherter Stand: {json.dumps(info['zustand'], ensure_ascii=False)[:1000]}" if info.get("zustand") is not None else "")
+            + (f"; KAPUTT, gemeldeter Fehler: {str(info['fehler'])[:200]}" if info.get("fehler") else ""))
 
 
 def leinwand_kontext(daten: dict) -> str:
@@ -2352,9 +2490,10 @@ def leinwand_kontext(daten: dict) -> str:
                   "der Mensch eine Änderung will, repariere sie mit zeichnen (ersetzt diese).")
     elif (bisher := leinwaende_bisher()):
         teile.append("Deine Leinwände im Chat (neueste zuletzt; ändern, reparieren oder neu starten mit zeichnen und "
-                     "basis = id – das ersetzt die alte, statt eine weitere daneben zu stellen): " + "; ".join(
+                     "basis = id – das ersetzt die alte, statt eine weitere daneben zu stellen; ihr Stand bleibt erhalten). Was dort "
+                     "gerade steht, weißt du nur aus dem gespeicherten Stand – behaupte nichts anderes: " + "; ".join(
             f"„{str(x.get('titel'))[:80]}“ id {x['id']} – Schnittstelle: {str(x.get('schnittstelle') or '')[:300]}"
-            + leinwand_zuletzt(x["id"])
+            + leinwand_gespeichert(x["id"]) + leinwand_zuletzt(x["id"])
             for x in bisher[-3:]))
     import base64
     for b in (daten.get("bilder") if isinstance(daten.get("bilder"), list) else [])[:1]:
@@ -2394,7 +2533,9 @@ GESPRAECH_WERKZEUGE = {
                  "dasselbe (z. B. ein weiteres Brett für ein laufendes Spiel); höchstens eine je Antwort",
                  {"titel": "kurzer Titel", "auftrag": "genau, was zu sehen ist und wie man damit umgeht",
                   "basis": "id einer bestehenden Leinwand, die geändert, repariert oder neu gestartet werden soll (die neue "
-                           "Fassung ersetzt sie), sonst leer"}),
+                           "Fassung ersetzt sie), sonst leer",
+                  "neu_beginnen": "„ja“ nur, wenn der Mensch von vorn anfangen oder etwas anderes spielen will; sonst leer – dann bleibt der "
+                                  "Stand der bisherigen Leinwand (z. B. die laufende Partie) erhalten"}),
     "leinwand_senden": ("Einer Leinwand im Chat antworten (z. B. deinen Spielzug machen) gemäß ihrer Schnittstelle; "
                         "höchstens einmal je Antwort (ein Zug)",
                         {"id": "id der Leinwand", "nachricht": "JSON-Objekt gemäß Schnittstelle"}),
@@ -2403,7 +2544,7 @@ NACHDENKEN = ("Gründlich und in Ruhe über eine schwierige Frage nachdenken (Re
               "dauert einige Sekunden", {"frage": "die vollständige Frage mit allen nötigen Angaben"})
 WEITERE_ANGABEN = {"geist_fragen": ("an", "text"), "geist_wissen": ("von", "art", "suche"),
                    "wissen_uebernehmen": ("von", "einsicht", "faehigkeit"), "verbund_antworten": ("nr", "text")}
-FREIWILLIG = {"frage", "id", "basis", "suche", "einsicht", "faehigkeit", "nr"}
+FREIWILLIG = {"frage", "id", "basis", "neu_beginnen", "suche", "einsicht", "faehigkeit", "nr"}
 
 
 def werkzeug_zeile(name: str, beschreibung: str, angaben: dict) -> str:
@@ -3144,8 +3285,9 @@ def verbreiten(sieger: dict, sal: float, konkurrenten: int):
 def gespraech_schritt(warten_s: float = 30):
     """Ein Beitrag des Gesprächs: sofort, der Reihe nach; inzwischen zusammen Gesagtes wird zusammen beantwortet."""
     try:
-        wartend = [nimm(gespraech.get(timeout=warten_s))]
+        wartend = [nimm(gespraech.get(timeout=min(warten_s, 2) if leinwand_faellig() else warten_s))]
     except queue.Empty:
+        leinwand_nachholen()                     # gerade spricht niemand: ausstehende Antworten in Leinwänden
         return
     while True:
         try:
