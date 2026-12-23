@@ -16,12 +16,16 @@ Die Brücke (``BRUECKE``) wird vor den Inhalt gesetzt und stellt im Dokument ``l
     lifespace.bereit(zustand => …)          // nach dem Laden, mit dem zuletzt gespeicherten Zustand (oder null)
     lifespace.empfangen(nachricht => …)     // Nachrichten des Geistes (auch verpasste, der Reihe nach)
     lifespace.speichern(zustand)            // dauerhaft speichern (übersteht Neuladen)
-    lifespace.senden(text, daten, {bild})   // an den Geist: erscheint im Chat als Eingabe des Menschen
+    lifespace.senden(text, daten, {antwort, bild})   // an den Geist (nie in den Dialog)
     lifespace.thema                         // "hell" | "dunkel"
 
 ``senden`` gilt nur als Folge einer echten Handlung des Menschen in der Leinwand (Klick, Berührung, Taste in den
 letzten ``SENDEN_NACH_HANDLUNG_MS``) und nie aus ``empfangen`` heraus. Sonst schickt jede Leinwand beim Öffnen des
 Chats „Spiel bereit“ an den Geist, und Zug des Geistes → Meldung der Leinwand → Zug des Geistes … wird zur Schleife.
+
+Was in einer Leinwand geschieht, steht nie im Dialog (Benutzer, 23.12.: ein Go-Brett schrieb jeden Zug hinein, und der
+Geist antwortete auf jeden, bis das Token-Limit erreicht war): Es geht als Ereignis ``leinwand.eingabe`` an den Geist, der
+nur den letzten Stand behält. Mit ``antwort: true`` antwortet er – in der Leinwand, nicht im Dialog.
 """
 
 from __future__ import annotations
@@ -117,8 +121,9 @@ BRUECKE = r"""<script>/* lifespace-Brücke (vom Controller eingefügt) */
       }
       var json = null;
       try { json = daten === undefined ? null : JSON.stringify(daten); } catch (e) { melde("senden: " + e); }
-      return bild(optionen && optionen.bild).then(function (b) {
-        post({typ: "senden", text: String(text || "").slice(0, 4000), daten: json, bild: b, nutzer: true});
+      return bild(optionen && optionen.antwort === true && optionen.bild).then(function (b) {
+        post({typ: "senden", text: String(text || "").slice(0, 4000), daten: json, bild: b, nutzer: true,
+              antwort: !!(optionen && optionen.antwort === true)});
         return true;
       });
     }

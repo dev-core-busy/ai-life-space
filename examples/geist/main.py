@@ -188,6 +188,9 @@ def einlassen(ev: dict):
         return                                   # über fremde Skripte entscheidet ihr Entwickler
     if d.get("nur_stopp") is True and ev.get("von") == "controller":
         return                                   # „Stopp!“: verstummt bin ich schon, darauf ist nichts zu sagen
+    if ev.get("topic") == "leinwand.eingabe":
+        leinwand_eingabe(ev)
+        return
     if gespraech is not None and an_mich_gesagt(ev):
         gespraech.put({"_k": {**kandidat(ev), "typ": "dialog", "basis": 1.0}})
         return
@@ -2136,17 +2139,20 @@ Im Dokument gibt es bereits das Objekt `lifespace` (nicht selbst definieren):
 - lifespace.bereit(zustand => {…}) – Einstieg, wenn alles geladen ist. zustand = zuletzt gespeicherter Zustand oder null.
   Ist er nicht null, genau diesen Stand wiederherstellen – die Seite wird bei jedem Öffnen des Chats neu geladen.
 - lifespace.speichern(zustand) – den vollständigen Zustand (JSON) nach JEDER Änderung speichern.
-- lifespace.senden(text, daten, {bild}) – dir (dem Geist) etwas mitteilen, z. B. nach dem Zug des Menschen oder per Knopf.
+- lifespace.senden(text, daten, {antwort, bild}) – dir (dem Geist) den Stand mitteilen, z. B. nach dem Zug des Menschen.
+  Ohne antwort nimmst du ihn nur zur Kenntnis und antwortest NICHT. Mit antwort: true antwortest du mit einer Nachricht an
+  empfangen – das kostet jedes Mal einen langsamen LLM-Aufruf: nur, wenn es ohne dich wirklich nicht geht (z. B. ein Text des
+  Menschen ist zu beurteilen), nie bei jedem Klick und nie für Spielzüge, die sich berechnen lassen.
   NUR direkt als Folge einer Handlung des Menschen (Klick, Berührung, Taste): beim Laden, in bereit(), per Timer oder
   aus empfangen heraus verwirft die Brücke es – also nie „bereit“, „Spiel gestartet“ oder deinen eigenen Zug melden.
-  text = kurze, für Menschen lesbare Beschreibung (erscheint im Chat); daten = JSON mit allem, was du zum Antworten brauchst
-  (z. B. das ganze Brett als Textraster mit Koordinaten, die bisherigen Züge, wer am Zug ist). Optional bild = ein
+  text = kurze, für Menschen lesbare Beschreibung; daten = JSON mit allem, was du zum Antworten brauchst
+  (z. B. das ganze Brett als Textraster mit Koordinaten, die bisherigen Züge, wer am Zug ist). Nur mit antwort: bild = ein
   <canvas>-Element (WebGL nur mit preserveDrawingBuffer: true), damit du das Bild ansehen kannst. Nie in Schleifen senden.
 - lifespace.empfangen(nachricht => {…}) – Nachrichten von dir, z. B. dein Spielzug; danach den Zustand speichern.
 - lifespace.thema – "hell" oder "dunkel": Farben passend wählen und den Hintergrund selbst setzen.
 
 Spiele und Werkzeuge: Regeln und Prüfungen (gültige Züge, Schlagen, Punkte, Spielende …) vollständig in JavaScript
-umsetzen – du antwortest später nur mit Nachrichten. Eine ungültige Nachricht von dir freundlich anzeigen und mit
+umsetzen, auch die Züge des Gegners: Den Computergegner rechnet das Dokument selbst, sofort und ohne auf dich zu warten. Eine ungültige Nachricht von dir freundlich anzeigen und mit
 lifespace.senden samt Grund zurückmelden. Deutlich zeigen, wer am Zug ist. Gut bedienbar mit Maus und Touch, sauber und
 ansprechend gestaltet, deutsche Beschriftung. Lieber schlicht und fehlerfrei als überladen.
 
@@ -2274,6 +2280,50 @@ def leinwand_senden(e) -> str:
     return f"Nachricht an die Leinwand {lid} geschickt (Nr. {seq}): {json.dumps(nachricht, ensure_ascii=False)[:300]}"
 
 
+LEINWAND_FRISCH_S = 3600                 # so lange gehört der zuletzt gemeldete Stand noch zum Gespräch
+leinwand_stand: dict[str, dict] = {}     # id → letzte Eingabe des Menschen darin {text, daten, zeit}; nur im Arbeitsspeicher
+
+
+def leinwand_eingabe(ev: dict):
+    """Der Mensch hat in einer Leinwand gehandelt. Das ist kein Gespräch: Ich behalte nur den letzten Stand (keine Erinnerung,
+    keine Antwort im Dialog, kein LLM). Verlangt das Dokument eine Antwort (``antwort``), gebe ich sie in der Leinwand."""
+    d = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+    lid = d["leinwand"].get("id") if isinstance(d.get("leinwand"), dict) else None
+    if ev.get("von") != "admin" or not isinstance(lid, str) or not LEINWAND_ID.match(lid):
+        return                                   # nur aus der Oberfläche, nie von einem Skript nachgemacht
+    zeit = zahl(ev.get("ts"), time.time())
+    leinwand_stand.pop(lid, None)
+    leinwand_stand[lid] = {"text": str(d.get("text") or "")[:500], "daten": d.get("leinwand_daten"), "zeit": zeit}
+    for alt in list(leinwand_stand)[:-10]:
+        leinwand_stand.pop(alt, None)
+    if d.get("antwort") is True and gespraech is not None:
+        gespraech.put({"_k": {**kandidat(ev), "typ": "leinwand", "eingang": zeit}})
+
+
+def leinwand_antworten(k: dict):
+    """Eine Nachricht an die Leinwand, sonst nichts – was darin geschieht, steht nie im Dialog."""
+    lid = k["daten"]["leinwand"]["id"]
+    if leinwand_stand.get(lid, {}).get("zeit", 0) > k["eingang"]:
+        return                                   # der Mensch ist schon weiter: nur auf den neuesten Stand antworten
+    gesehen.clear()
+    gezeichnet.clear()
+    im_zug.clear()
+    with lifespace.llm.vorrang(sofort=True):
+        getan = handeln_sicher(k["inhalt"], kg.hauptperson() or "mensch", [], leinwand_kontext(k["daten"]), 1,
+                               "- leinwand_senden: " + GESPRAECH_WERKZEUGE["leinwand_senden"][0]
+                               + ', eingabe = {"id": "…", "nachricht": {…}}', {"leinwand_senden"})
+    if not any(g.startswith("leinwand_senden(") for g in getan):
+        print(f"Leinwand {lid}: keine Antwort ({'; '.join(getan)[:300] or 'nichts zu tun'})", flush=True)
+
+
+def leinwand_zuletzt(lid: str) -> str:
+    """Was der Mensch dort zuletzt getan hat – damit „wie stehe ich?“ im Gespräch beantwortbar bleibt."""
+    s = leinwand_stand.get(lid)
+    if not s or time.time() - s["zeit"] > LEINWAND_FRISCH_S:
+        return ""
+    return f"; zuletzt dort ({vor(time.time() - s['zeit'])}): {s['text']} – {json.dumps(s['daten'], ensure_ascii=False)[:1500]}"
+
+
 def leinwand_kontext(daten: dict) -> str:
     """Kontext für eine Eingabe: aus einer Leinwand (Schnittstelle, Daten, Zustand, mitgeschicktes Bild) bzw.
     die zuletzt gezeichneten Leinwände."""
@@ -2304,6 +2354,7 @@ def leinwand_kontext(daten: dict) -> str:
         teile.append("Deine Leinwände im Chat (neueste zuletzt; ändern, reparieren oder neu starten mit zeichnen und "
                      "basis = id – das ersetzt die alte, statt eine weitere daneben zu stellen): " + "; ".join(
             f"„{str(x.get('titel'))[:80]}“ id {x['id']} – Schnittstelle: {str(x.get('schnittstelle') or '')[:300]}"
+            + leinwand_zuletzt(x["id"])
             for x in bisher[-3:]))
     import base64
     for b in (daten.get("bilder") if isinstance(daten.get("bilder"), list) else [])[:1]:
@@ -3107,6 +3158,9 @@ def gespraech_schritt(warten_s: float = 30):
     if not wartend:
         return
     k = wartend[0]
+    if k["topic"] == "leinwand.eingabe":
+        leinwand_antworten(k)
+        return
     danach(verbreiten, k, salienz(k, {}), len(wartend) - 1)
     if dialog(k, strategie()) is not None:       # überholt: Der Mensch sprach weiter – mit dem Nachsatz zusammen
         gespraech.put({"_k": k})
@@ -3252,7 +3306,7 @@ def main():
     verlauf_aufbauen()
     for schleife in (gespraech_schleife, nachher_schleife):
         threading.Thread(target=schleife, name=schleife.__name__, daemon=True).start()
-    for muster in list(WAHRNEHMUNG) + ["ws.kandidat"]:
+    for muster in list(WAHRNEHMUNG) + ["ws.kandidat", "leinwand.eingabe"]:
         lifespace.events.subscribe(muster, einlassen)
     for muster in ("faehigkeit.gelernt", "faehigkeit.abgelehnt"):
         lifespace.events.subscribe(muster, lernergebnis)

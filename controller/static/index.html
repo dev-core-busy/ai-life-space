@@ -3179,17 +3179,28 @@ async function lwLaden(f, id) {
 }
 async function lwSenden(f, s, d) {
   if (d.nutzer !== true) return;              // nur nach einer Handlung des Menschen (prüft die Brücke)
+  // Nie in den Dialog: Der Geist bekommt den Stand still mit; nur mit „antwort“ antwortet er – in der Leinwand
+  const box = f.closest(".leinwand"), data = {text: String(d.text || "").slice(0, 4000) || "(Eingabe in der Leinwand)",
+    von: "mensch", leinwand: {id: s.id, titel: box.dataset.titel}};
+  if (typeof d.daten === "string" && d.daten.length <= 32768) { try { data.leinwand_daten = JSON.parse(d.daten); } catch {} }
+  if (d.antwort !== true) {                   // gesammelt: nur der letzte Stand zählt
+    s.still = data;
+    s.stillTimer ??= setTimeout(() => {
+      s.stillTimer = null;
+      rpc("events.publish", {topic: "leinwand.eingabe", data: s.still}).catch(e => console.warn("Leinwand:", e.message));
+    }, LW_SENDEN_ABSTAND_MS);
+    return;
+  }
+  clearTimeout(s.stillTimer); s.stillTimer = null;      // ein älterer stiller Stand ist damit überholt
+  data.antwort = true;
   const jetzt = Date.now();
   s.gesendet = s.gesendet.filter(t => jetzt - t < LW_SENDEN_FENSTER_MS);
   if (s.gesendet.length && jetzt - s.gesendet[s.gesendet.length - 1] < LW_SENDEN_ABSTAND_MS) return;   // Schutz vor Schleifen
   if (s.gesendet.length >= LW_SENDEN_MAX) { toast("Die Leinwand sendet zu oft – Nachricht verworfen", true); return; }
   s.gesendet.push(jetzt);
-  const box = f.closest(".leinwand"), data = {text: String(d.text || "").slice(0, 4000) || "(Eingabe in der Leinwand)",
-    von: "mensch", leinwand: {id: s.id, titel: box.dataset.titel}};
-  if (typeof d.daten === "string" && d.daten.length <= 32768) { try { data.leinwand_daten = JSON.parse(d.daten); } catch {} }
   const bild = typeof d.bild === "string" && d.bild.match(/^data:(image\/jpeg);base64,([A-Za-z0-9+/=]+)$/);
   if (bild && bild[2].length <= 170000) data.bilder = [{base64: bild[2], typ: bild[1], quelle: "leinwand", titel: box.dataset.titel}];
-  if (await act(() => rpc("events.publish", {topic: "dialog.eingabe", data}))) loadChat();
+  await act(() => rpc("events.publish", {topic: "leinwand.eingabe", data}));
 }
 window.addEventListener("message", ev => {
   const d = ev.data;

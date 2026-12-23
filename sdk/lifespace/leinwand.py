@@ -7,8 +7,9 @@ Diagramm, Spielbrett, 3D-Ansicht …). Läuft im Browser isoliert; Netz nur zu f
     info = lifespace.leinwand.lesen(lw["id"])                 # Titel, Schnittstelle, Zustand, Fehler, Nachrichten
 
 Im Dokument steht ``lifespace`` bereit: ``bereit(fn)``, ``empfangen(fn)``, ``speichern(zustand)``,
-``senden(text, daten, {bild})`` (erscheint im Chat als Eingabe des Menschen, Feld ``leinwand``; nur direkt nach
-einer Handlung des Menschen, nie beim Laden oder aus ``empfangen``), ``thema``.
+``senden(text, daten, {antwort, bild})`` (Ereignis ``leinwand.eingabe``, nie im Dialog; nur mit ``antwort: true`` antwortet
+der Geist, und zwar in der Leinwand; nur direkt nach einer Handlung des Menschen, nie beim Laden oder aus ``empfangen``),
+``thema``.
 """
 
 from __future__ import annotations

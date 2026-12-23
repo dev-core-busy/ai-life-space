@@ -161,6 +161,9 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Leinwände schreiben nicht in den Dialog (0.11.79):** Züge und Klicks in einer Leinwand erscheinen nicht mehr als
+  Nachrichten und lösen keine Antwort aus; der Geist kennt nur den letzten Stand. Eine Antwort gibt es nur, wenn die Leinwand
+  sie verlangt (`antwort: true`), und dann in der Leinwand. Computergegner rechnet das Dokument selbst.
 - **Leinwände passen in den Dialog (0.11.78):** Ist eine Leinwand (Spielbrett, Diagramm …) höher als das Dialogfenster oder breiter
   als die Sprechblase, wird sie als Ganzes verkleinert statt zu scrollen; würde sie dafür zu klein (Handy, lange Texte), bleibt
   sie lesbar groß und der Dialog scrollt. Der Geist liefert nur vollständige Dokumente aus: Reicht das Token-Budget nicht,
@@ -382,8 +385,9 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
 - **Leinwände im Dialog (0.11.9):** Der Geist kann im Chat zeichnen und mit dir interagieren – Zeichnung, Diagramm,
   Karte, Spielbrett (z. B. „Zeichne ein Go-Brett, ich will gegen dich spielen“), 3D-Ansicht (three.js), Animation,
   Simulation, Rechner, Quiz. Er schreibt dafür ein vollständiges HTML-Dokument (Werkzeug `zeichnen`, Ändern/Reparieren mit
-  `basis`), das unter seiner Antwort läuft. Was du darin tust (Zug, Knopf, eigene Zeichnung samt Bild), kommt als
-  Nachricht bei ihm an; er antwortet darin mit `leinwand_senden` (z. B. seinem Zug). Spielregeln stecken im Dokument,
+  `basis`), das unter seiner Antwort läuft. Was du darin tust (Zug, Knopf, eigene Zeichnung), bekommt er
+  still mit und kennt den Stand, wenn du danach fragst; im Dialog steht davon nichts. Nur wenn das Dokument es verlangt
+  (`antwort: true`), antwortet er – in der Leinwand (`leinwand_senden`). Spielregeln und Computergegner stecken im Dokument,
   der Stand übersteht Neuladen, Fehler der Leinwand erscheinen darunter („Dem Geist melden“). Sicherheit: jede
   Leinwand läuft in einem `sandbox`-iframe mit eigenem, undurchsichtigem Ursprung (kein Zugriff auf Sitzung, Cookies
   oder `/api`), Netz nur zu cdn.jsdelivr.net, unpkg.com, cdnjs.cloudflare.com und esm.sh (CSP), keine Formulare;
@@ -606,7 +610,7 @@ lifespace.leinwand.senden(lw["id"], {"zug": "Q16"})    # → lifespace.empfangen
 ```
 
 Im HTML einer Leinwand steht `lifespace` bereit: `bereit(zustand => …)`, `speichern(zustand)`,
-`empfangen(nachricht => …)`, `senden(text, daten, {bild: canvas})` und `thema` („hell“/„dunkel“).
+`empfangen(nachricht => …)`, `senden(text, daten, {antwort: true, bild: canvas})` und `thema` („hell“/„dunkel“).
 
 Arbeitsverzeichnis in der Sandbox ist `/life-space/<name>`; das ganze `life-space/` ist schreibbar.
 Nachrichten- und Tool-Format: siehe `sdk/lifespace/llm.py`.

@@ -2559,6 +2559,8 @@ class Controller:
                 ev = await self.events.publish("dialog.eingabe", data, von="admin")
                 await self._freigabe_bestaetigt(text)
                 return {"zugestellt": ev["zugestellt"]}
+        elif params.get("topic") == "leinwand.eingabe":
+            self.approvals.kontakt()             # Mensch bedient eine Leinwand: da, aber kein Gespräch (nie im Dialog)
         try:
             ev = await self.events.publish(params.get("topic"), data, von="admin")
         except EventError as exc:

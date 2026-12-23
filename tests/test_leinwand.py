@@ -292,11 +292,12 @@ setTimeout(async () => {                       // erst nachdem die Brücke (unte
   const unecht = await lw().senden("x", {});
   feuer("pointerdown", {isTrusted: true});
   const nachKlick = await lw().senden("Zug D4", {zug: "D4"});
+  await lw().senden("Beurteile das", {}, {antwort: true});
   let ausEmpfang = null;
   lw().empfangen(n => { ausEmpfang = lw().senden("Antwort auf " + n.zug, {}); });
   feuer("message", {source: oben, data: {lifespace: 1, typ: "nachricht", seq: 1, nachricht: {zug: "Q16"}}});
   const ergebnis = {beimLaden, unecht, nachKlick, ausEmpfang: await ausEmpfang,
-                    texte: gesendet().map(p => [p.text, p.nutzer])};
+                    texte: gesendet().map(p => [p.text, p.nutzer, p.antwort])};
   process.stdout.write(JSON.stringify(ergebnis));
   process.exit(0);                             // offener 4-s-Zeitgeber der Brücke
 }, 0);
@@ -313,7 +314,85 @@ def test_bruecke_sendet_nur_nach_handlung_des_menschen(tmp_path):
     aus = subprocess.run(["node", str(tmp_path / "t.js")], check=True, capture_output=True, text=True, timeout=30)
     e = json.loads(aus.stdout)
     assert e == {"beimLaden": False, "unecht": False, "nachKlick": True, "ausEmpfang": False,
-                 "texte": [["Zug D4", True]]}
+                 "texte": [["Zug D4", True, False], ["Beurteile das", True, True]]}
+
+
+SENDEN_TEST = r"""
+const NUR_LESEN = false, toast = () => {}, act = async f => { await f(); return true; };
+const gesendet = [], rpc = async (m, p) => { gesendet.push([m, p.topic, p.data.text, p.data.antwort === true, !!p.data.bilder]); };
+const f = {closest: () => ({dataset: {titel: "Go"}})}, s = {id: "a".repeat(16), gesendet: []};
+const d = (text, mehr) => ({nutzer: true, text, daten: "{}", bild: "data:image/jpeg;base64,AAAA", ...mehr});
+(async () => {
+  await lwSenden(f, s, d("ohne Handlung", {nutzer: false}));
+  for (let i = 1; i <= 40; i++) await lwSenden(f, s, d("Zug " + i));      // schnelle Züge: nur der letzte Stand
+  await new Promise(r => setTimeout(r, LW_SENDEN_ABSTAND_MS + 200));
+  await lwSenden(f, s, d("Zug 41"));
+  await lwSenden(f, s, d("Beurteile das", {antwort: true}));               // überholt den stillen Stand
+  await new Promise(r => setTimeout(r, LW_SENDEN_ABSTAND_MS + 200));
+  process.stdout.write(JSON.stringify(gesendet));
+})();
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node fehlt")
+def test_oberflaeche_schickt_zuege_nie_in_den_dialog(tmp_path):
+    import json
+    html = (ROOT / "controller/static/index.html").read_text()
+    js = re.search(r"const LW_SENDEN_ABSTAND_MS.*?\n", html).group(0) \
+        + re.search(r"async function lwSenden.*?\n}\n", html, re.S).group(0)
+    (tmp_path / "s.js").write_text(js + SENDEN_TEST)
+    aus = subprocess.run(["node", str(tmp_path / "s.js")], check=True, capture_output=True, text=True, timeout=30)
+    assert json.loads(aus.stdout) == [["events.publish", "leinwand.eingabe", "Zug 40", False, False],
+                                      ["events.publish", "leinwand.eingabe", "Beurteile das", True, True]]
+
+
+def test_eingabe_in_der_leinwand_steht_nicht_im_dialog(ext):
+    admin = Client(str(ext.cfg.admin_socket))
+    try:
+        vorher = [e["id"] for e in admin.call("dialog.verlauf", {})]
+        lw = lifespace.leinwand.erstellen("Go", GO)
+        ext.controller.approvals.letzter_kontakt = 0
+        admin.call("events.publish", {"topic": "leinwand.eingabe", "data": {
+            "text": "Kim setzt E5", "von": "mensch", "leinwand": {"id": lw["id"]}, "leinwand_daten": {"zug": "E5"}}})
+        time.sleep(0.2)
+        assert [e["id"] for e in admin.call("dialog.verlauf", {})] == vorher
+        assert ext.controller.approvals.anwesend()                          # der Mensch ist aber da
+    finally:
+        admin.close()
+
+
+def test_geist_antwortet_auf_zuege_nur_wenn_verlangt_und_nie_im_dialog(monkeypatch):
+    import queue
+    g = lade_geist()
+    lid, gesendet, veroeffentlicht, gemerkt, fragen = "f" * 16, [], [], [], []
+    monkeypatch.setattr(g, "gespraech", queue.Queue())
+    monkeypatch.setattr(g.kg, "selbst", lambda f, d=None: [{"id": lid, "titel": "Go"}] if f == "leinwaende" else d)
+    monkeypatch.setattr(g.kg, "hauptperson", lambda: "Kim")
+    monkeypatch.setattr(g.kg, "merke", lambda *a, **k: gemerkt.append(a))
+    monkeypatch.setattr(g.lifespace.events, "publish", lambda t, d=None: veroeffentlicht.append(t))
+    monkeypatch.setattr(g.lifespace.leinwand, "senden", lambda i, n: gesendet.append((i, n)) or 1)
+    monkeypatch.setattr(g.lifespace.leinwand, "lesen", lambda i, mit_html=False: {
+        "titel": "Go", "schnittstelle": "versteht {urteil}", "zustand": None, "fehler": None})
+    monkeypatch.setattr(g.kg, "frage_json", lambda *a, **k: fragen.append(a) or {
+        "aktion": "leinwand_senden", "eingabe": {"id": lid, "nachricht": {"urteil": "gut"}}})
+
+    def eingabe(text, von="admin", **mehr):
+        g.einlassen({"topic": "leinwand.eingabe", "von": von, "ts": time.time(), "data": {
+            "text": text, "von": "mensch", "leinwand": {"id": lid}, "leinwand_daten": {"brett": "X.O"}, **mehr}})
+
+    eingabe("Zug E5")                                                       # still: kein LLM, keine Antwort, keine Erinnerung
+    eingabe("nachgemacht", von="skript", antwort=True)
+    assert g.gespraech.empty() and g.eingang.empty() and not fragen
+    kontext = g.leinwand_kontext({"text": "wie stehe ich?"})                # der Stand ist trotzdem bekannt
+    assert "Zug E5" in kontext and "X.O" in kontext and "nachgemacht" not in kontext
+
+    eingabe("Text 1", antwort=True)
+    time.sleep(0.01)
+    eingabe("Text 2", antwort=True)                                         # Text 1 ist damit überholt
+    g.gespraech_schritt(0.1)
+    g.gespraech_schritt(0.1)
+    assert gesendet == [(lid, {"urteil": "gut"})] and len(fragen) == 1 and "Text 2" in fragen[0][0]
+    assert not gemerkt and not [t for t in veroeffentlicht if t.startswith("dialog.")]
 
 
 GROESSE_TEST = r"""
