@@ -82,6 +82,7 @@ class Controller:
         self._stopping = False
         self._ereignisstarts: dict[str, deque] = {}
         self._wartende_ereignisse: dict[str, deque] = {}        # kamen, während das Skript noch arbeitete
+        self._fuer_geist: deque[dict] = deque(maxlen=self.FUER_GEIST_MAX)    # vom Menschen, während der Geist nicht zuhörte
         self._llm_laufend: dict[tuple, asyncio.Future] = {}   # (Verbindung, Anfrage) → laufender LLM-Aufruf eines Skripts
         self._llm_abgebrochen: set[tuple] = set()
         self.live_wecker: set[asyncio.Event] = set()          # offene Oberflächen (web.py, /api/live)
@@ -365,7 +366,7 @@ class Controller:
     EREIGNISSTARTS_MAX = 20            # je Skript in EREIGNISSTARTS_FENSTER_S – Schutz vor Ereignisketten
     EREIGNISSTARTS_FENSTER_S = 600
 
-    GESPRAECH_ANZEIGE_S = {"gehoert": 15, "denkt": 180}
+    GESPRAECH_ANZEIGE_S = {"gehoert": 15, "denkt": 180, "weckt": 60, "wartet": 300}
 
     def _gespraech_merken(self, event: dict):
         d = event.get("data") if isinstance(event.get("data"), dict) else {}
@@ -422,6 +423,7 @@ class Controller:
     async def _on_event(self, event: dict):
         """Startet Skripte, deren Manifest-``ausloeser`` auf das Ereignis passt."""
         self._gespraech_merken(event)
+        wecken = self._fuer_geist_merken(event)      # vor dem ersten await: sonst könnte er sich dazwischen anmelden
         d = event.get("data") if isinstance(event.get("data"), dict) else {}
         if event["topic"] == "dialog.eingabe" and event.get("von") == "admin" and not d.get("freigabe_antwort") \
                 and not d.get("leinwand") and self.hardware.lautsprecher.redet():
@@ -454,6 +456,8 @@ class Controller:
             self.vorgaben.nachricht_merken(text)
             if await self.approvals.antwort_aus_text(text, "Sprache"):
                 await self._freigabe_bestaetigt(text)
+        if wecken:
+            await self._geist_wecken(event)
         if self._start_block():
             return
         quelle = (event.get("von") or "").split("@")[0]
@@ -472,6 +476,61 @@ class Controller:
                 continue
             if any(topic_matches(p, event["topic"]) for p in mf.ausloeser):
                 await self._durch_ereignis(name, mf, event)
+
+    # -- Der Mensch spricht den Geist an, und der läuft gerade nicht ---------
+    GEIST = "geist"
+    FUER_GEIST_MAX = 20
+
+    def _fuer_geist_merken(self, event: dict) -> bool:
+        """Wartet ein Mensch auf eine Antwort, während der Geist nicht läuft, noch hochfährt oder angehalten ist? Dann muss er
+        geweckt werden; was er nicht mitbekommen hat, bekommt er, sobald er zuhört (``_ev_subscribe``)."""
+        d = event.get("data") if isinstance(event.get("data"), dict) else {}
+        thema, von = event["topic"], event.get("von")
+        if d.get("freigabe_antwort") or d.get("nur_stopp"):
+            return False
+        # Ohne Weckwort zählt nur die Folgefrage bzw. der Gesprächsmodus – ein Fernseher soll den Geist nicht starten
+        if not (thema == "dialog.eingabe" and von == "admin" and d.get("von") not in kognition.INTERNE_PARTNER
+                or thema == "mikrofon.weckwort" and von == "controller"
+                or thema == "mikrofon.transkript" and von == "controller" and d.get("folgefrage") is True):
+            return False
+        run = self.sandbox.runs.get(self.GEIST)
+        if run and run.running and self.events.hoert(self.GEIST, thema):
+            return run.paused
+        if self.GEIST not in self.sandbox.discover():
+            return False
+        self._fuer_geist.append(event)
+        return True
+
+    async def _geist_wecken(self, event: dict | None = None):
+        """Startet den Geist bzw. setzt ihn fort – auch, wenn er von Hand gestoppt wurde oder nach zu vielen Abstürzen
+        pausiert: Wer ihn anspricht, will eine Antwort. Eine Pause des ganzen Systems bleibt bestehen."""
+        def zeigen(stand: str, grund: str = ""):
+            if event:
+                d = event.get("data") if isinstance(event.get("data"), dict) else {}
+                self._gespraech = {"stand": stand, "text": str(d.get("text") or "")[:300], "seit": event["ts"], "grund": grund,
+                                   "gesprochen": event["topic"].startswith("mikrofon.")}
+                self._live_melden()
+        if grund := self._start_block():
+            return zeigen("wartet", grund)
+        zeigen("weckt")
+        run = self.sandbox.runs.get(self.GEIST)
+        try:
+            if run and run.running:
+                if run.paused:
+                    self.sandbox.resume(self.GEIST)
+            elif self.GEIST not in self.sandbox._starting:
+                await self.sandbox.start(self.GEIST)
+                log.info("Geist gestartet: ein Mensch spricht ihn an")
+        except SandboxError as exc:
+            log.warning("Geist wecken: %s", exc)
+            zeigen("wartet", f"Der Geist lässt sich nicht starten: {exc}")
+
+    def _geist_nachreichen(self, conn, pattern: str):
+        """Der Geist hört wieder zu: was der Mensch inzwischen gesagt oder geschrieben hat. Gesprochenes verfällt."""
+        for event in [e for e in self._fuer_geist if topic_matches(pattern, e["topic"])]:
+            self._fuer_geist.remove(event)
+            if event["topic"] == "dialog.eingabe" or time.time() - event["ts"] <= self.EREIGNIS_VERFALL_S:
+                self.events.zustellen(conn, event)
 
     EREIGNISSE_WARTEND = 5             # so viele merkt sich der Controller je Skript, solange es noch am vorigen arbeitet
     EREIGNIS_VERFALL_S = 120
@@ -591,6 +650,8 @@ class Controller:
         self.pause_datei.unlink(missing_ok=True)
         await self.hardware.start()
         belebt = await self.sandbox.revive(pause_s=0)          # z. B. nach Neustart während der Pause
+        if self._fuer_geist:
+            await self._geist_wecken()                         # während der Pause geschrieben
         log.warning("System fortgesetzt nach %.0f s", dauer)
         await self.events.publish("system.fortgesetzt", {"skripte": fortgesetzt + belebt}, von="controller")
         return {"pausiert": False, "fortgesetzt": fortgesetzt, "gestartet": belebt, "dauer_s": round(dauer)}
@@ -698,6 +759,8 @@ class Controller:
                     belebt = await self.sandbox.revive()
                     if belebt:
                         log.info("Wiederbelebt: %s", ", ".join(belebt))
+                    if self._fuer_geist:
+                        await self._geist_wecken()             # Start war gesperrt oder gescheitert
             except Exception:  # noqa: BLE001 – der Dauerbetrieb darf nie enden
                 log.exception("Dauerbetrieb")
 
@@ -1079,6 +1142,8 @@ class Controller:
             self.events.subscribe(ctx.conn, params.get("pattern"))
         except EventError as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
+        if ctx.script == self.GEIST and self._fuer_geist:
+            self._geist_nachreichen(ctx.conn, params["pattern"])
         return {"ok": True}
 
     async def _ev_unsubscribe(self, ctx, params):
@@ -1949,6 +2014,8 @@ class Controller:
         return {"name": run.name, "pid": run.proc.pid}
 
     async def _a_stop(self, ctx, params):
+        if params.get("name") == self.GEIST:
+            self._fuer_geist.clear()             # der Mensch will Ruhe: Liegengebliebenes startet ihn nicht wieder
         try:
             run = await self.sandbox.stop(params.get("name", ""))
         except SandboxError as exc:

@@ -65,6 +65,18 @@ class EventBus:
         else:
             self._subs.get(conn, set()).discard(pattern)
 
+    def hoert(self, script: str, topic: str) -> bool:
+        """Hat dieses Skript gerade eine offene Verbindung, die das Thema abonniert hat?"""
+        return any(getattr(conn, "script", None) == script and not getattr(conn, "closed", False)
+                   and any(matches(p, topic) for p in patterns) for conn, patterns in self._subs.items())
+
+    def zustellen(self, conn, event: dict):
+        """Nicht auf langsame Empfänger warten: Zustellung als eigene Aufgabe (die Reihenfolge je Verbindung bleibt
+        durch deren Sperre erhalten)."""
+        t = asyncio.create_task(conn.notify("event", event))
+        self._zustellungen.add(t)
+        t.add_done_callback(self._zustellungen.discard)
+
     async def publish(self, topic: str, data=None, von: str | None = None, sender=None) -> dict:
         check_topic(topic)
         if len(json.dumps(data, ensure_ascii=False, default=str)) > MAX_DATA:
@@ -79,11 +91,7 @@ class EventBus:
             if conn is sender:
                 continue
             if any(matches(p, topic) for p in patterns):
-                # nicht auf langsame Empfänger warten: Zustellung als eigene Aufgabe
-                # (Reihenfolge je Verbindung bleibt durch deren Sperre erhalten)
-                t = asyncio.create_task(conn.notify("event", event))
-                self._zustellungen.add(t)
-                t.add_done_callback(self._zustellungen.discard)
+                self.zustellen(conn, event)
                 zugestellt += 1
         if self.on_publish:
             await self.on_publish(event)

@@ -161,6 +161,10 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Ansprechen weckt den Geist (0.11.80):** `geist` läuft dauerhaft. Läuft er doch einmal nicht (von Hand gestoppt, nach
+  Abstürzen, beim Hochfahren) oder ist er angehalten, startet ihn eine Nachricht im Dialog, das Weckwort oder das Gespräch über
+  das Mikrofon; die Nachricht wird aufgehoben und kommt an, sobald er zuhört. Ist das ganze System pausiert, wartet sie bis
+  zum Fortsetzen. Der Dialog zeigt nur dann einen Hinweis, wenn der Geist gerade nicht läuft.
 - **Leinwände schreiben nicht in den Dialog (0.11.79):** Züge und Klicks in einer Leinwand erscheinen nicht mehr als
   Nachrichten und lösen keine Antwort aus; der Geist kennt nur den letzten Stand. Eine Antwort gibt es nur, wenn die Leinwand
   sie verlangt (`antwort: true`), und dann in der Leinwand. Computergegner rechnet das Dokument selbst.

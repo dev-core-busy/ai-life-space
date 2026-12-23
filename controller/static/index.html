@@ -530,7 +530,7 @@ Offen: was auf dich oder auf eine Fortsetzung wartet. Ein Klick auf eine Zeile �
         <button class="btn" id="chat-mik"></button>
         <button class="btn primary" id="chat-send">Senden</button></div>
       <div class="alert" id="chat-stt" style="margin-top:8px" hidden></div>
-      <div class="muted" style="margin-top:6px">Antwortet nur, wenn das Skript <span class="mono">geist</span> läuft.</div>
+      <div class="muted" id="chat-geist" style="margin-top:6px" hidden></div>
     </div>
     <div class="panel" id="p-personen" data-menue="Personen">
       <h2>Personen (Kamera)</h2>
@@ -3356,7 +3356,19 @@ function teilZeigen() {
   if (atEnd) box.scrollTop = box.scrollHeight;
 }
 // Unter dem Verlauf: Was passiert gerade mit dem, was ich gesagt habe?
+// Nur wenn der Geist gerade nicht zuhört: Was passiert mit meiner Nachricht?
+function geistLage() {
+  const s = (state?.scripts || []).find(x => x.name === "geist");
+  const mik = state?.hardware?.mikrofon || {}, ww = (mik.weckwort || "").split(",")[0].trim();
+  const wer = ww && mik.aktiv && mik.zuhoeren ? `Deine Nachricht oder „${ww}“` : "Deine Nachricht";
+  const text = !state?.scripts ? "" : !s ? "Das Skript „geist“ fehlt – ohne es antwortet niemand."
+    : state.pause ? "Das System ist pausiert. Der Geist antwortet, sobald du es fortsetzt."
+    : s.pausiert ? `Der Geist ist angehalten. ${wer} setzt ihn fort.`
+    : !s.running ? `Der Geist läuft gerade nicht. ${wer} startet ihn.` : "";
+  $("#chat-geist").textContent = text; $("#chat-geist").hidden = !text;
+}
 function gespraechZeigen() {
+  geistLage();
   const g = state?.gespraech, kurz = t => t.length > 80 ? t.slice(0, 80) + "…" : t;
   const spricht = document.body.classList.contains("spricht") && GESICHT.bis === Infinity;
   const ww = (state?.hardware?.mikrofon?.weckwort || "").split(",")[0].trim();
@@ -3366,7 +3378,8 @@ function gespraechZeigen() {
   const abgerissen = weg.length ? `${weg.map(x => GER_KOPF[x][0]).join(" und ")} dieses Browsers: ${GER.fehler || "wird verbunden …"}` : "";
   $("#chat-stand").textContent = abgerissen ? abgerissen : spricht ? (state?.hardware?.mikrofon?.unterbrechen ? "Der Geist spricht – du kannst ihm ins Wort fallen." : "Der Geist spricht – antworte, sobald er fertig ist.")
     : REDEN.an && stimme?.fremd_vor_s != null && stimme.fremd_vor_s < 5 && g?.stand !== "denkt" ? "Andere Stimme gehört – wird überhört."
-    : !g ? (REDEN.an ? (stimme && !stimme.eingerichtet ? "Ich höre zu, noch auf alle Stimmen. Deine einsprechen: Konfiguration → Hardware → Mikrofon." : "Ich höre zu – sprich einfach.") : "") : g.stand === "denkt" ? `Der Geist denkt nach über: „${kurz(g.text)}“` : `Gehört: „${kurz(g.text)}“` + (ohneAnrede ? ` – nicht auf mich bezogen${ww ? `. Sprich mich mit „${ww}“ an.` : "."}` : "");
+    : !g ? (REDEN.an ? (stimme && !stimme.eingerichtet ? "Ich höre zu, noch auf alle Stimmen. Deine einsprechen: Konfiguration → Hardware → Mikrofon." : "Ich höre zu – sprich einfach.") : "") : g.stand === "denkt" ? `Der Geist denkt nach über: „${kurz(g.text)}“`
+    : g.stand === "weckt" ? "Der Geist wird gestartet und antwortet gleich …" : g.stand === "wartet" ? `Deine Nachricht wartet: ${g.grund}` : `Gehört: „${kurz(g.text)}“` + (ohneAnrede ? ` – nicht auf mich bezogen${ww ? `. Sprich mich mit „${ww}“ an.` : "."}` : "");
 }
 function chatX(id, nurFrage) {           // Eintrag löschen; bei Gesprochenem nur die Frage über der Antwort
   if (!Number.isInteger(id)) return "";
