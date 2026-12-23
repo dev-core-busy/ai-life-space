@@ -2120,11 +2120,12 @@ def bild_suchen(begriff: str, frage: str = "") -> str:
 gezeichnet = EigeneListe([])             # Leinwände der laufenden Antwort (für den Chat)
 leinwand_jetzt = EigenesDict({})         # Leinwand, aus der die aktuelle Eingabe kommt bzw. zuletzt gezeichnet
 LEINWAND_ID = re.compile(r"^[0-9a-f]{16}$")
-LEINWAND_TOKENS = 16000                  # ein ganzes HTML-Dokument plus Denken (bei leerem Längenabbruch doppelt)
+LEINWAND_TOKENS = 32000                  # ein ganzes HTML-Dokument plus Denken (live: mit 16000 brachen beide Go-Bretter ab)
 
 LEINWAND_ANLEITUNG = """Du schreibst ein vollständiges, eigenständiges HTML-Dokument (HTML, CSS und JavaScript in einer
 Datei). Es läuft im Chat in einem isolierten iframe: Breite etwa 700 px (auf dem Handy weniger – passe dich an), die Höhe
-richtet sich nach dem Inhalt (höchstens etwa 75 % der Fensterhöhe; Vollbild ist möglich).
+richtet sich nach dem Inhalt. Was höher als das Dialogfenster ist, wird als Ganzes verkleinert, damit nichts scrollt: Plane
+für alles zusammen (Brett, Anzeigen, Knöpfe) höchstens etwa 600 px Höhe, Nebensächliches neben statt unter das Brett.
 Erlaubt ist alles, was ein Browser kann: SVG, Canvas, WebGL, CSS-Animation, Web Audio, Maus-, Touch- und Tastatur-Ereignisse.
 Bibliotheken NUR von https://cdn.jsdelivr.net, https://unpkg.com, https://cdnjs.cloudflare.com oder https://esm.sh – z. B. 3D:
 <script type="module">import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js";</script>
@@ -2172,6 +2173,37 @@ def html_aus(text: str) -> tuple[str, str]:
     return t, (s.group(1).strip()[:4000] if s else "")
 
 
+def leinwand_abgebrochen(html: str, laenge: bool = False) -> bool:
+    """Bricht das Dokument mittendrin ab? Ein offenes ``<script>`` führt der Browser gar nicht erst aus – die Leinwand bliebe
+    leer, ohne einen Fehler zu melden. ``laenge``: Das LLM hörte wegen seines Budgets auf (dann muss das Ende dastehen)."""
+    t = str(html or "").lower()
+    pos = 0
+    while (m := re.compile(r"<!--|<(script|style)\b").search(t, pos)):      # wie der Browser: der Reihe nach
+        ende = t.find("-->" if not m.group(1) else f"</{m.group(1)}", m.end())
+        if ende < 0:
+            return True
+        pos = ende + 3
+    return laenge and not t.rstrip().endswith(("</html>", "</svg>"))
+
+
+def leinwand_schreiben(msgs: list[dict]) -> tuple[str, str, str]:
+    """(HTML, Schnittstelle, Grund des Scheiterns) – nur vollständige Dokumente. Geht das Budget für das stille Nachdenken
+    drauf, schreibt der zweite Versuch das Dokument ohne Nachdenken: Dann steht das ganze Budget dafür bereit."""
+    grund = ""
+    for denken in (None, False):
+        wie = {} if denken is None else {"denken": denken}
+        r = lifespace.llm.chat(msgs, max_tokens=LEINWAND_TOKENS, **wie)
+        html, schnittstelle = html_aus(r.get("content"))
+        laenge = r.get("stop_reason") in ("length", "max_tokens")
+        if html and not leinwand_abgebrochen(html, laenge):
+            return html, schnittstelle, ""
+        if not html and not laenge:
+            return "", "", "das LLM lieferte kein brauchbares HTML"
+        grund = "das Dokument wurde nicht fertig (zu lang) – einfacher oder kleiner beauftragen"
+        print(f"Zeichnen: Dokument unvollständig ({len(html)} Zeichen, {r.get('stop_reason')})", flush=True)
+    return "", "", grund
+
+
 def leinwaende_bisher() -> list[dict]:
     liste = kg.selbst("leinwaende", []) or []          # geteiltes Gedächtnis – fremdbeschreibbar: Typen prüfen
     return [x for x in liste if isinstance(x, dict) and LEINWAND_ID.match(str(x.get("id") or ""))][-5:] \
@@ -2192,8 +2224,10 @@ def zeichnen(e) -> str:
     if LEINWAND_ID.match(basis):
         try:
             alt = lifespace.leinwand.lesen(basis, mit_html=True)
+            fehler = alt.get("fehler") or ("das Dokument bricht mittendrin ab, sein Skript läuft deshalb nicht"
+                                           if leinwand_abgebrochen(alt.get("html")) else "keiner")
             vorlage = (f"\n\nÄndere bzw. repariere diese bestehende Leinwand „{alt.get('titel')}“ (zuletzt gemeldeter "
-                       f"Fehler: {alt.get('fehler') or 'keiner'}; gespeicherter Zustand: "
+                       f"Fehler: {fehler}; gespeicherter Zustand: "
                        f"{json.dumps(alt.get('zustand'), ensure_ascii=False)[:1500]}). Bisheriges Dokument:\n"
                        f"{str(alt.get('html') or '')[:60000]}")
             ersetzt = basis
@@ -2202,12 +2236,11 @@ def zeichnen(e) -> str:
     msgs = [{"role": "system", "content": LEINWAND_ANLEITUNG},
             {"role": "user", "content": f"Titel: {titel}\nAuftrag: {auftrag}{vorlage}"}]
     try:
-        roh = kg.antwort(msgs, max_tokens=LEINWAND_TOKENS)
+        html, schnittstelle, grund = leinwand_schreiben(msgs)
     except lifespace.LifespaceError as exc:
         return f"KEINE Leinwand gezeichnet – LLM-Fehler: {exc.message}"
-    html, schnittstelle = html_aus(roh)
     if not html:
-        return "KEINE Leinwand gezeichnet – das LLM lieferte kein brauchbares HTML"
+        return f"KEINE Leinwand gezeichnet – {grund}"
     try:
         lw = lifespace.leinwand.erstellen(titel, html, schnittstelle, ersetzt=ersetzt)
     except lifespace.LifespaceError as exc:

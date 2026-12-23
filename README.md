@@ -161,6 +161,10 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Überraschung über Gehörtes, Introspektion per Konzeptinjektion gegen Kontrolldurchläufe und nachts LoRA-Lernen aus
   eigener Erfahrung – übernommen nur, wenn eigene zurückgehaltene Texte besser und Allgemeines nicht schlechter
   vorhergesagt werden. Antworten gibt weiter nur das eine aktive LLM. Bedarf: ~2 GB Platte, ~1,5 GB RAM.
+- **Leinwände passen in den Dialog (0.11.78):** Ist eine Leinwand (Spielbrett, Diagramm …) höher als das Dialogfenster oder breiter
+  als die Sprechblase, wird sie als Ganzes verkleinert statt zu scrollen; würde sie dafür zu klein (Handy, lange Texte), bleibt
+  sie lesbar groß und der Dialog scrollt. Der Geist liefert nur vollständige Dokumente aus: Reicht das Token-Budget nicht,
+  schreibt er es noch einmal ohne stilles Nachdenken, sonst meldet er den Fehlschlag.
 - **Der Dialog ist nur das Gespräch (0.11.77):** Was Skripte von sich aus über den Lautsprecher sagen, steht nicht mehr im
   Dialog (Ereignis `lautsprecher.ansage`, zu sehen unter Logs); alte Ansagen entfernt der Controller beim Start. Ist der
   Lautsprecher an, wird jede Nachricht an den Menschen im Dialog auch gesprochen – Antworten des Geistes wie bisher Satz für

@@ -373,7 +373,8 @@
   .chat-blase:hover .chat-x { opacity: .75; }
   .chat-x:hover, .chat-x:focus-visible { opacity: 1 !important; background: rgba(127,127,127,.25); }
   .leinwand { margin-top: 8px; width: 100%; }
-  .leinwand iframe { width: 100%; height: 380px; border: 1px solid var(--line); border-radius: 8px; display: block; background: transparent; }
+  .leinwand-rahmen { overflow: hidden; }          /* Größe und Maßstab setzt lwAnpassen */
+  .leinwand iframe { width: 100%; height: 380px; border: 1px solid var(--line); border-radius: 8px; display: block; background: transparent; transform-origin: 0 0; }
   .leinwand-leiste { display: flex; align-items: center; gap: 2px; font-size: 11px; color: var(--muted); margin-top: 3px; }
   .leinwand-leiste a.chat-ikon { display: inline-block; }
   .leinwand.ersetzt iframe, .leinwand.ersetzt [data-lw-aktion="neu"], .leinwand.ersetzt [data-lw-aktion="vollbild"],
@@ -3099,7 +3100,7 @@ const LW_ID = /^[0-9a-f]{16}$/;
 function leinwandHtml(liste) {
   if (!Array.isArray(liste)) return "";
   return liste.filter(l => LW_ID.test(l?.id || "")).map(l => `<div class="leinwand" data-lw="${l.id}" data-titel="${esc(l.titel || "Leinwand")}">
-    <iframe data-lw-src="/api/leinwand/${l.id}" sandbox="allow-scripts allow-pointer-lock" title="${esc(l.titel || "Leinwand")}"></iframe>
+    <div class="leinwand-rahmen"><iframe data-lw-src="/api/leinwand/${l.id}" sandbox="allow-scripts allow-pointer-lock" title="${esc(l.titel || "Leinwand")}"></iframe></div>
     <div class="leinwand-leiste"><span>${esc(l.titel || "Leinwand")}</span>
       <span class="lw-ersetzt">– ältere Fassung, ersetzt durch eine neuere<button type="button" class="btn" data-lw-aktion="anzeigen">Trotzdem anzeigen</button></span>
       <span style="flex:1"></span>
@@ -3132,8 +3133,38 @@ function lwEinklappen(box) {               // ältere Fassung einer reparierten/
   const f = box.querySelector("iframe");
   LW.delete(f); f.removeAttribute("srcdoc");
 }
+// Eine Leinwand ist ohne eigene Scrollbalken ganz zu sehen: Was höher als das Dialogfenster oder breiter als die Blase
+// ist, wird als Ganzes verkleinert (transform am iframe – Mausposition und Layout im Dokument bleiben unberührt).
+// Würde es dafür zu klein (langer Text, Handy: Maßstab unter LW_SKALA_MIN, schmaler als LW_BREITE_MIN), bleibt es
+// lesbar groß und der Dialog selbst scrollt.
+const LW_SKALA_MIN = 0.4, LW_BREITE_MIN = 240, LW_HOEHE_MIN = 380, LW_HOEHE_MAX = 12000, LW_RAND = 72;   // LW_RAND: Leiste, Uhrzeit, Abstände
+function lwMass(s, platzB, platzH) {          // → Breite und Höhe des iframes (vor dem Verkleinern) und Maßstab
+  const b = Math.max(platzB, s.breite ? s.breite + 2 : 0), kb = platzB / b;
+  if (s.fest) return {b, h: Math.round(platzH / kb), k: kb};
+  const h = Math.max(LW_HOEHE_MIN, Math.min(s.hoehe + 2, LW_HOEHE_MAX)), kh = platzH / h;
+  return {b, h, k: Math.min(kb, kh >= LW_SKALA_MIN && b * kh >= LW_BREITE_MIN ? kh : 1)};
+}
+function lwGemeldet(s, px, breite, fenster) {   // Platzbedarf übernehmen (fenster: gemessen gleich nach einer Anpassung)
+  const zuwachs = px - s.hoehe;
+  // Inhalt, der immer etwas höher als sein Fenster ist (100vh plus Abstand), wüchse mit jeder Anpassung weiter
+  s.folge = s.hoehe && fenster && zuwachs > 0 && zuwachs >= s.zuwachs * 0.98 ? s.folge + 1 : 0;
+  if (s.folge >= 8) s.fest = true;
+  s.zuwachs = zuwachs; s.hoehe = px;
+  if (breite > s.breite && (s.breiter = (s.breiter || 0) + 1) <= 5) s.breite = Math.min(breite, 4000);
+}
+function lwAnpassen(f) {
+  const s = LW.get(f), rahmen = f.parentElement, chat = $("#chat"), platzB = rahmen.clientWidth;
+  if (!s || !s.hoehe || !platzB || !chat.clientHeight) return;         // noch nichts gemeldet oder nicht sichtbar
+  const {b, h, k} = lwMass(s, platzB, Math.max(240, chat.clientHeight - LW_RAND));
+  const amEnde = chat.scrollTop + chat.clientHeight >= chat.scrollHeight - 40;
+  f.style.width = b + "px"; f.style.height = h + "px";
+  f.style.transform = k < 1 ? `translateX(${Math.max(0, (platzB - b * k) / 2)}px) scale(${k})` : "";
+  rahmen.style.height = Math.ceil(h * k) + "px";
+  if (amEnde) chat.scrollTop = chat.scrollHeight;
+}
+new ResizeObserver(() => lwFrames().forEach(lwAnpassen)).observe($("#chat"));    // Fenstergröße, Wechsel zum Dialog
 async function lwLaden(f, id) {
-  const s = {id, seq: 0, bereit: false, gesendet: [], speichern: null};
+  const s = {id, seq: 0, bereit: false, gesendet: [], speichern: null, hoehe: 0, breite: 0, zuwachs: 0, folge: 0, fest: false};
   LW.set(f, s);
   const box = f.closest(".leinwand");
   box.querySelector(".leinwand-fehler").hidden = true;
@@ -3169,7 +3200,9 @@ window.addEventListener("message", ev => {
   if (d.typ === "hallo") { lwLaden(f, id); return; }
   if (!s) return;
   if (d.typ === "hoehe" && typeof d.px === "number") {
-    f.style.height = Math.round(Math.max(120, Math.min(d.px + 2, innerHeight * 0.75))) + "px";
+    if (document.fullscreenElement === f || !(d.px > 0)) return;       // im Vollbild gilt die Größe des Bildschirms
+    lwGemeldet(s, d.px, typeof d.breite === "number" ? d.breite : 0, d.fenster === true);
+    lwAnpassen(f);
   } else if (d.typ === "speichern" && !NUR_LESEN && typeof d.zustand === "string" && d.zustand.length <= 262144) {
     clearTimeout(s.speichern);                // gesammelt: höchstens alle 0,4 s
     s.speichern = setTimeout(() => {
@@ -3353,7 +3386,7 @@ async function loadChat() {
     const knoepfe = mine && d.text && !lw ? `<div class="chat-aktionen">
       <button type="button" class="chat-ikon" data-aktion="wiederholen" title="Wiederholen" aria-label="Wiederholen">${IKON_WIEDERHOLEN}</button>
       <button type="button" class="chat-ikon" data-aktion="editieren" title="Editieren" aria-label="Editieren">${IKON_EDITIEREN}</button></div>` : "";
-    const html = `${gesprochen}${knoepfe}<div class="chat-blase" style="align-self:${mine ? "flex-end" : "flex-start"};max-width:75%;${lwListe ? "width:min(100%,760px);" : ""}padding:8px 12px;border-radius:10px;${knoepfe ? "margin-top:-6px;" : ""}
+    const html = `${gesprochen}${knoepfe}<div class="chat-blase" style="align-self:${mine ? "flex-end" : "flex-start"};max-width:${lwListe ? "100%;width:760px" : "75%"};padding:8px 12px;border-radius:10px;${knoepfe ? "margin-top:-6px;" : ""}
       background:${mine ? "var(--accent)" : "var(--bg)"};color:${mine ? "#fff" : "var(--text)"};border:1px solid var(--line);${mine ? "white-space:pre-wrap" : ""}">${chatX(e.id, false)}${lw}${mine ? esc(d.text || "") : `<div class="md">${md(d.text || "")}</div>`}${bilderHtml(d.bilder)}${lwListe}
       <div style="font-size:11px;opacity:.7;margin-top:2px;display:flex;align-items:center">${fmtTime(e.ts)}${d.kanal === "sprache" || d.vorgelesen ? `<span style="margin-left:6px" title="auch gesprochen">${IKON_LAUTSPRECHER}</span>` : ""}${d.unterbrochen ? `<span style="margin-left:6px" title="Du bist dem Geist ins Wort gefallen – er hat hier aufgehört">unterbrochen</span>` : ""}${balken}</div></div>`;
     return {key, html, text: String(d.text || "")};

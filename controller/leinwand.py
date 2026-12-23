@@ -151,11 +151,34 @@ BRUECKE = r"""<script>/* lifespace-Brücke (vom Controller eingefügt) */
     for (var i = 0; i < fns.length; i++) rufe(fns[i], api.zustand);
     flush();
     if (window.ResizeObserver && document.body) {
-      var letzte = 0, melden = function () {
-        var h = Math.ceil(document.documentElement.scrollHeight);
-        if (Math.abs(h - letzte) > 2) { letzte = h; post({typ: "hoehe", px: h}); }
+      // Platzbedarf melden; die Oberfläche passt Höhe und Maßstab des Rahmens an (lwAnpassen in index.html).
+      var letzteH = 0, letzteB = 0, kleiner = 0, schrumpfen = true, melden = function (ev) {
+        if (!window.innerWidth) return;                // Seite gerade nicht sichtbar: Maße wären sinnlos
+        var e = document.documentElement, k = document.body, b = 0;
+        // Ein Scrollbalken macht den Inhalt schmaler und damit oft gerade passend – er hielte sich selbst am Leben
+        var balken = e.clientWidth < window.innerWidth, vorher = e.style.overflow;
+        if (balken) e.style.overflow = "hidden";
+        var h = Math.ceil(e.scrollHeight);
+        if (h > window.innerHeight) {
+          if (Date.now() - kleiner < 400) schrumpfen = false;     // eben verkleinert und schon zu klein: nicht pendeln
+        } else if (schrumpfen) {                       // scrollHeight ist nie kleiner als das Fenster: Unterkante suchen
+          var u = k.getBoundingClientRect().bottom + (parseFloat(getComputedStyle(k).marginBottom) || 0);
+          for (var i = 0; i < k.children.length; i++) u = Math.max(u, k.children[i].getBoundingClientRect().bottom);
+          h = Math.min(h, Math.ceil(u + window.scrollY));
+        }
+        if (e.scrollWidth > window.innerWidth + 1) b = Math.ceil(e.scrollWidth);      // 0 = passt in die Breite
+        if (balken) e.style.overflow = vorher;
+        // Schon 1 px zu viel bringt einen Scrollbalken: Wachsen immer melden, nur kleines Schrumpfen nicht
+        if (h <= letzteH && letzteH - h <= 2 && b === letzteB) return;
+        if (h < letzteH) kleiner = Date.now();
+        letzteH = h; letzteB = b;
+        post({typ: "hoehe", px: h, breite: b, fenster: !!(ev && ev.type === "resize")});   // fenster: Folge der Anpassung
       };
-      new ResizeObserver(melden).observe(document.body); melden();
+      var beobachter = new ResizeObserver(melden);
+      beobachter.observe(document.body);
+      for (var n = 0; n < document.body.children.length; n++) beobachter.observe(document.body.children[n]);
+      window.addEventListener("resize", melden);
+      melden();
     }
   };
   var dom = new Promise(function (f) { document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", f) : f(); });

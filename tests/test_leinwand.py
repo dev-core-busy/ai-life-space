@@ -187,7 +187,7 @@ def test_geist_zeichnet_und_antwortet_in_der_leinwand(monkeypatch):
     monkeypatch.setattr(g.kg, "selbst", lambda f, d=None: selbst.get(f, d))
     monkeypatch.setattr(g.kg, "setze_selbst", lambda f, w: selbst.__setitem__(f, w))
     monkeypatch.setattr(g.kg, "zaehle", lambda *a, **k: None)
-    monkeypatch.setattr(g.kg, "antwort", lambda msgs, max_tokens=0: prompts.append(msgs) or "```html\n" + GO + "\n```")
+    monkeypatch.setattr(g.lifespace.llm, "chat", lambda msgs, **k: prompts.append(msgs) or {"content": "```html\n" + GO + "\n```"})
     monkeypatch.setattr(g.lifespace.leinwand, "erstellen",
                         lambda titel, html, schnitt="", ersetzt="": erstellt.append((titel, html, schnitt))
                         or {"id": "a" * 16})
@@ -208,11 +208,46 @@ def test_geist_zeichnet_und_antwortet_in_der_leinwand(monkeypatch):
     assert gesendet == [("b" * 16, {"zug": "Q16"})]
     assert "keine Leinwand" in g.leinwand_senden({"id": "../x", "nachricht": {}})
 
-    monkeypatch.setattr(g.kg, "antwort", lambda msgs, max_tokens=0: "Leider nein.")
+    monkeypatch.setattr(g.lifespace.llm, "chat", lambda msgs, **k: {"content": "Leider nein."})
     assert g.zeichnen({"auftrag": "etwas"}).startswith("KEINE Leinwand")
     assert g.zeichnen({}).startswith("KEINE Leinwand")
     # Ohne Eingabe aus einer Leinwand: die zuletzt gezeichneten stehen im Kontext
     assert "a" * 16 in g.leinwand_kontext({"text": "und jetzt?"})
+
+
+def test_abgebrochene_leinwand_wird_nie_ausgeliefert(monkeypatch):
+    """Live: Das Nachdenken verbrauchte das Budget, das Go-Brett endete mitten im Skript („historie:[“) und blieb leer."""
+    g = lade_geist()
+    halb = "<!-- SCHNITTSTELLE: x --><!DOCTYPE html><html><body><canvas></canvas><script>const Z={historie:["
+    ganz = halb + "]};</script></body></html>"
+    assert g.leinwand_abgebrochen(halb) and not g.leinwand_abgebrochen(ganz, True)
+    assert g.leinwand_abgebrochen("<html><body><p>Tex", True) and not g.leinwand_abgebrochen("<div>kurz</div>")
+    assert g.leinwand_abgebrochen("<html><style>a{") and g.leinwand_abgebrochen("<div></div><!-- offen")
+    assert not g.leinwand_abgebrochen("<html><script>const s='<!-- <style> <script>';</script></html>")
+
+    antworten, aufrufe, erstellt, prompts, selbst = [], [], [], [], {}
+    monkeypatch.setattr(g.kg, "selbst", lambda f, d=None: selbst.get(f, d))
+    monkeypatch.setattr(g.kg, "setze_selbst", lambda f, w: selbst.__setitem__(f, w))
+    monkeypatch.setattr(g.kg, "zaehle", lambda *a, **k: None)
+    monkeypatch.setattr(g.lifespace.llm, "chat", lambda msgs, max_tokens=0, denken=None: aufrufe.append(denken)
+                        or prompts.append(msgs[-1]["content"]) or antworten.pop(0))
+    monkeypatch.setattr(g.lifespace.leinwand, "erstellen", lambda titel, html, schnitt="", ersetzt="":
+                        erstellt.append(html) or {"id": "a" * 16})
+    g.gezeichnet.clear()
+    antworten[:] = [{"content": halb, "stop_reason": "length"}, {"content": ganz, "stop_reason": "stop"}]
+    assert "gezeichnet" in g.zeichnen({"auftrag": "Go"}) and erstellt == [ganz] and aufrufe == [None, False]
+    # Auch der zweite Versuch bricht ab, bzw. nur Nachdenken ohne Text: Fehlschlag melden, nichts anzeigen
+    g.gezeichnet.clear()
+    antworten[:] = [{"content": "", "stop_reason": "length"}, {"content": halb, "stop_reason": "length"}]
+    ergebnis = g.zeichnen({"auftrag": "Go"})
+    assert ergebnis.startswith("KEINE Leinwand") and "nicht fertig" in ergebnis
+    assert erstellt == [ganz] and g.gezeichnet == []
+    # Eine früher halb gespeicherte Leinwand reparieren: Das LLM erfährt, was ihr fehlt
+    monkeypatch.setattr(g.lifespace.leinwand, "lesen", lambda lid, mit_html=False: {
+        "titel": "Go", "schnittstelle": "", "zustand": None, "fehler": None, "html": halb})
+    antworten[:] = [{"content": ganz, "stop_reason": "stop"}]
+    assert "ersetzt die Leinwand" in g.zeichnen({"auftrag": "reparieren", "basis": "b" * 16})
+    assert "bricht mittendrin ab" in prompts[-1]
 
 
 def test_ersetzen_und_altbestand(tmp_path):
@@ -281,13 +316,52 @@ def test_bruecke_sendet_nur_nach_handlung_des_menschen(tmp_path):
                  "texte": [["Zug D4", True]]}
 
 
+GROESSE_TEST = r"""
+const neu = () => ({hoehe: 0, breite: 0, zuwachs: 0, folge: 0, fest: false});
+const melden = (s, px, breite = 0, fenster = false) => { lwGemeldet(s, px, breite, fenster); return s; };
+const aus = {};
+aus.klein = lwMass(melden(neu(), 200), 700, 600);
+aus.brett = lwMass(melden(neu(), 798), 700, 600);
+aus.breit = lwMass(melden(neu(), 400, 998), 700, 600);
+aus.lang = lwMass(melden(neu(), 2998), 700, 600);
+let s = neu(), fenster = 380, n = 0;                     // 100vh plus 20 px Abstand: wächst mit jeder Anpassung
+while (!s.fest && n++ < 100) { melden(s, fenster + 20, 0, true); fenster = lwMass(s, 700, 600).h; }
+aus.fensterhoch = {n, ...lwMass(s, 700, 600)};
+s = neu(); fenster = 380; n = 0;                         // 80vh plus 200 px: läuft auf einen festen Wert zu
+while (n++ < 100) { const h = Math.round(fenster * 0.8 + 200); if (h <= fenster) break; melden(s, h, 0, true); fenster = lwMass(s, 700, 600).h; }
+aus.zulaufend = {fest: s.fest, passt: lwMass(s, 700, 600).h * lwMass(s, 700, 600).k <= 600.5};
+aus.handy = lwMass(melden(neu(), 698), 300, 322);
+s = melden(melden(neu(), 900), 500);            // Ausgeklapptes wieder zu: wieder größer
+aus.zurueck = lwMass(s, 700, 600);
+process.stdout.write(JSON.stringify(aus));
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node fehlt")
+def test_leinwand_passt_ohne_scrollbalken_in_den_dialog(tmp_path):
+    """Ein Go-Brett, das höher als das Dialogfenster war, bekam Scrollbalken – jetzt wird es als Ganzes verkleinert."""
+    import json
+    html = (ROOT / "controller/static/index.html").read_text()
+    js = re.search(r"const LW_SKALA_MIN.*?(?=function lwAnpassen)", html, re.S).group(0)
+    (tmp_path / "g.js").write_text(js + GROESSE_TEST)
+    e = json.loads(subprocess.run(["node", str(tmp_path / "g.js")], check=True, capture_output=True, text=True, timeout=30).stdout)
+    assert e["klein"] == {"b": 700, "h": 380, "k": 1}
+    assert e["brett"] == {"b": 700, "h": 800, "k": 0.75}                 # ganz sichtbar: 800 * 0,75 = 600
+    assert e["breit"] == {"b": 1000, "h": 402, "k": 0.7}
+    assert e["lang"] == {"b": 700, "h": 3000, "k": 1}                    # lesbar groß, der Dialog scrollt
+    assert e["fensterhoch"].pop("n") < 15 and e["fensterhoch"] == {"b": 700, "h": 600, "k": 1}      # hört auf zu wachsen
+    assert e["zulaufend"] == {"fest": False, "passt": True}
+    assert e["handy"] == {"b": 300, "h": 700, "k": 1}                    # verkleinert wäre es zu klein zum Antippen
+    assert e["zurueck"] == {"b": 700, "h": 502, "k": 1}
+
+
 def test_geist_zeichnet_und_zieht_hoechstens_einmal_je_antwort(monkeypatch):
     g = lade_geist()
     selbst, erstellt, gesendet = {}, [], []
     monkeypatch.setattr(g.kg, "selbst", lambda f, d=None: selbst.get(f, d))
     monkeypatch.setattr(g.kg, "setze_selbst", lambda f, w: selbst.__setitem__(f, w))
     monkeypatch.setattr(g.kg, "zaehle", lambda *a, **k: None)
-    monkeypatch.setattr(g.kg, "antwort", lambda msgs, max_tokens=0: GO)
+    monkeypatch.setattr(g.lifespace.llm, "chat", lambda msgs, **k: {"content": GO, "stop_reason": "stop"})
     monkeypatch.setattr(g.lifespace.leinwand, "erstellen", lambda titel, html, schnitt="", ersetzt="":
                         erstellt.append(ersetzt) or {"id": f"{len(erstellt):016x}"})
     monkeypatch.setattr(g.lifespace.leinwand, "senden", lambda lid, n: gesendet.append((lid, n)) or 1)
