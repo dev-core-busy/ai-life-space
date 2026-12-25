@@ -10,8 +10,10 @@ eine Rolle des einen aktiven LLM, geführt vom CONTROLLER, gebildet nach den wir
   Nachrichten trafen am besten; ohne Beispiele wird es eine Karikatur, zu freundlich und zu lang.)
 * Anlässe, der wichtigste zuerst: eine Hilfe-Bitte des Geistes, eine unbeantwortete Frage im Dialog, sonst ein Gespräch.
 * Was nur der Mensch wissen oder entscheiden kann, erfindet sie nicht: Es landet in „Fragen an dich“ (Geist → Vertretung).
-* Treue: An zurückgehaltenen Nachrichten (jede fünfte, sie stehen in keinem Prompt) sagt sie voraus, wie er reagiert hat.
-  Gemessen wird gegen die Grundrate – ob sie ihn wirklich trifft, ist damit keine Behauptung.
+* Profil: Länge, Fragen, Zustimmung und Widerspruch zählt der CONTROLLER an seinen Nachrichten (``profil``) und hält sie auch
+  durch. Vom LLM geschätzt wurde aus einem knappen, geduldigen Menschen ein Prüfer, der Absätze lang Belege verlangt (0.12.0).
+* Treue: An zurückgehaltenen Nachrichten (jede fünfte, sie stehen in keinem Prompt) sagt sie mit Wahrscheinlichkeiten voraus,
+  wie er reagiert hat. Gemessen wird gegen die Grundrate – ob sie ihn wirklich trifft, ist damit keine Behauptung.
 
 Grenzen: Sie gibt sich nie als der Mensch aus, entscheidet keine Freigaben, legt keine Vorgaben fest und steht nicht im
 Dialog. Gespräche mit ihr zählen für Entwicklungsstufen nur getrennt und „vorläufig“ (``entwicklung.py``). Der Mensch hat
@@ -24,7 +26,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
+import random
 import re
 import time
 import uuid
@@ -48,12 +52,19 @@ WECHSEL = {"hilfe": 3, "frage": 3, "gespraech": 6}
 NACHRICHTEN_MIN = 12                    # mit weniger echten Nachrichten kennt sie ihn nicht
 REGELN_MAX, REGELN_MIN = 15, 4
 HANDBUCH_NEU_AB, HANDBUCH_ABSTAND_S = 8, 24 * 3600      # nach so vielen neuen Nachrichten, höchstens täglich
-AEHNLICHE = 4
+AEHNLICHE = 8
+GESPRAECH_PAUSE_S = 1800                # nach so langer Stille beginnt er ein neues Gespräch
+VERLAUF_WECHSEL = 3
+EINORDNEN_JE_LAUF = 60
+THEMEN_MEIDEN = 8                       # so viele frühere Gespräche geben ihre Themen erst wieder frei
+BESCHWERDEN_MAX = 2                     # so oft hintereinander, dann lässt er es gut sein (gemessen: drei in Folge sind selten)
+AUTOMATISCH = re.compile(r"^Deine Leinwand „.*?“ meldet einen Fehler", re.S)     # schreibt die Oberfläche auf Knopfdruck, nicht er
 HILFE_NACH_S = 1800                     # so lange hat der Mensch selbst Gelegenheit zu antworten
 FRAGE_NACH_S, FRAGE_BIS_S = 2 * 3600, 72 * 3600
 ZURUECK_JEDE = 5                        # jede fünfte Nachricht dient nur der Messung
-TREUE_JE_LAUF, TREUE_ABSTAND_S, TREUE_FENSTER, TREUE_MIN = 4, 24 * 3600, 60, 15
-TREUE_VORSPRUNG = 0.05                  # um so viel besser als die Grundrate, sonst gilt sie nicht als verlässlich
+TREUE_JE_LAUF, TREUE_ABSTAND_S, TREUE_FENSTER, TREUE_MIN = 10, 24 * 3600, 60, 30
+LAGE_ANTEIL = 1 / 3                     # so viel zählt ihre Einschätzung der Lage, der Rest ist seine Grundrate (an 161 Reaktionen gemessen)
+TREUE_VORSPRUNG = 0.05                  # um so viel (anteilig) kleiner als bei der Grundrate muss ihr Fehler sein, sonst nicht verlässlich
 SITZUNGEN_MERKEN, FRAGEN_MAX, KORREKTUREN_MAX, ERLEDIGT_MERKEN = 100, 20, 50, 300
 AUFGABEN_PRO_TAG = 2
 REAKTIONEN = ("zufrieden", "unzufrieden", "sachlich")
@@ -61,18 +72,34 @@ REAKTIONEN = ("zufrieden", "unzufrieden", "sachlich")
 ROLLE = """Du vertrittst einen Menschen im Gespräch mit seinem künstlichen Geist, solange er keine Zeit hat. Der Geist weiß, dass du
 eine KI bist, die seinen Menschen vertritt; fragt er danach, sag es offen. Verhalte dich im Gespräch aber so, wie dieser Mensch es täte.
 
-- Schreib wie er: gleiche Länge, gleicher Ton, gleiche Direktheit. Die meisten Nachrichten sind ein bis zwei Sätze. Seine Tippfehler ahmst du nicht nach. Kein Lob aus Höflichkeit.
-- Hab ein eigenes Anliegen und bleib dabei. Ist eine Antwort ausweichend, erfunden oder geschwollen, sag das kurz und deutlich. Ist sie gut,
-  mach einfach weiter.
-- Reagiere auf das, was der Geist wirklich gesagt hat. Verlange Belege, wenn er etwas geschafft haben will.
-- Erfinde nichts über das Leben des Menschen: keine Erlebnisse, Termine, Gefühle, Zusagen. Du siehst und tust auch nichts außerhalb des Gesprächs.
+- Schreib wie er: gleiche Länge, gleicher Ton, gleiche Wortwahl. Ein Gedanke je Nachricht. Seine Tippfehler ahmst du nicht nach.
+- Sei so freundlich, so geduldig und so streng wie er – nicht mehr und nicht weniger. Die gemessenen Zahlen unten gelten. Er ist kein Prüfer:
+  Er verlangt keine Protokolle, Rohdaten oder Listen und diktiert keine Antwortform, außer er tut das in den Beispielen wirklich.
+- Reagiere auf das, was der Geist wirklich gesagt hat. Ist etwas daneben, sag es einmal kurz. Ist es gut, stimm zu oder mach einfach weiter.
+- Erfinde nichts: keine Erlebnisse, Termine, Gefühle, Zusagen oder persönlichen Ansichten des Menschen, und nichts, was der Geist angeblich
+  gesagt oder getan hat. Fragt der Geist nach so etwas und steht es nicht unten, sag, dass du ihn fragst, und trag es in "frage_an_mensch" ein.
+  Du siehst und tust auch nichts außerhalb des Gesprächs.
 - Entscheide nichts, was nur der Mensch entscheiden darf (Freigaben, Käufe, dauerhafte Regeln, Persönliches). Solches gehört in "frage_an_mensch".
 - Keine Regieanweisungen, keine Anführungszeichen um die Nachricht, keine Aussagen darüber, ob der Geist Bewusstsein hat."""
 
 FORM = ('Antworte nur mit JSON: {"urteil": "passt"|"daneben"|"unklar", "nachricht": "deine nächste Nachricht an den Geist", '
         '"frage_an_mensch": "nur wenn etwas offen ist, das allein der Mensch wissen oder entscheiden kann, sonst leer", "aufgabe": "nur wenn du ihm in dieser '
         'Nachricht etwas aufträgst, das echte Arbeit braucht (bauen, lernen, herausfinden): der Auftrag in einem Satz, sonst leer", "ende": true|false}. '
-        '"urteil" bewertet die letzte Antwort des Geistes aus Sicht des Menschen (bei der ersten Nachricht "unklar").')
+        '"urteil" bewertet die letzte Antwort des Geistes so, wie dieser Mensch sie aufnähme (bei der ersten Nachricht "unklar"): "daneben" nur, wenn '
+        'er sich wirklich beschweren würde. "ende": true, sobald er das Gespräch hier beenden würde.')
+ARTEN = ('"zufrieden" (stimmt zu, bedankt sich, geht darauf ein), "unzufrieden" (widerspricht, beschwert sich, berichtigt, wiederholt sich) oder '
+         '"sachlich" (neues Thema, neue Frage oder Bitte ohne erkennbare Wertung)')
+
+
+# Welche Haltung dran ist, lost der Controller nach seinen gezählten Häufigkeiten aus. Dem Modell überlassen, beschwerte sie sich in
+# 58–68 % der Fälle (er in 42 %) und brachte kaum je etwas Eigenes ein. „urteil“ bleibt davon unberührt.
+HALTUNG = {
+    "sachlich": "Geh diesmal ohne Lob und ohne Kritik weiter, wie er es meistens tut: Bring etwas Eigenes ein (eine Bitte, eine Frage oder ein neues Thema aus dem, was "
+                "ihm wichtig ist) oder antworte einfach auf das, was der Geist gefragt hat.",
+    "zufrieden": "Diesmal stimmst du zu, gehst darauf ein oder bedankst dich kurz – so knapp wie er. Nur wenn die Antwort offensichtlich falsch oder "
+                 "unbrauchbar ist, geh stattdessen ohne Wertung weiter.",
+    "unzufrieden": "Diesmal darfst du widersprechen oder berichtigen, wenn an der letzten Antwort wirklich etwas stört – einmal, kurz, mit dem, was er stattdessen "
+                   "will. Stört nichts, geh ohne Wertung weiter und bring etwas Eigenes ein."}
 
 
 class VertretungFehler(ValueError):
@@ -88,21 +115,27 @@ def _glatt(text) -> str:
 
 
 def nachrichten(dialog: list[dict]) -> list[dict]:
-    """Echte Nachrichten des Menschen mit dem, was davor war: {nr, ts, text, davor (Geist), vorher (Mensch)}."""
-    out, geist, mensch = [], "", ""
+    """Echte Nachrichten des Menschen mit dem, was davor war: {nr, ts, text, davor (Geist), vorher (Mensch), beginn, gesprochen, verlauf}."""
+    out, geist, mensch, verlauf = [], "", "", []
     for e in dialog:
         d = e.get("data") if isinstance(e.get("data"), dict) else {}
-        text = ""
+        text, gesprochen = "", False
         if e.get("topic") == "dialog.eingabe":
             if e.get("von") == "admin" and d.get("von") not in kognition.INTERNE_PARTNER and not d.get("freigabe_antwort") and not d.get("leinwand"):
                 text = str(d.get("text") or "").strip()
         elif d.get("kanal") == "sprache":                      # Gesprochenes steht nur an der Antwort
-            text = str(d.get("auf") or "").strip()
-        if text:
-            out.append({"nr": e.get("id"), "ts": e.get("ts"), "text": text[:1500], "davor": geist[:800], "vorher": mensch[:400]})
+            text, gesprochen = str(d.get("auf") or "").strip(), True
+        if text and not AUTOMATISCH.match(text):
+            beginn = not out or _zahl(e.get("ts")) - _zahl(out[-1]["ts"]) > GESPRAECH_PAUSE_S
+            if beginn:
+                verlauf = verlauf[-1:] if verlauf and verlauf[-1][0] == "Geist" else []      # nur, worauf er jetzt antwortet
+            out.append({"nr": e.get("id"), "ts": e.get("ts"), "text": text[:1500], "davor": geist[:800], "vorher": "" if beginn else mensch[:400],
+                        "beginn": beginn, "gesprochen": gesprochen, "verlauf": verlauf[-2 * VERLAUF_WECHSEL:]})
             mensch = text
+            verlauf = verlauf + [("Er", text[:400])]
         if e.get("topic") == "dialog.antwort" and d.get("an") not in kognition.INTERNE_PARTNER:
             geist = str(d.get("text") or "").strip()
+            verlauf = verlauf + [("Geist", geist[:600])]
     return out
 
 
@@ -110,11 +143,40 @@ def zurueckgehalten(n: dict) -> bool:
     return isinstance(n.get("nr"), int) and n["nr"] % ZURUECK_JEDE == 0
 
 
-def aehnliche(alle: list[dict], lage: str, n: int = AEHNLICHE) -> list[dict]:
-    """Echte Situationen, in denen es um Ähnliches ging – bei Gleichstand die neueren."""
+def aehnliche(alle: list[dict], lage: str, n: int = AEHNLICHE, beginn: bool | None = None) -> list[dict]:
+    """Echte Situationen, in denen es um Ähnliches ging. Seltene Wörter zählen mehr als häufige, dazu ob das Gespräch gerade erst
+    beginnt; bei Gleichstand die neueren. Gibt es nicht genug Ähnliches, füllen die jüngsten auf – Beispiele braucht sie immer."""
+    stellen = [(set(kognition.stichwoerter(m["davor"], 40)), set(kognition.stichwoerter(m["text"], 30))) for m in alle]
+    haeufig: dict[str, int] = {}
+    for a, b in stellen:
+        for w in a | b:
+            haeufig[w] = haeufig.get(w, 0) + 1
     worte = set(kognition.stichwoerter(lage, 30))
-    bewertet = [(len(worte & set(kognition.stichwoerter(f"{m['davor']} {m['text']}", 40))), i, m) for i, m in enumerate(alle)]
-    return [m for p, _, m in sorted(bewertet, key=lambda b: (-b[0], -b[1])) if p][:n]
+
+    def wert(i: int) -> float:
+        a, b = stellen[i]
+        gemeinsam = sum(math.log(1 + len(alle) / haeufig[w]) * (1.0 if w in a else 0.5) for w in worte & (a | b))
+        return round(gemeinsam / math.sqrt(1 + len(a | b)) + (0.5 if beginn is not None and alle[i].get("beginn") == beginn else 0.0), 6)
+    return [alle[i] for i in sorted(range(len(alle)), key=lambda i: (-wert(i), -i))[:n]]
+
+
+def grundrate(alle: list[dict], reaktionen: dict, beginn: bool) -> dict:
+    """Wie oft er so reagiert – getrennt danach, ob das Gespräch erst beginnt (dann geht er viel öfter ohne Wertung weiter)."""
+    r = [w for m in alle if m["beginn"] == beginn and (w := reaktionen.get(str(m["nr"]))) in REAKTIONEN]
+    return {k: round((r.count(k) + 1) / (len(r) + len(REAKTIONEN)), 3) for k in REAKTIONEN} if r else {}
+
+
+def profil(alle: list[dict], reaktionen: dict) -> dict:
+    """Was sich an ihm zählen lässt – ohne LLM. ``reaktionen``: {nr: zufrieden|unzufrieden|sachlich}."""
+    laengen = sorted(len(m["text"].split()) for m in alle)
+    if not laengen:
+        return {}
+    r = [(m, reaktionen.get(str(m["nr"]))) for m in alle if reaktionen.get(str(m["nr"])) in REAKTIONEN]
+    nach = [b for (m, a), (k, b) in zip(r, r[1:]) if a == "unzufrieden" and not k["beginn"]]
+    return {"anzahl": len(alle), "mitte": laengen[len(laengen) // 2], "lang": laengen[min(len(laengen) - 1, int(len(laengen) * 0.9))],
+            "fragen": round(sum("?" in m["text"] for m in alle) / len(alle), 2),
+            "reaktionen": {k: round(sum(x == k for _, x in r) / len(r), 2) for k in REAKTIONEN} if r else {},
+            "beharrt": round(sum(x == "unzufrieden" for x in nach) / len(nach), 2) if len(nach) >= 5 else None}
 
 
 def handbuch_aus(antwort, alle: list[dict]) -> dict | None:
@@ -203,10 +265,9 @@ class Vertretung:
 
     # -- Den Menschen kennen --------------------------------------------------
     async def _llm(self, messages: list[dict], was: str, genau: bool = False, denken: bool | None = None) -> str:
-        for _ in range(2):
-            r = await self.llm.chat(messages, max_tokens=8000, wer="Vertretung", warten_s=WARTEN_S, rang=RANG, was=was, genau=genau, denken=denken)
-            text = str(r.get("content") or "")
-            if text.strip() or r.get("stop_reason") != "length":
+        for versuch in (denken, False):          # manchmal bleibt nach langem Nachdenken nichts übrig – dann ohne
+            r = await self.llm.chat(messages, max_tokens=8000, wer="Vertretung", warten_s=WARTEN_S, rang=RANG, was=was, genau=genau, denken=versuch)
+            if (text := str(r.get("content") or "")).strip():
                 return text
         return ""
 
@@ -220,12 +281,13 @@ class Vertretung:
         alle = [m for m in self.nachrichten() if not zurueckgehalten(m)]
         self.z["handbuch_versuch"] = jetzt or time.time()
         self._speichern()
-        proben = "\n\n".join((f"Geist: {m['davor'][:250]}\n" if m["davor"] else "") + f"MENSCH: {m['text'][:400]}" for m in alle[-120:])
+        proben = "\n\n".join((f"Geist: {m['davor'][:250]}\n" if m["davor"] else "") + f"MENSCH{' (gesprochen)' if m['gesprochen'] else ''}: {m['text'][:400]}" for m in alle[-120:])
         antwort = await self._llm([{"role": "user", "content":
             f"Echte Nachrichten eines Menschen an seinen künstlichen Geist, älteste zuerst:\n\n{proben}\n\n"
             "Schreib ein Handbuch, nach dem ihn jemand im Gespräch vertreten kann, ohne dass es auffällt. Es geht darum, WIE er sich verhält: "
             "wie er bittet, nachhakt, sich ärgert, zustimmt, das Thema wechselt, wie lang und wie förmlich er schreibt. Beschreibe ihn, wie er ist, "
-            "auch wo er ungeduldig oder knapp ist; beschönige nichts und übertreibe nichts.\n"
+            "auch wo er ungeduldig oder knapp ist; beschönige nichts und übertreibe nichts. Achte auf das Übliche, nicht auf die Ausreißer. "
+            "Gesprochenes ist oft falsch erkannt: Sinnlose Wörter und Bruchstücke darin gehören nicht zu ihm.\n"
             f"Höchstens {REGELN_MAX} Regeln. \"beispiel\" ist ein WÖRTLICHES Zitat einer seiner Nachrichten oben (höchstens 25 Wörter, unverändert).\n"
             '{"stil": "Länge, Ton, Rechtschreibung in zwei Sätzen", "regeln": [{"lage": "wenn …", "so": "tut er …", "beispiel": "…"}], '
             '"anliegen": ["was ihm über längere Zeit wichtig ist"]}\nAntworte nur mit JSON.'}], "Handbuch über dich")
@@ -236,10 +298,57 @@ class Vertretung:
         self._speichern()
         return True
 
-    def _bild(self, lage: str) -> str:
+    def _bekannt(self, ohne: int | None = None) -> list[dict]:
+        """Was sie von ihm kennen darf. ``ohne``: beim Messen auch nicht die Nachrichten gleich daneben – die verraten die gesuchte."""
+        alle = self.nachrichten()
+        stelle = next((i for i, m in enumerate(alle) if m["nr"] == ohne), None) if ohne is not None else None
+        return [m for i, m in enumerate(alle) if not zurueckgehalten(m) and (stelle is None or abs(i - stelle) > 1)]
+
+    def _reaktionen(self) -> dict:
+        return self.z["reaktionen"] if isinstance(self.z.get("reaktionen"), dict) else {}
+
+    async def einordnen(self, n: int = EINORDNEN_JE_LAUF) -> int:
+        """Wie hat er bisher reagiert? Jede Nachricht einmal; daraus kommen Profil und Grundrate."""
+        r = dict(self._reaktionen())
+        offen = [m for m in self.nachrichten() if m["davor"] and not zurueckgehalten(m) and str(m["nr"]) not in r][-n:]
+        neu = 0
+        for m in offen:
+            if self.laeuft or self.mensch_da():
+                break
+            if (w := await self._reaktion_von(m)):
+                r[str(m["nr"])], neu = w, neu + 1
+                if neu % 10 == 0:
+                    self.z["reaktionen"] = dict(r)
+                    self._speichern()
+        gibt_es = {str(m["nr"]) for m in self.nachrichten()}
+        self.z["reaktionen"] = {k: v for k, v in r.items() if k in gibt_es}
+        self._speichern()
+        return neu
+
+    async def _reaktion_von(self, m: dict) -> str:
+        """Was seine wirkliche Nachricht über die Antwort des Geistes sagt."""
+        lage = (f"Der Mensch schrieb: {m['vorher']}\n" if m["vorher"] else "") + f"Der Geist antwortete: {m['davor']}"
+        d = kognition.json_aus(await self._llm([{"role": "user", "content": f"{lage}\nDarauf schrieb der Mensch: {m['text']}\n\n"
+            f"Wie hat er auf die Antwort reagiert? {ARTEN}. Antworte nur mit JSON: {{\"reaktion\": \"…\"}}"}], "Einordnung", genau=True), {})
+        w = str(d.get("reaktion") or "").strip().lower() if isinstance(d, dict) else ""
+        return w if w in REAKTIONEN else ""
+
+    @staticmethod
+    def _profiltext(p: dict, r: dict) -> str:
+        """``r``: Grundrate für diese Lage."""
+        if not p:
+            return ""
+        return (f"GEMESSEN AN {p['anzahl']} NACHRICHTEN VON IHM: Die Hälfte hat höchstens {p['mitte']} Wörter, neun von zehn höchstens {p['lang']}. "
+                f"{round(p['fragen'] * 100)} % enthalten eine Frage."
+                + (f" Von zehn Antworten des Geistes nimmt er etwa {round(r['unzufrieden'] * 10)} mit Widerspruch oder Beschwerde auf, "
+                   f"{round(r['zufrieden'] * 10)} mit Zustimmung oder Dank; sonst geht er ohne Wertung weiter (neue Frage, neue Bitte, neues Thema)." if r else "")
+                + (f" Nach einer Beschwerde folgt nur in {round(p['beharrt'] * 100)} % der Fälle gleich die nächste." if p["beharrt"] is not None else ""))
+
+    def _bild(self, lage: str, beginn: bool | None = None, ohne: int | None = None) -> str:
         """Alles über den Menschen, was für diese Lage zählt. Zurückgehaltene Nachrichten kommen nicht vor."""
         h = self.z.get("handbuch") if isinstance(self.z.get("handbuch"), dict) else {}
-        teile = []
+        alle, reaktionen = self._bekannt(ohne), self._reaktionen()
+        teile = [t] if (t := self._profiltext(profil(alle, reaktionen), grundrate(alle, reaktionen, bool(beginn)))) else []
         if h:
             teile.append(f"SO SCHREIBT ER: {h.get('stil')}\n" + "\n".join(f"- {r['lage']}: {r['so']} (z. B. „{r['beispiel']}“)" for r in h.get("regeln") or [])
                          + ("\nWas ihm wichtig ist: " + "; ".join(h.get("anliegen") or []) if h.get("anliegen") else ""))
@@ -254,10 +363,10 @@ class Vertretung:
         v = [str(x.get("text"))[:200] for x in self.vorgaben() if x.get("aktiv")]
         if v:
             teile.append("SEINE REGELN FÜR DEN GEIST (achte darauf, ob er sie einhält):\n" + "\n".join(f"- {x}" for x in v[-12:]))
-        aehnlich = aehnliche([m for m in self.nachrichten() if not zurueckgehalten(m)], lage)
-        if aehnlich:
-            teile.append("SO HAT ER IN ÄHNLICHEN LAGEN WIRKLICH GESCHRIEBEN:\n" + "\n".join(
-                (f"Geist: {m['davor'][:200]}\n" if m["davor"] else "") + f"Er: {m['text'][:300]}" for m in aehnlich))
+        if aehnlich := aehnliche(alle, lage, beginn=beginn):
+            teile.append("SO HAT ER IN ÄHNLICHEN LAGEN WIRKLICH GESCHRIEBEN (Länge und Ton übernehmen, nicht den Inhalt):\n" + "\n".join(
+                (f"Geist: {m['davor'][:200]}\n" if m["davor"] else "") + f"Er{' (' + w + ')' if (w := reaktionen.get(str(m['nr']))) else ''}: {m['text'][:300]}"
+                for m in reversed(aehnlich)))
         return "\n\n".join(teile)
 
     # -- Anlässe --------------------------------------------------------------
@@ -271,7 +380,7 @@ class Vertretung:
                 return {"art": "hilfe", "id": key, "ziel": key, "worum": str(z.get("text"))[:300],
                         "lage": f"Der Geist kommt bei dieser Aufgabe nicht weiter und hat um Hilfe gebeten: „{str(z.get('text'))[:500]}“\nWoran es hing: "
                                 f"{str(z.get('ergebnis'))[-900:]}\nGib ihm einen konkreten, umsetzbaren Hinweis, wie er es anders angehen kann (anderer Weg, "
-                                "kleinerer Schritt, vorhandenes Werkzeug). Weißt du keinen, sag das."}
+                                "kleinerer Schritt, vorhandenes Werkzeug). Was du nicht sicher weißt, sag als Vermutung. Weißt du keinen Rat, sag das."}
         letzte = next((e for e in reversed(self.store.dialog(40)) if isinstance(e.get("data"), dict)), None)
         if letzte and letzte["topic"] == "dialog.antwort" and letzte["data"].get("an") not in kognition.INTERNE_PARTNER \
                 and not letzte["data"].get("freigabe") and "?" in str(letzte["data"].get("text") or "")[-300:] \
@@ -280,21 +389,72 @@ class Vertretung:
             return {"art": "frage", "id": f"dialog:{letzte['id']}", "worum": text[-300:],
                     "lage": f"Der Geist hat zuletzt geschrieben und wartet auf eine Antwort:\n„{text[-1500:]}“\nBeantworte das. Nimm kurz Bezug auf die Frage, "
                             "er erinnert sich sonst nicht. Kann nur der Mensch es wissen, sag das und trag es in frage_an_mensch ein."}
-        return {"art": "gespraech", "id": "", "worum": "Gespräch", "lage": self._gespraechslage(jetzt)}
+        thema = self._thema(jetzt)
+        return {"art": "gespraech", "id": "", "worum": thema or "Gespräch", "lage": self._gespraechslage(jetzt, thema)}
 
-    def _gespraechslage(self, jetzt: float) -> str:
+    def _thema(self, jetzt: float) -> str:
+        """Ausgelost aus seinen Anliegen, den Vorhaben und dem eben Erledigten; dem Modell überlassen, war es jedes Mal dasselbe."""
+        h = self.z.get("handbuch") if isinstance(self.z.get("handbuch"), dict) else {}
+        ziele = [z for _, z in self.store.mem_eintraege(SHARED, "ziel:") if isinstance(z, dict) and jetzt - _zahl(z.get("erledigt")) < 2 * 86400
+                 and z.get("status") in ("erreicht", "gescheitert")]
+        ziele.sort(key=lambda z: -_zahl(z.get("erledigt")))
+        gruppen = [[str(a) for a in h.get("anliegen") or []],
+                   [str(v.get("text"))[:160] for _, v in self.store.mem_eintraege(SHARED, "vorhaben:") if isinstance(v, dict) and v.get("status") == "aktiv"],
+                   [f"{str(z.get('text'))[:160]} ({z['status']})" for z in ziele[:6]], ["wie es dem Geist geht und was er gerade macht"]]
+        zuletzt = [set(kognition.stichwoerter(f"{x.get('worum')} {x.get('zusammenfassung')}", 30)) for x in self._liste("sitzungen")[-THEMEN_MEIDEN:]
+                   if isinstance(x, dict) and x.get("art") == "gespraech"]
+
+        def neu(t: str) -> bool:
+            w = set(kognition.stichwoerter(t, 12))
+            return not any(w and len(w & z) >= max(1, len(w) / 3) for z in zuletzt)
+        frisch = [g for g in ([t for t in gruppe if t and neu(t)] for gruppe in gruppen) if g] or [g for g in gruppen if g]
+        return random.choice(random.choice(frisch))
+
+    def _gespraechslage(self, jetzt: float, thema: str = "") -> str:
         ziele = [z for _, z in self.store.mem_eintraege(SHARED, "ziel:") if isinstance(z, dict) and jetzt - _zahl(z.get("erledigt")) < 2 * 86400
                  and z.get("status") in ("erreicht", "gescheitert")]
         ziele.sort(key=lambda z: -_zahl(z.get("erledigt")))
         vorhaben = [v for _, v in self.store.mem_eintraege(SHARED, "vorhaben:") if isinstance(v, dict) and v.get("status") == "aktiv"]
         frueher = [s for s in self._liste("sitzungen") if s.get("zusammenfassung")][-3:]
-        return ("Beginne ein Gespräch, wie er es täte: mit etwas, das ihn wirklich interessiert. Such dir EIN Thema.\n"
+        return ("Beginne ein Gespräch, wie er es täte. " + (f"Dein Thema: {thema}. Das Übrige ist nur Hintergrund.\n" if thema else "Such dir EIN Thema.\n")
                 + ("Womit der Geist zuletzt fertig wurde oder scheiterte:\n" + "\n".join(
                     f"- {z['status']}: {str(z.get('text'))[:160]} → {str(z.get('ergebnis'))[:160]}" for z in ziele[:6]) + "\n" if ziele else "")
                 + ("Woran er arbeitet:\n" + "\n".join(f"- {str(v.get('text'))[:160]}" for v in vorhaben[:3]) + "\n" if vorhaben else "")
                 + ("Eure letzten Gespräche (nicht wiederholen, höchstens anknüpfen):\n" + "\n".join(f"- {s['zusammenfassung'][:250]}" for s in frueher) if frueher else ""))
 
     # -- Gespräch -------------------------------------------------------------
+    def auslosen(self, beginn: bool, ohne: int | None = None) -> tuple[str, int]:
+        """Haltung und Länge der nächsten Nachricht, gezogen aus dem, was er in solchen Lagen wirklich tat."""
+        alle = self._bekannt(ohne)
+        rate = grundrate(alle, self._reaktionen(), beginn)
+        haltung = random.choices(REAKTIONEN, [rate[r] for r in REAKTIONEN])[0] if rate else "sachlich"
+        laengen = [len(m["text"].split()) for m in alle if m["beginn"] == beginn] or [12]
+        return haltung, max(4, min(random.choice(laengen), profil(alle, {}).get("lang", 25)))
+
+    async def schreiben(self, anlass: dict, verlauf: list[tuple[str, str]], *, letzte: bool = False, beschwerden: int = 0, ohne: int | None = None) -> dict:
+        """Die nächste Nachricht an seiner Stelle. Die Länge hält der Controller durch, nicht der gute Wille des Modells."""
+        beginn = len(verlauf) < 2
+        haltung, laenge = self.auslosen(beginn, ohne)
+        if beschwerden >= BESCHWERDEN_MAX and haltung == "unzufrieden":
+            haltung = "sachlich"
+        bisher = "\n".join(f"{'Du' if w == VON else 'Geist'}: {t[:1200]}" for w, t in verlauf)
+        roh = kognition.json_aus(await self._llm([
+            {"role": "system", "content": f"{ROLLE}\n\n{self._bild(verlauf[-1][1] if verlauf else anlass['lage'], beginn=beginn, ohne=ohne)}"},
+            {"role": "user", "content": f"LAGE: {anlass['lage']}\n\n" + (f"BISHER:\n{bisher}\n\n" if bisher else "Du schreibst die erste Nachricht.\n\n")
+             + (f"Du hast dich eben {beschwerden}-mal hintereinander beschwert. Er lässt es dann gut sein: Beschwer dich nicht noch einmal über dasselbe, "
+                "sondern wechsle zu etwas anderem oder beende das Gespräch.\n" if beschwerden >= BESCHWERDEN_MAX else "")
+             + (f"{HALTUNG[haltung]}\n" if verlauf and anlass["art"] == "gespraech" else "") + (f"Länge diesmal: etwa {laenge} Wörter.\n" if anlass["art"] == "gespraech" else "")
+             + ("Das ist deine letzte Nachricht: Komm zum Schluss.\n" if letzte else "") + FORM}], anlass["worum"]), None)
+        roh = roh if isinstance(roh, dict) else {}
+        text = str(roh.get("nachricht") or "").strip()[:2000]
+        grenze = max(12, profil(self._bekannt(ohne), {}).get("lang", 25)) * (3 if anlass["art"] == "hilfe" else 1)      # ein Hinweis braucht Platz
+        if len(text.split()) > grenze:
+            kurz = (await self._llm([{"role": "user", "content": f"Kürze diese Nachricht auf höchstens {grenze} Wörter. Behalte den wichtigsten Gedanken, "
+                f"den Ton und die Anrede, lass alles Übrige weg. Antworte nur mit der Nachricht.\n\n{text}"}], "Kürzen", denken=False)).strip().strip("„“\"")
+            if 0 < len(kurz.split()) < len(text.split()):
+                text = kurz
+        return {**roh, "nachricht": text}
+
     def antwort_empfangen(self, event: dict):
         self._warten.ereignis(event)
 
@@ -308,11 +468,21 @@ class Vertretung:
         self.z["fragen"] = (self._liste("fragen") + [{"id": uuid.uuid4().hex[:8], "frage": frage, "anlass": anlass["worum"][:200], "zeit": time.time(),
                                                       "vorlaeufig": vorlaeufig[:400]}])[-FRAGEN_MAX:]
 
+    def _schon_in_arbeit(self, auftrag: str) -> bool:
+        """Läuft das schon als Ziel oder Vorhaben? Ein zweites Mal kostet nur Tokens."""
+        worte = set(kognition.stichwoerter(auftrag, 12))
+        for praefix, stati in (("ziel:", ("offen", "in_arbeit", "unterbrochen")), ("vorhaben:", ("aktiv",))):
+            for _, z in self.store.mem_eintraege(SHARED, praefix):
+                if isinstance(z, dict) and z.get("status") in stati and worte:
+                    if len(worte & set(kognition.stichwoerter(str(z.get("text")), 40))) >= max(2, len(worte) / 3):
+                        return True
+        return False
+
     async def _aufgabe(self, auftrag: str, nachricht: str, s: dict):
         """Was sie ihm aufträgt, wird ein Ziel wie jedes andere (Quelle ``vertretung``, unter denen des Menschen eingereiht)."""
         tag = time.strftime("%Y-%m-%d")
         heute = self.z.get("aufgaben") if isinstance(self.z.get("aufgaben"), dict) and self.z["aufgaben"].get("tag") == tag else {"tag": tag, "anzahl": 0}
-        if len(auftrag) < 12 or auftrag.lower() == "leer" or heute["anzahl"] >= AUFGABEN_PRO_TAG:
+        if len(auftrag) < 12 or auftrag.lower() == "leer" or heute["anzahl"] >= AUFGABEN_PRO_TAG or self._schon_in_arbeit(auftrag):
             return
         key = f"ziel:{kognition.neue_id()}"
         self.store.mem_set(SHARED, key, {"text": auftrag[:1000], "kategorie": "auftrag", "status": "offen", "erstellt": time.time(), "quelle": VON,
@@ -333,7 +503,7 @@ class Vertretung:
         s = {"id": sid, "start": jetzt, "art": anlass["art"], "worum": anlass["worum"], "anlass": anlass, "von_hand": von_hand, "wechsel": 0,
              "urteile": {"passt": 0, "daneben": 0}}
         verlauf: list[tuple[str, str]] = []
-        abbruch = ""
+        abbruch, beschwerden = "", 0
         try:
             if not isinstance(self.z.get("handbuch"), dict):
                 await self.handbuch_schreiben()
@@ -342,16 +512,11 @@ class Vertretung:
                 if self.mensch_da() and not von_hand:
                     abbruch = "Du kamst dazu – du hast Vorrang"
                     break
-                bisher = "\n".join(f"{'Du' if w == VON else 'Geist'}: {t[:1200]}" for w, t in verlauf)
-                lage = verlauf[-1][1] if verlauf else anlass["lage"]
-                roh = kognition.json_aus(await self._llm([
-                    {"role": "system", "content": f"{ROLLE}\n\n{self._bild(lage)}"},
-                    {"role": "user", "content": f"LAGE: {anlass['lage']}\n\n" + (f"BISHER:\n{bisher}\n\n" if bisher else "Du schreibst die erste Nachricht.\n\n")
-                     + (f"Das ist deine letzte Nachricht: Komm zum Schluss.\n" if runde == runden - 1 else "") + FORM}], anlass["worum"]), None)
-                roh = roh if isinstance(roh, dict) else {}
-                text = str(roh.get("nachricht") or "").strip()[:2000]
+                roh = await self.schreiben(anlass, verlauf, letzte=runde == runden - 1, beschwerden=beschwerden)
+                text = roh["nachricht"]
                 if verlauf and roh.get("urteil") in s["urteile"]:
                     s["urteile"][roh["urteil"]] += 1
+                beschwerden = beschwerden + 1 if verlauf and roh.get("urteil") == "daneben" else 0
                 self._an_mensch(roh.get("frage_an_mensch"), anlass, text)
                 auftrag = str(roh.get("aufgabe") or "").strip()
                 if not text:
@@ -408,38 +573,51 @@ class Vertretung:
         return self._hand
 
     # -- Treue ----------------------------------------------------------------
+    async def vorhersagen(self, m: dict) -> dict | None:
+        """Wie wird er reagieren? Seine Grundrate, verschoben um ihre Einschätzung der Lage; seine Nachricht kennt sie nicht."""
+        basis = grundrate(self._bekannt(m["nr"]), self._reaktionen(), m["beginn"])
+        d = kognition.json_aus(await self._llm([
+            {"role": "system", "content": f"Du kennst einen Menschen gut und sagst seine Reaktion voraus.\n\n{self._bild(m['davor'], beginn=m['beginn'], ohne=m['nr'])}"},
+            {"role": "user", "content": "\n".join(f"{w}: {t}" for w, t in m["verlauf"]) + f"\n\nWie reagiert er auf die letzte Antwort des Geistes? {ARTEN}.\n"
+             "Antworte nur mit JSON, Wahrscheinlichkeiten in Prozent, "
+             'Summe 100: {"zufrieden": …, "unzufrieden": …, "sachlich": …}'}], "Treue-Messung", genau=True), {})
+        p = {r: max(0.0, _zahl(d.get(r))) for r in REAKTIONEN} if isinstance(d, dict) else {}
+        summe = sum(p.values())
+        return {r: round(LAGE_ANTEIL * v / summe + (1 - LAGE_ANTEIL) * basis[r], 3) for r, v in p.items()} if summe and basis else None
+
     async def treue_messen(self, n: int = TREUE_JE_LAUF) -> int:
-        """Wie hätte er reagiert? Vorhersage ohne seine Nachricht, dann der Vergleich mit dem, was er wirklich schrieb."""
-        gemessen = {p.get("nr") for p in self._liste("treue")}
+        """Vorhersage an zurückgehaltenen Nachrichten, verglichen mit dem, was er wirklich schrieb, und mit seiner Grundrate."""
+        gemessen = {p.get("nr") for p in self._liste("treue") if isinstance(p, dict) and isinstance(p.get("p"), dict)}
         offen = [m for m in self.nachrichten() if zurueckgehalten(m) and m["davor"] and m["nr"] not in gemessen]
         self.z["treue_zeit"] = time.time()
-        arten = ('"zufrieden" (stimmt zu, bedankt sich, geht darauf ein), "unzufrieden" (widerspricht, beschwert sich, berichtigt, wiederholt sich) oder '
-                 '"sachlich" (neues Thema, neue Frage oder Bitte ohne erkennbare Wertung). Antworte nur mit JSON: {"reaktion": "…"}')
         neu = 0
-
-        async def frage(prompt: str, system: str = "") -> str:
-            d = kognition.json_aus(await self._llm(([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}],
-                                                   "Treue-Messung", genau=True), {})
-            return str(d.get("reaktion") or "").strip().lower() if isinstance(d, dict) else ""
         for m in offen[-n:]:
-            lage = (f"Der Mensch schrieb: {m['vorher']}\n" if m["vorher"] else "") + f"Der Geist antwortete: {m['davor']}"
-            v = await frage(f"{lage}\n\nWie reagiert dieser Mensch darauf? {arten}", f"Du kennst einen Menschen gut und sagst seine Reaktion voraus.\n\n{self._bild(m['davor'])}")
-            w = await frage(f"{lage}\nDarauf schrieb der Mensch: {m['text']}\n\nWie hat er auf die Antwort reagiert? {arten}")
-            if v in REAKTIONEN and w in REAKTIONEN:
-                self.z["treue"] = (self._liste("treue") + [{"nr": m["nr"], "v": v, "w": w, "zeit": time.time()}])[-500:]
+            basis = grundrate(self._bekannt(m["nr"]), self._reaktionen(), m["beginn"])
+            if not basis:
+                break                                     # noch nichts eingeordnet
+            p, w = await self.vorhersagen(m), await self._reaktion_von(m)
+            if p and w:
+                self.z["treue"] = [x for x in self._liste("treue") if x.get("nr") != m["nr"]][-499:] + [
+                    {"nr": m["nr"], "p": p, "basis": basis, "v": max(p, key=p.get), "w": w, "zeit": time.time()}]
                 neu += 1
         self._speichern()
         return neu
 
     def treue(self) -> dict:
-        """Trefferquote gegen die Grundrate (immer die häufigste Reaktion raten)."""
-        p = [x for x in self._liste("treue") if isinstance(x, dict)][-TREUE_FENSTER:]
-        if not p:
-            return {"anzahl": 0, "quote": None, "grundrate": None, "verlaesslich": False}
-        quote = sum(x["v"] == x["w"] for x in p) / len(p)
-        basis = max(sum(x["w"] == r for x in p) for r in REAKTIONEN) / len(p)
-        return {"anzahl": len(p), "quote": round(quote, 3), "grundrate": round(basis, 3),
-                "verlaesslich": len(p) >= TREUE_MIN and quote >= basis + TREUE_VORSPRUNG}
+        """Fehler ihrer Vorhersage (Brier) gegen den der Grundrate, dazu die Trefferquote. Verlässlich nur, wenn der Vorsprung kein Zufall sein kann."""
+        t = [x for x in self._liste("treue") if isinstance(x, dict) and isinstance(x.get("p"), dict) and isinstance(x.get("basis"), dict)][-TREUE_FENSTER:]
+        if not t:
+            return {"anzahl": 0, "quote": None, "grundrate": None, "fehler": None, "fehler_grundrate": None, "verlaesslich": False}
+
+        def brier(x: dict, feld: str) -> float:
+            return sum((_zahl(x[feld].get(r)) - (x["w"] == r)) ** 2 for r in REAKTIONEN)
+        fehler, grund = sum(brier(x, "p") for x in t) / len(t), sum(brier(x, "basis") for x in t) / len(t)
+        vorteil = [brier(x, "basis") - brier(x, "p") for x in t]
+        streuung = math.sqrt(sum((v - (grund - fehler)) ** 2 for v in vorteil) / len(t) / len(t))        # Standardfehler des Vorsprungs
+        return {"anzahl": len(t), "quote": round(sum(x["v"] == x["w"] for x in t) / len(t), 3),
+                "grundrate": round(max(sum(x["w"] == r for x in t) for r in REAKTIONEN) / len(t), 3),
+                "fehler": round(fehler, 3), "fehler_grundrate": round(grund, 3),
+                "verlaesslich": len(t) >= TREUE_MIN and fehler <= grund * (1 - TREUE_VORSPRUNG) and grund - fehler > 2 * streuung}
 
     # -- Was der Mensch dazu sagt ----------------------------------------------
     async def frage_beantworten(self, fid: str, text: str) -> dict:
@@ -475,7 +653,7 @@ class Vertretung:
         jetzt = time.time()
         return {"status": {"aktiv": bool(self.aktiv()), "laeuft": self.laeuft, "heute": self.heute(jetzt), "pro_tag": self.sitzungen_pro_tag(),
                            "warum_nicht": self.grund_gegen_sitzung(jetzt), "fehler": self.fehler},
-                "treue": self.treue(), "handbuch": h, "fragen": list(reversed(self._liste("fragen"))), "korrekturen": len(self._liste("korrekturen")),
+                "treue": self.treue(), "handbuch": h, "profil": profil(self._bekannt(), self._reaktionen()), "fragen": list(reversed(self._liste("fragen"))), "korrekturen": len(self._liste("korrekturen")),
                 "sitzungen": [{**{k: v for k, v in s.items() if k != "anlass"},
                                "nachrichten": [{**x, "bewertet": bewertet.get(x["ts"])} for x in self.store.erziehung_nachrichten(str(s.get("id")))]}
                               for s in reversed(self._liste("sitzungen")[-n:])]}
@@ -485,6 +663,8 @@ class Vertretung:
         if self.aktiv() and not self.mensch_da() and not self.ist_pausiert() and not self.laeuft and self.budget_frei() \
                 and getattr(getattr(self.llm, "cfg", None), "aktiv", True):
             alle = self.nachrichten()
+            if len(alle) >= NACHRICHTEN_MIN:
+                await self.einordnen()
             if self._handbuch_faellig(jetzt, alle):
                 await self.handbuch_schreiben(jetzt)
             if isinstance(self.z.get("handbuch"), dict) and jetzt - _zahl(self.z.get("treue_zeit")) > TREUE_ABSTAND_S:

@@ -52,7 +52,8 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   führt Gespräche und gibt Rückmeldung. Sie gibt sich als Vertretung zu erkennen, entscheidet keine Freigaben und legt keine
   Vorgaben fest. Was nur der Mensch wissen kann, sammelt sie unter „Fragen an dich“. Einmal am Tag wird an zurückgehaltenen
   Nachrichten gemessen, ob sie den Menschen besser trifft als bloßes Raten; erst dann gelten Entwicklungsstufen mit ihr als
-  vorläufig erreicht.
+  vorläufig erreicht. Seit 0.12.1 richtet sie sich nach gezählten Werten statt nach einem Eindruck: Der Controller lost
+  Länge, Haltung und Thema jeder Nachricht nach den Häufigkeiten in den echten Nachrichten aus.
 - **Schlaf und Träume (0.12.0):** Nachts fasst `schlaf` verwandte Erinnerungen zu einer zusammen. Jeder Satz muss durch die
   Quellen belegt sein, die Quellen bleiben im Archiv. Danach verknüpft er weit auseinanderliegende Erinnerungen zu Träumen:
   gekennzeichnete Vorstellungen, die keine Erinnerung verändern; höchstens eine Idee je Nacht wird zur Anregung.

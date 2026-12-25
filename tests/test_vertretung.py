@@ -103,7 +103,7 @@ def test_fragen_an_den_menschen_und_aufgaben(bau):
     assert s["wechsel"] == vt.WECHSEL["gespraech"] and s["urteile"]["daneben"] == s["wechsel"] - 1
     assert len(v.z["fragen"]) == 1                                 # dieselbe Frage nur einmal
     ziele = [z for _, z in v.store.mem_eintraege(SHARED, "ziel:")]
-    assert len(ziele) == vt.AUFGABEN_PRO_TAG and {z["quelle"] for z in ziele} == {"vertretung"}
+    assert len(ziele) == 1 and {z["quelle"] for z in ziele} == {"vertretung"}      # derselbe Auftrag kein zweites Mal
     r = asyncio.run(v.frage_beantworten(v.z["fragen"][0]["id"], "Am Wochenende."))
     assert "Zeit für eine Partie" in r["text"] and r["text"].endswith("Am Wochenende.") and not v.z["fragen"]
     with pytest.raises(vt.VertretungFehler):
@@ -145,15 +145,105 @@ def test_abbruch_laesst_sich_wiederholen(bau):
 
 
 def test_treue_gegen_die_grundrate(bau):
-    v = bau(LLM(Treue=lambda t: {"reaktion": "unzufrieden"}))
+    gesehen = []
+    v = bau(LLM(Einordnung={"reaktion": "unzufrieden"}, Treue=lambda t: gesehen.append(t) or {"zufrieden": 0, "unzufrieden": 90, "sachlich": 10}))
     gespraech(v.store, 60)
-    neu = asyncio.run(v.treue_messen())
-    assert neu == vt.TREUE_JE_LAUF and v.treue()["quote"] == 1.0
+    assert asyncio.run(v.treue_messen()) == 0                      # ohne eingeordnete Nachrichten gibt es keine Grundrate
+    assert asyncio.run(v.einordnen()) == sum(not vt.zurueckgehalten(m) and bool(m["davor"]) for m in v.nachrichten())
+    assert asyncio.run(v.einordnen()) == 0                         # jede nur einmal
+    assert asyncio.run(v.treue_messen()) == vt.TREUE_JE_LAUF and v.treue()["quote"] == 1.0
     assert not v.treue()["verlaesslich"]                           # zu wenige Fälle
-    v.z["treue"] = [{"nr": i, "v": "unzufrieden", "w": "unzufrieden"} for i in range(20)]
-    assert not v.treue()["verlaesslich"]                           # immer dasselbe zu raten wäre genauso gut
-    v.z["treue"] = [{"nr": i, "v": w, "w": w} for i, w in enumerate(["unzufrieden", "zufrieden"] * 10)]
-    assert v.treue()["verlaesslich"]
+    alle = v.nachrichten()
+    for t, x in zip(gesehen, v.z["treue"]):                        # weder die gesuchte noch die Nachrichten gleich daneben
+        k = next(i for i, m in enumerate(alle) if m["nr"] == x["nr"])
+        assert not any(m["text"] in t.split("Wie reagiert er")[0].split("Er (")[-1] for m in alle[k:k + 2])
+        assert all(f"): {m['text']}" not in t for m in alle[max(0, k - 1):k + 2])
+    grund = {"zufrieden": 0.3, "unzufrieden": 0.4, "sachlich": 0.3}
+    treffer = lambda p: [{"nr": i, "p": p(w), "basis": grund, "v": w, "w": w} for i, w in enumerate(["unzufrieden", "zufrieden"] * 20)]  # noqa: E731
+    v.z["treue"] = treffer(lambda w: grund)
+    assert not v.treue()["verlaesslich"]                           # nicht besser als seine Grundrate
+    v.z["treue"] = treffer(lambda w: {w: 0.8, "sachlich": 0.2})
+    assert v.treue()["verlaesslich"] and v.treue()["fehler"] < v.treue()["fehler_grundrate"]
+    v.z["treue"] += [{"nr": 999, "v": "zufrieden", "w": "sachlich"}, "unsinn"]      # Messungen aus 0.12.0 zählen nicht mehr
+    assert v.treue()["anzahl"] == 40
+
+
+def test_profil_wird_gezaehlt(bau):
+    v = bau(LLM())
+    ts = time.time() - 86400
+    for i, text in enumerate(["ja", "wie geht es dir ?", "das war falsch, mach es bitte noch einmal", "Deine Leinwand „Go“ meldet einen Fehler: x\nBitte repariere sie."] * 10):
+        v.store.dialog_add({"topic": "dialog.antwort", "von": "geist", "ts": ts + i * 60 - 5, "data": {"an": "mensch", "text": f"Antwort {i}"}})
+        v.store.dialog_add({"topic": "dialog.eingabe", "von": "admin", "ts": ts + i * 60 + (7200 if i > 9 else 0), "data": {"von": "mensch", "text": text}})
+    n = v.nachrichten()
+    assert len(n) == 30 and not any("Leinwand" in m["text"] for m in n)       # auf Knopfdruck erzeugt, nicht von ihm geschrieben
+    assert [m["beginn"] for m in n].count(True) == 2 and n[0]["vorher"] == ""
+    p = vt.profil(n, {str(m["nr"]): "unzufrieden" if "falsch" in m["text"] else "sachlich" for m in n})
+    assert (p["mitte"], p["lang"], p["fragen"]) == (5, 8, 0.33) and p["reaktionen"]["unzufrieden"] == 0.33 and p["beharrt"] == 0.0
+    assert vt.profil([], {}) == {} and vt.grundrate([], {}, True) == {}
+
+
+def test_laenge_haelt_der_controller_durch(bau):
+    lang = " ".join(["Beleg"] * 90)
+    v = bau(LLM(Handbuch=REGELN, Kürzen="Zeig mir den Beleg.", sonst={"urteil": "daneben", "nachricht": lang, "ende": False}))
+    gespraech(v.store)
+    s = asyncio.run(v.sitzung(von_hand=True))
+    assert all(n["text"] == "Zeig mir den Beleg." for n in v.store.erziehung_nachrichten(s["id"]) if n["rolle"] == "vertretung")
+    geschrieben = [t for was, t in v.llm.aufrufe if "BISHER:" in t or "Du schreibst die erste" in t]
+    assert "hintereinander beschwert" not in geschrieben[2] and "2-mal hintereinander beschwert" in geschrieben[3]
+    v.llm.antworten["Kürzen"] = ""                                 # Kürzen misslungen: lieber zu lang als gar nichts
+    assert asyncio.run(v.schreiben({"art": "gespraech", "lage": "x", "worum": "Gespräch"}, []))["nachricht"] == lang
+
+
+def test_ohne_ergebnis_noch_einmal_ohne_nachdenken(bau):
+    v = bau(LLM())
+    gesehen = []
+
+    async def chat(messages, **kw):
+        gesehen.append(kw["denken"])
+        return {"content": "" if kw["denken"] is None else "ja", "stop_reason": "length"}
+    v.llm.chat = chat
+    assert asyncio.run(v._llm([], "x")) == "ja" and gesehen == [None, False]
+
+
+def test_haltung_und_laenge_nach_seinen_haeufigkeiten(bau):
+    v = bau(LLM(sonst={"nachricht": "gut", "ende": False}))
+    gespraech(v.store, 60)
+    v.z["reaktionen"] = {str(m["nr"]): "unzufrieden" if i % 2 else "sachlich" for i, m in enumerate(v._bekannt())}
+    lose = [v.auslosen(False) for _ in range(300)]
+    anteil = sum(h == "unzufrieden" for h, _ in lose) / 300
+    assert 0.35 < anteil < 0.62 and {n for _, n in lose} == {7}
+    a = {"art": "gespraech", "lage": "x", "worum": "Gespräch"}
+    for _ in range(12):                                            # nach zwei Beschwerden folgt keine dritte
+        asyncio.run(v.schreiben(a, [("vertretung", "a"), ("geist", "b"), ("vertretung", "c"), ("geist", "d")], beschwerden=2))
+    assert not any(vt.HALTUNG["unzufrieden"] in t for _, t in v.llm.aufrufe) and "etwa 7 Wörter" in v.llm.aufrufe[-1][1]
+
+
+def test_kein_auftrag_der_schon_laeuft(bau):
+    v = bau(LLM())
+    v.store.mem_set(SHARED, "vorhaben:1", {"text": "Melodie-Werkstatt: Töne erzeugen und über den Lautsprecher spielen", "status": "aktiv"})
+    v.store.mem_set(SHARED, "ziel:alt", {"text": "Wetter von morgen holen", "status": "erreicht"})
+    asyncio.run(v._aufgabe("Einen Ton der Melodie über den Lautsprecher spielen", "x", {}))
+    assert not [e for e in v.ereignisse if e[0] == "ziel.neu"]
+    asyncio.run(v._aufgabe("Das Wetter von morgen holen", "x", {}))          # Erledigtes darf wiederkommen
+    assert len([e for e in v.ereignisse if e[0] == "ziel.neu"]) == 1
+
+
+def test_themen_wechseln(bau):
+    v = bau(LLM())
+    jetzt = time.time()
+    v.z["handbuch"] = {"anliegen": ["Go lernen", "Physik springender Ball"]}
+    v.store.mem_set(SHARED, "vorhaben:1", {"text": "Melodie Werkstatt", "status": "aktiv"})
+    assert len({v._thema(jetzt) for _ in range(80)}) == 4
+    v.z["sitzungen"] = [{"art": "gespraech", "worum": "Melodie Werkstatt"}, {"art": "gespraech", "worum": "x", "zusammenfassung": "Es ging um den springender Ball."}]
+    assert not {v._thema(jetzt) for _ in range(80)} & {"Melodie Werkstatt", "Physik springender Ball"}
+    assert v.anlass(jetzt)["worum"] in v.anlass(jetzt)["lage"] or "Dein Thema" in v.anlass(jetzt)["lage"]
+
+
+def test_aehnliche_nach_seltenen_woertern(bau):
+    n = [{"nr": i, "davor": f"Ich habe das Brett {i} gezeichnet", "text": "gut", "beginn": False} for i in range(8)]
+    n[1]["davor"] = "Das Mikrofon rauscht im Brett"
+    assert vt.aehnliche(n, "Mikrofon am Brett", 3)[0]["nr"] == 1
+    assert [m["nr"] for m in vt.aehnliche(n, "etwas völlig anderes", 3)] == [7, 6, 5]      # nichts Ähnliches: die jüngsten
 
 
 def test_berichtigung_geht_in_ihr_bild_ein(bau):

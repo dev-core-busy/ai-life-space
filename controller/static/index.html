@@ -593,6 +593,7 @@ Offen: was auf dich oder auf eine Fortsetzung wartet. Ein Klick auf eine Zeile �
       <div id="g-vtr-fragen" style="margin-top:8px"></div>
       <h3 style="margin-top:14px">Wie gut trifft sie dich?</h3>
       <div id="g-vtr-treue"></div>
+      <div id="g-vtr-profil" style="margin-top:6px"></div>
       <div id="g-vtr-handbuch" style="margin-top:6px"></div>
       <h3 style="margin-top:14px">Gespräche</h3>
       <div id="g-vtr" style="margin-top:8px"></div>
@@ -3883,11 +3884,15 @@ function vertretungZeigen(v) {
   $("#g-vtr-status").textContent = (st.laeuft ? "Gespräch läuft" : st.aktiv ? `an · heute ${Number(st.heute) || 0} von ${Number(st.pro_tag) || 0} Gesprächen`
     + (st.warum_nicht ? ` · wartet: ${st.warum_nicht}` : "") : "aus") + (st.fehler ? ` · Fehler: ${st.fehler}` : "");
   $("#g-vtr-start").disabled = !!st.laeuft;
-  const pz = x => typeof x === "number" ? `${Math.round(x * 100)} %` : "–";
+  const pz = x => typeof x === "number" ? `${Math.round(x * 100)} %` : "–", kz = x => typeof x === "number" ? x.toFixed(2).replace(".", ",") : "–";
   $("#g-vtr-treue").innerHTML = Number(tr.anzahl) >= 5 ? `<span class="badge ${tr.verlaesslich ? "ok" : "warn"}">${tr.verlaesslich ? "trifft dich" : "noch nicht belegt"}</span>
       Sie sagt deine Reaktion in ${pz(tr.quote)} von ${esc(tr.anzahl)} Fällen richtig voraus; stures Raten käme auf ${pz(tr.grundrate)}.
-      <div class="muted">Gemessen an deinen Nachrichten, die sie nie zu sehen bekommt. Erst wenn sie dich nachweislich trifft (ab 15 Fällen), gelten Entwicklungsstufen mit ihr als vorläufig erreicht.</div>`
+      Ihr Vorhersagefehler liegt bei ${kz(tr.fehler)}, mit deinen Durchschnittswerten allein bei ${kz(tr.fehler_grundrate)} (↓ niedriger ist besser).
+      <div class="muted">Gemessen an deinen Nachrichten, die sie nie zu sehen bekommt. Erst wenn ihr Fehler deutlich kleiner ist (ab 30 Fällen), gelten Entwicklungsstufen mit ihr als vorläufig erreicht.</div>`
     : '<div class="muted">Noch zu wenig gemessen – das geschieht einmal am Tag an deinen Nachrichten, die sie nie zu sehen bekommt.</div>';
+  const pf = v?.profil || {}, re = pf.reaktionen || {};
+  $("#g-vtr-profil").innerHTML = Number(pf.anzahl) ? `Danach richtet sie sich: Die Hälfte deiner Nachrichten hat höchstens ${esc(pf.mitte)} Wörter, neun von zehn höchstens ${esc(pf.lang)}.
+      ${typeof re.zufrieden === "number" ? `Du reagierst zu ${pz(re.sachlich)} sachlich, zu ${pz(re.unzufrieden)} mit Widerspruch und zu ${pz(re.zufrieden)} mit Zustimmung.` : ""}` : "";
   $("#g-vtr-handbuch").innerHTML = hb ? `<details class="eintrag" data-id="vtr-handbuch"><summary>Ihr Bild von dir <span class="muted">· aus ${esc(hb.aus)} Nachrichten, ${fmtTime(hb.zeit)}${Number(v.korrekturen) ? ` · ${esc(v.korrekturen)} Berichtigungen` : ""}</span></summary>
       <div style="margin-top:6px">${esc(hb.stil)}</div>
       <table>${objListe(hb.regeln).map(r => `<tr><td class="umbruch"><b>${esc(r.lage)}</b>: ${esc(r.so)}<div class="muted">„${esc(r.beispiel)}“</div></td></tr>`).join("")}</table>
