@@ -478,6 +478,30 @@ def test_gespraech_verdraengt_hintergrundarbeit_die_danach_weiterlaeuft(monkeypa
     asyncio.run(go())
 
 
+def test_verbindungstest_hat_vortritt(monkeypatch):
+    """Live: Der Test wartete 90 s hinter vier Hintergrundaufrufen und gab dann auf."""
+    async def go():
+        monkeypatch.setattr(llm_mod, "ENGPASS_NACH_S", 0.05)
+        monkeypatch.setattr(llm_mod, "VORTRITT_NACHLAUF_S", 0.1)
+        monkeypatch.setattr(llm_mod, "TEST_MAX_S", 1.0)
+        dienst = LLMService(LLMConfig(provider="fake"), LLMConfig(provider="fake", aktiv=True))
+        server = LangsamesLLM(dienst, monkeypatch)
+        fallback = LangsamesLLM(dienst, monkeypatch)
+        monkeypatch.setattr(dienst.default, "chat", server.chat)
+        monkeypatch.setattr(dienst.fallback, "chat", fallback.chat)
+        arbeit = [frage_an(dienst, f"Skript {i}") for i in range(4)]
+        await bis(lambda: len(dienst._hintergrund) == 4)
+        assert (await dienst.testen("fallback", "Mensch"))["content"] == "Mensch"
+        assert not server.abgebrochen and dienst._frei.is_set()          # das unbenutzte Fallback stört die Arbeit nicht
+        assert (await dienst.testen("default", "Mensch"))["content"] == "Mensch"
+        assert server.abgebrochen == ["Skript 0"] and not any(a.done() for a in arbeit)     # die übrigen warteten noch auf den Server
+        server.weiter.set()
+        assert [r["content"] for r in await asyncio.wait_for(asyncio.gather(*arbeit), 3)] == [f"Skript {i}" for i in range(4)]
+        assert not dienst._sofort and dienst.nutzung.anzahl == 0
+        await dienst.close()
+    asyncio.run(go())
+
+
 def test_schneller_server_verdraengt_niemanden(monkeypatch):
     async def go():
         monkeypatch.setattr(llm_mod, "ENGPASS_NACH_S", 0.2)

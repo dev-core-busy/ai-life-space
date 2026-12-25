@@ -22,7 +22,7 @@ import re
 import ssl
 import time
 from collections import deque
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
@@ -1119,24 +1119,30 @@ class LLMService:
     async def _mit_vortritt(self, zulassen, anzeige, *args) -> dict:
         reservierung = await zulassen()
         state = {"streamed": False}
+        with self._vortritt(state, lambda rolle: rolle == reservierung[3]), anzeige():
+            return await self._chat(*args, state=state, reservierung=reservierung)
+
+    @contextmanager
+    def _vortritt(self, state: dict, stoert):
+        """Solange beginnt keine Hintergrundarbeit; ist der Server belegt, wird laufende angehalten. ``stoert(rolle)``: nutzt ein Aufruf
+        mit dieser Rolle dasselbe LLM? Das andere stört nicht."""
         self._sofort += 1
         self._frei.clear()
 
         async def wache():
             if time.monotonic() >= self._engpass_bis:
                 await asyncio.sleep(ENGPASS_NACH_S)
-                if state.get("begonnen") or state["streamed"] or not any(st["rolle"] == reservierung[3] for st in self._hintergrund.values()):
+                if state.get("begonnen") or state["streamed"] or not any(stoert(st["rolle"]) for st in self._hintergrund.values()):
                     return
-                log.info("LLM belegt: Hintergrundarbeit tritt für ein Gespräch zurück")
+                log.info("LLM belegt: Hintergrundarbeit tritt für einen wartenden Menschen zurück")
             self._engpass_bis = time.monotonic() + ENGPASS_MERKEN_S
             for lauf, st in list(self._hintergrund.items()):
-                if not st["streamed"] and st["verdraengt"] < VERDRAENGEN_MAX and st["rolle"] == reservierung[3]:    # (das andere LLM stört nicht)
+                if not st["streamed"] and st["verdraengt"] < VERDRAENGEN_MAX and stoert(st["rolle"]):
                     self._verdraengt.add(lauf)
                     lauf.cancel()
         waechter = asyncio.ensure_future(wache())
         try:
-            with anzeige():
-                return await self._chat(*args, state=state, reservierung=reservierung)
+            yield
         finally:
             waechter.cancel()
             self._sofort -= 1
@@ -1237,13 +1243,19 @@ class LLMService:
 
     async def testen(self, rolle: str, prompt: str, max_tokens: int | None = None) -> dict:
         """Fragt genau dieses LLM, ohne Ausweichen und auch bei erschöpftem Kontingent – gezählt wird der Verbrauch trotzdem. Ohne
-        Nachdenken und mit Frist: Ist der Server beschäftigt, sagt das die Meldung, statt minutenlang nichts."""
+        Nachdenken, mit Vortritt vor der Hintergrundarbeit (live wartete er 90 s hinter vier Aufrufen) und mit Frist."""
+        def stoert(r: str) -> bool:                          # leer: gemeinsames Konto, dann entscheidet ``_order``
+            return (r or self._order()[0].rolle) == rolle
         async with self._backend(rolle) as backend:
             with self.nutzung.lauf("Verbindungstest", ""):
                 await backend.models(force=True)             # der jetzige Stand, nicht der von vor fünf Minuten
+                state = {"streamed": False}
+                # Ein Fallback, das gerade niemand nutzt, hält die Arbeit am Default nicht auf
+                belegt = rolle != "fallback" or any(stoert(st["rolle"]) for st in self._hintergrund.values())
                 try:
-                    r = await asyncio.wait_for(backend.chat([{"role": "user", "content": prompt}], [], max_tokens, None,
-                                                            {"streamed": False}, False), TEST_MAX_S)
+                    with self._vortritt(state, stoert) if belegt else nullcontext():
+                        r = await asyncio.wait_for(backend.chat([{"role": "user", "content": prompt}], [], max_tokens, None,
+                                                                state, False), TEST_MAX_S)
                 except asyncio.TimeoutError:
                     andere = self.nutzung.anzahl - 1
                     raise LLMError((f"Der Server ist erreichbar (Modell {backend.model}), hat aber" if backend._models

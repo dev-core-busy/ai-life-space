@@ -193,6 +193,8 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   als die Sprechblase, wird sie als Ganzes verkleinert statt zu scrollen; würde sie dafür zu klein (Handy, lange Texte), bleibt
   sie lesbar groß und der Dialog scrollt. Der Geist liefert nur vollständige Dokumente aus: Reicht das Token-Budget nicht,
   schreibt er es noch einmal ohne stilles Nachdenken, sonst meldet er den Fehlschlag.
+- **Verbindungstest mit Vorrang (0.12.6):** Der Test wartet nicht mehr hinter der Hintergrundarbeit: Ist der Server belegt, wird sie wie
+  bei einer Antwort im Gespräch kurz angehalten und danach wiederholt.
 - **Verbindungstest und Modellwechsel (0.12.5):** „Verbindung testen“ zeigt die laufende Zeit und lässt das Ergebnis neben dem Knopf
   stehen; antwortet der Server binnen 90 Sekunden nicht, steht auch das dort. Wird auf dem LLM-Server das Modell gewechselt, holt das
   System sofort die neue Modellliste und wiederholt den Aufruf, statt bis zu fünf Minuten lang zu scheitern.
