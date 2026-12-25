@@ -441,3 +441,37 @@ def test_ohne_modellliste_steht_die_ursache_in_der_meldung(monkeypatch):
     assert e.value.unreachable
     fallback.down = False                                                  # behoben: der nächste Test sieht es sofort
     assert run(svc.testen("fallback", "x"))["content"] == "F"
+
+
+# --------------------------------------------------------------------------- Modell auf dem Server gewechselt (0.12.5)
+WEG = json.dumps({"error": {"message": '"alt" is not loaded.', "type": "not_found"}})
+
+
+@pytest.mark.parametrize("fehler", [(404, WEG), (200, "data: " + json.dumps({"error": {"message": '"alt" is not loaded.'}}) + "\n\n")])
+def test_modellwechsel_auf_dem_server(fehler):
+    """Live: Nach dem Wechsel scheiterten alle Aufrufe, bis die Modellliste nach fünf Minuten veraltet war."""
+    server = FakeServer(*ok("a"), fehler, *ok("b"), models=["alt"])
+    svc = service(server, model="")
+    assert run(svc.chat(FRAGE))["model"] == "alt"
+    server.models = ["neu"]
+    r = run(svc.chat(FRAGE))
+    assert (r["content"], r["model"]) == ("b", "neu") and [q["model"] for q in server.requests] == ["alt", "alt", "neu"]
+
+
+def test_modell_weg_und_kein_anderes_nennt_den_fehler():
+    server = FakeServer((404, WEG), models=["alt"])
+    with pytest.raises(LLMError, match="is not loaded"):
+        run(service(server, model="").chat(FRAGE))
+    assert len(server.requests) == 1                                       # dasselbe Modell nicht noch einmal
+
+
+def test_verbindungstest_hat_eine_frist(monkeypatch):
+    svc = service(FakeServer(models=["m"]))
+
+    async def langsam(*a, **k):
+        await asyncio.sleep(30)
+    monkeypatch.setattr(svc.default, "_chat_openai", langsam)
+    monkeypatch.setattr(llm_mod, "TEST_MAX_S", 0.05)
+    with pytest.raises(LLMError, match=r"erreichbar \(Modell m\), hat aber nach .* nicht geantwortet"):
+        run(svc.testen("default", "x"))
+    assert svc.nutzung.anzahl == 0

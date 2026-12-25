@@ -2881,7 +2881,8 @@ function llmPanel(sec, data) {
       <button class="btn primary" data-act="save">Speichern</button>
       <button class="btn" data-act="test"${fb && !data ? ' disabled title="Erst ausfüllen und speichern"' : ' title="Fragt genau dieses LLM mit den gespeicherten Einstellungen"'}>Verbindung testen</button>
       <span class="muted" data-info="key"></span>
-    </div>`;
+    </div>
+    <div class="muted" data-info="test" role="status" style="margin-top:8px;overflow-wrap:anywhere" hidden></div>`;
   const f = $("form", panel);
   fillSelect(f.provider, cfgCache.auswahl.provider, PROVIDER_LABELS);
   fillSelect(f.reasoning_effort, cfgCache.auswahl.reasoning_effort, EFFORT_LABELS);
@@ -2913,8 +2914,21 @@ function llmPanel(sec, data) {
   };
   const t = $("[data-act=test]", panel);
   t.onclick = async () => {
+    // Das Ergebnis bleibt neben dem Knopf stehen; bis dahin läuft die Zeit sichtbar mit (ein beschäftigter Server braucht lange)
+    const aus = $("[data-info=test]", panel), beginn = Date.now(), s = () => Math.round((Date.now() - beginn) / 1000);
+    const zeigen = (text, farbe = "") => { aus.hidden = false; aus.textContent = text; aus.style.color = farbe; };
     t.disabled = true;
-    await act(() => rpc("llm.test", {rolle: fb ? "fallback" : "default"}), r => `Antwort von ${fb ? "Fallback" : "Default"} (${r.model}): ${r.antwort}\n(${r.usage.input_tokens} + ${r.usage.output_tokens} Tokens)`);
+    const laeuft = () => zeigen(`Test läuft … ${s()} s (höchstens etwa 90 s)`);
+    laeuft();
+    const uhr = setInterval(laeuft, 1000);
+    try {
+      const r = await rpc("llm.test", {rolle: fb ? "fallback" : "default"});
+      clearInterval(uhr);
+      zeigen(`✓ Verbindung in Ordnung: ${r.model} antwortete nach ${s()} s mit „${r.antwort}“ (${r.usage.input_tokens} + ${r.usage.output_tokens} Tokens)`);
+    } catch (e) {
+      clearInterval(uhr);
+      zeigen(`✗ Nach ${s()} s: ${e.message}`, "var(--err)");
+    }
     t.disabled = false;
   };
 }

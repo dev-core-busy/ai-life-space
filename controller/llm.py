@@ -490,6 +490,9 @@ def parse_prompt_tool_calls(text: str) -> tuple[str, list[dict]]:
 
 # --------------------------------------------------------------------------- Backend
 MODELS_CACHE_SECONDS = 300
+TEST_MAX_S = 90.0             # „Verbindung testen“: so lange wartet der Mensch höchstens
+# Auf dem Server wurde das Modell gewechselt (live: danach scheiterte jeder Aufruf, bis die Modellliste von selbst veraltete)
+_MODELL_WEG = re.compile(r"is not loaded|model[^.\n]{0,120}(?:not found|does not exist)|(?:unknown|invalid) model|no such model", re.I)
 
 
 class LLMBackend:
@@ -628,7 +631,19 @@ class LLMBackend:
                     # Live: 900 aussichtslose Anfragen in zwei Tagen, jede mit einem ganzen Bild
                     raise LLMError(f"{KEINE_BILDER} (Modell {self.model})", 400)
                 call = self._chat_anthropic if provider == "anthropic" else self._chat_openai
-                result = await self._with_retry(lambda st: call(messages, tools, max_tokens, on_delta, st, denken), state)
+                async def fragen():
+                    return await self._with_retry(lambda st: call(messages, tools, max_tokens, on_delta, st, denken), state)
+                try:
+                    result = await fragen()
+                except LLMError as exc:
+                    vorher = self.model
+                    if state["streamed"] or not _MODELL_WEG.search(str(exc)):
+                        raise
+                    await self.models(force=True)
+                    if not self._models or await self.resolve_model() == vorher:
+                        raise
+                    log.info("LLM %s: Modell %r gibt es nicht mehr – Wiederholung mit %r", self.rolle, vorher, self.model)
+                    result = await fragen()
         except LLMError as exc:
             self.last_error = str(exc)[:300]
             if exc.status in (400, 404, 422) and hat_bilder(messages) and _KEINE_BILDER.search(str(exc)):
@@ -1221,12 +1236,20 @@ class LLMService:
             await backend.close()
 
     async def testen(self, rolle: str, prompt: str, max_tokens: int | None = None) -> dict:
-        """Fragt genau dieses LLM, ohne Ausweichen und auch bei erschöpftem Kontingent – gezählt wird der Verbrauch trotzdem."""
+        """Fragt genau dieses LLM, ohne Ausweichen und auch bei erschöpftem Kontingent – gezählt wird der Verbrauch trotzdem. Ohne
+        Nachdenken und mit Frist: Ist der Server beschäftigt, sagt das die Meldung, statt minutenlang nichts."""
         async with self._backend(rolle) as backend:
             with self.nutzung.lauf("Verbindungstest", ""):
-                if not backend._models:
-                    await backend.models(force=True)         # nicht das Ergebnis eines früheren, inzwischen behobenen Fehlers
-                r = await backend.chat([{"role": "user", "content": prompt}], [], max_tokens, None, {"streamed": False})
+                await backend.models(force=True)             # der jetzige Stand, nicht der von vor fünf Minuten
+                try:
+                    r = await asyncio.wait_for(backend.chat([{"role": "user", "content": prompt}], [], max_tokens, None,
+                                                            {"streamed": False}, False), TEST_MAX_S)
+                except asyncio.TimeoutError:
+                    andere = self.nutzung.anzahl - 1
+                    raise LLMError((f"Der Server ist erreichbar (Modell {backend.model}), hat aber" if backend._models
+                                    else "Der Server hat keine Modellliste geliefert und")
+                                   + f" nach {TEST_MAX_S:.0f} s noch nicht geantwortet – er ist vermutlich beschäftigt"
+                                   + (f" (von hier laufen gerade {andere} weitere Aufrufe)" if andere > 0 else "")) from None
         limiter = self.fallback_limiter if rolle == "fallback" and self.fallback_limiter else self.limiter
         limiter.record(r["usage"]["input_tokens"] + r["usage"]["output_tokens"])
         if rolle == "fallback":

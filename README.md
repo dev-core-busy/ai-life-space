@@ -193,6 +193,9 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   als die Sprechblase, wird sie als Ganzes verkleinert statt zu scrollen; würde sie dafür zu klein (Handy, lange Texte), bleibt
   sie lesbar groß und der Dialog scrollt. Der Geist liefert nur vollständige Dokumente aus: Reicht das Token-Budget nicht,
   schreibt er es noch einmal ohne stilles Nachdenken, sonst meldet er den Fehlschlag.
+- **Verbindungstest und Modellwechsel (0.12.5):** „Verbindung testen“ zeigt die laufende Zeit und lässt das Ergebnis neben dem Knopf
+  stehen; antwortet der Server binnen 90 Sekunden nicht, steht auch das dort. Wird auf dem LLM-Server das Modell gewechselt, holt das
+  System sofort die neue Modellliste und wiederholt den Aufruf, statt bis zu fünf Minuten lang zu scheitern.
 - **„Jetzt installieren“ (0.12.4):** Bricht eine Aktualisierung während der Tests ab, versucht das System denselben Stand erst nach
   6 Stunden wieder. Der Knopf übergeht diese Pause jetzt wirklich; Signaturprüfung, Tests und gesperrte Stände gelten weiter.
 - **Fallback bei erschöpftem Kontingent (0.12.3):** Ist das Token- oder Anfrage-Kontingent des Default-LLM verbraucht, übernimmt
