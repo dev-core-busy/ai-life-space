@@ -193,6 +193,8 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   als die Sprechblase, wird sie als Ganzes verkleinert statt zu scrollen; würde sie dafür zu klein (Handy, lange Texte), bleibt
   sie lesbar groß und der Dialog scrollt. Der Geist liefert nur vollständige Dokumente aus: Reicht das Token-Budget nicht,
   schreibt er es noch einmal ohne stilles Nachdenken, sonst meldet er den Fehlschlag.
+- **„Jetzt installieren“ (0.12.4):** Bricht eine Aktualisierung während der Tests ab, versucht das System denselben Stand erst nach
+  6 Stunden wieder. Der Knopf übergeht diese Pause jetzt wirklich; Signaturprüfung, Tests und gesperrte Stände gelten weiter.
 - **Fallback bei erschöpftem Kontingent (0.12.3):** Ist das Token- oder Anfrage-Kontingent des Default-LLM verbraucht, übernimmt
   sofort das Fallback, statt dass Aufgaben warten; danach geht es von selbst zurück. Schalter „Bei erschöpftem Kontingent nutzen“ und
   eigene Limits unter Konfiguration → LLM → Fallback-LLM (Standard an – bei einem kostenpflichtigen Fallback Limits setzen). Auch das

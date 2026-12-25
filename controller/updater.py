@@ -316,7 +316,9 @@ class Updater:
             info["signatur"] = await self.verify(commit)
         return info
 
-    async def check_and_install(self, force: bool = False) -> dict:
+    async def check_and_install(self, force: bool = False, von_hand: bool = False) -> dict:
+        """``von_hand``: Der Mensch will es jetzt – die Pause nach einem Abbruch während der Tests gilt dann nicht. Signatur, Tests und
+        gesperrte Stände bleiben. ``force``: zusätzlich auch einen gesperrten oder schon laufenden Stand."""
         async with self._lock:
             self.fortschritt = {"aktiv": True, "start": time.time()}
             self._phase("abrufen")
@@ -328,7 +330,7 @@ class Updater:
                     return {**info, "installiert": False}
                 commit = info["commit"]
                 alt = read_state(self.home).get("im_test") or {}
-                if not force and alt.get("commit") == commit and 0 <= time.time() - alt.get("ts", 0) < ABGEBROCHEN_PAUSE_S:
+                if not (force or von_hand) and alt.get("commit") == commit and 0 <= time.time() - alt.get("ts", 0) < ABGEBROCHEN_PAUSE_S:
                     raise UpdateError(f"Der Controller ist während der Tests von {commit[:10]} abgebrochen worden (vermutlich zu "
                                       "wenig Speicher) – nächster Versuch nach 6 Stunden oder mit „Jetzt installieren“")
                 self._phase("signatur")

@@ -2175,7 +2175,7 @@ class Controller:
 
     async def _a_upd_install(self, ctx, params):
         try:
-            return await self.updater.check_and_install(force=bool(params.get("erzwingen")))
+            return await self.updater.check_and_install(force=bool(params.get("erzwingen")), von_hand=True)
         except UpdateError as exc:
             raise _err(exc) from exc
 

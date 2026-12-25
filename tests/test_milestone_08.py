@@ -135,6 +135,15 @@ def test_abgeschossen_waehrend_der_tests_wird_nicht_gleich_wiederholt(setup, mon
     with pytest.raises(UpdateError, match="abgebrochen worden"):
         asyncio.run(up.check_and_install())
     assert not laeufe
+    # Die Meldung verweist auf „Jetzt installieren“: Von Hand gilt die Pause nicht, Tests und Sperren schon (live scheiterte der Knopf daran)
+    updater_mod.write_state(home, {**st, "gesperrt": [sha]})
+    assert not asyncio.run(up.check_and_install(von_hand=True))["installiert"] and not laeufe
+    updater_mod.write_state(home, st)
+    from types import SimpleNamespace
+    from controller.app import Controller
+    r = asyncio.run(Controller._a_upd_install(SimpleNamespace(updater=up), None, {}))      # so ruft es der Knopf auf
+    assert r["installiert"] and laeufe == [sha]
+    laeufe.clear()
     updater_mod.write_state(home, {"im_test": {"commit": sha, "ts": time.time() - updater_mod.ABGEBROCHEN_PAUSE_S - 1}})
     assert asyncio.run(up.check_and_install())["installiert"] and laeufe == [sha]
     assert not read_state(home)["im_test"]                               # ordentlich zu Ende: nichts bleibt stehen
