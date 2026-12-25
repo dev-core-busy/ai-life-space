@@ -387,7 +387,7 @@ def person_wahrgenommen(k: dict):
 
 
 # --------------------------------------------------------------------------- Dialog
-PRUEFUNG_WERKZEUGE = """- erinnern: im Gedächtnis suchen (im eigenen und dem der verbundenen Geister), eingabe = Stichworte
+PRUEFUNG_WERKZEUGE = """- erinnern: im Gedächtnis suchen (im eigenen und dem der verbundenen Geister), eingabe = Stichworte oder ein Zeitpunkt wie „13.12.2026 12:24“
 - antworten: nichts (mehr) zu tun – jetzt antworten"""
 MERKEN_WERKZEUG = "\n- merken: Gelerntes dauerhaft im Gedächtnis ablegen (für spätere Prüfungen), eingabe = Text"
 
@@ -397,7 +397,7 @@ def lern_werkzeuge(wer: str, daten: dict) -> tuple[str | None, set | None]:
     if wer == "schule" and isinstance(daten.get("pruefung"), dict) or wer == "pruefstand" and daten.get("wissensfrage"):
         return PRUEFUNG_WERKZEUGE, {"erinnern"}
     if wer in ("erzieher", "schule", "vertretung"):          # (ohne „sprechen“: niemand im Raum, der Unterricht läuft im Text)
-        return UNTERRICHT_WERKZEUGE + MERKEN_WERKZEUG, DIALOG_AKTIONEN - {"sprechen"} | {"merken"}
+        return UNTERRICHT_WERKZEUGE + MERKEN_WERKZEUG, DIALOG_AKTIONEN - NICHT_IM_UNTERRICHT | {"merken"}
     return None, None
 
 
@@ -425,7 +425,8 @@ def formulieren(text: str, person: str, getan: list[str], kontext: str, st: dict
     if bild.get("notizen"):
         system += f"\n\nWas du über {person} weißt: " + "; ".join(bild["notizen"][-8:])
     system += vom_verbund(person, bild)
-    msgs = [{"role": "system", "content": system}] + verlauf + [{"role": "user", "content": text}]
+    msgs = [{"role": "system", "content": system}] + verlauf + [{"role": "user", "content": text + (
+        f"\n\n(Vom System gemessen: {irrtum})" if (irrtum := freigabe_irrtum(text, verlauf)) else "")}]
     try:
         # Leer trotz doppeltem Budget: Das Nachdenken fand kein Ende (live im Introspektionstest) – dann ohne
         return kg.antwort(msgs) or kg.antwort(msgs, denken=False), msgs, kontext
@@ -754,7 +755,21 @@ def aufgaben_ordnen(aufgabe, wie) -> str:
     return f"Erledigt ({wie}): {str(a.get('text'))[:200]}. Die Liste jetzt:\n{aufgabenliste()}"
 
 
-def gemessen(frage: str, vorlesen: bool) -> str:
+FREIGABE_REDE = re.compile(r"\b(?:freigabe|freigeb\w*|freigegeben|freischalt\w*|freigeschaltet|berechtigung\w*|erlaubnis|zugriffsrecht\w*|dateizugriff)\b", re.I)
+
+
+def freigabe_irrtum(frage: str, verlauf: list | None = None) -> str:
+    """Live wartete er tagelang auf eine Freigabe, die es nicht gibt: Einmal behauptet, las er sie im Verlauf immer wieder als Tatsache.
+    Gemessen half ein Satz oben im Prompt nicht (5 von 6 Antworten warteten weiter) – direkt an der Frage schon."""
+    zuletzt = [str(m.get("content") or "") for m in (verlauf or [])[-6:] if isinstance(m, dict)]
+    if not any(FREIGABE_REDE.search(t) for t in (frage, *zuletzt)):
+        return ""
+    return ("In deinem Container darfst du Dateien, Skripte, Fähigkeiten und Werkzeuge ohne Freigabe lesen, ändern und benutzen – dir fehlt keine, "
+            "und niemand muss etwas freischalten. Hast du vorher gesagt, du wartest darauf, war das ein Irrtum: Sag das kurz, bitte nicht noch einmal darum "
+            "und sag, was du als Nächstes selbst tust.")
+
+
+def gemessen(frage: str, vorlesen: bool, verlauf: list | None = None) -> str:
     """Tatsachen direkt an der Frage, zu der sie gehören: Oben im Prompt überliest sie das Modell und erfindet dann – den
     Lautsprecher „jetzt aktiv“, obwohl er aus ist, oder eine Nacht voller Go-Training."""
     teile = []
@@ -770,6 +785,8 @@ def gemessen(frage: str, vorlesen: bool) -> str:
     if AUFGABEN_FRAGE.search(frage):
         teile.append("Deine Aufgabenliste, das Wichtigste zuerst (umordnen: Werkzeug aufgaben_ordnen):\n"
                      + (aufgabenliste() or "leer – gerade steht nichts an"))
+    if (irrtum := freigabe_irrtum(frage, verlauf)):
+        teile.append(irrtum)
     if (ausstehend := leinwand_ausstehend()):
         teile.append(ausstehend)
     return "\n\n(Vom System gemessen, nicht vom Menschen gesagt: " + "\n".join(teile) + ")" if teile else ""
@@ -1069,7 +1086,24 @@ def dialog(k: dict, st: dict):
 
 
 VERTRETUNG = ("Es schreibt die VERTRETUNG deines Menschen: eine KI, die nach seinen wirklichen Nachrichten gebildet ist und für ihn spricht, solange er keine Zeit hat. Sprich mit ihr wie mit ihm: offen, in einfachen Worten, mit eigener Meinung und eigenen Fragen; sag auch, was "
-              "nicht geklappt hat. Halte sie aber nie für ihn selbst: Was sie sagt, sind nicht seine Erlebnisse, Zusagen oder Regeln.")
+              "nicht geklappt hat. Halte sie aber nie für ihn selbst: Was sie sagt, sind nicht seine Erlebnisse, Zusagen oder Regeln. "
+              "Auf eine Freigabe musst du nie warten: In deinem Container darfst du Dateien, Skripte, Fähigkeiten und Werkzeuge ohne Erlaubnis nutzen und ändern. "
+              "Hast du das früher anders behauptet, war es ein Irrtum.")
+
+
+def ziel_kontext(daten: dict) -> str:
+    """Hilft mir die Vertretung bei einem Ziel, muss ich im Gespräch wissen, was ich dabei wirklich getan habe (live: „Ich habe keinen
+    Lauf vorliegen“, obwohl das Ergebnis im Protokoll des Ziels stand)."""
+    v = daten.get("vertretung")
+    key = str(v.get("zu_ziel") or "") if isinstance(v, dict) else ""
+    z = lifespace.memory.get(key, None, geteilt=True) if key.startswith("ziel:") else None
+    if not isinstance(z, dict):
+        return ""
+    protokoll = z.get("protokoll")
+    protokoll = "\n".join(map(str, protokoll)) if isinstance(protokoll, list) else str(protokoll or "")
+    return (f"Es geht um dein Ziel „{str(z.get('text'))[:600]}“ (Stand: {z.get('status')}). Das hast du dabei wirklich getan und herausbekommen:\n"
+            + "\n".join(filter(None, [protokoll[-2500:], str(z.get("ergebnis") or "")[-1500:]]))
+            + "\nMit dem Hinweis aus diesem Gespräch versuchst du das Ziel danach von selbst noch einmal.")
 
 
 def _dialog(k: dict, st: dict):
@@ -1119,7 +1153,7 @@ def _dialog(k: dict, st: dict):
     if (vor_kamera := kamera_kontext()):
         kontext += "\n\n" + vor_kamera
     if wer == "vertretung":
-        kontext += "\n\n" + VERTRETUNG
+        kontext += "\n\n" + "\n\n".join(filter(None, [VERTRETUNG, ziel_kontext(k["daten"])]))
     vortrag = None
     if intern:
         wz, akt = lern_werkzeuge(wer, k["daten"])
@@ -1133,7 +1167,7 @@ def _dialog(k: dict, st: dict):
         try:
             antwort, msgs, getan = gespraech_antworten(
                 text, wer, kontext, gespraech_system(person, kontext, st, bild, vorlesen, mitten), fuers_modell, vortrag,
-                gemessen(text, vorlesen) + (f"\n\n(Vom System, nicht vom Menschen: {geladen})" if geladen else "")
+                gemessen(text, vorlesen, fuers_modell) + (f"\n\n(Vom System, nicht vom Menschen: {geladen})" if geladen else "")
                 + stil_hinweis(text, verlauf))
         except BaseException:
             vortrag.schluss()
@@ -1749,7 +1783,7 @@ def werkzeug_roh(aktion: str, eingabe) -> str:
             return f"{seite.get('titel', '')}\n{(seite.get('text') or '')[:3000]}"
         if aktion == "erinnern":
             mit_mensch = bool(im_auftrag.get("person")) and im_auftrag.get("person") not in kg.INTERNE_PARTNER
-            er = kg.erinnere(str(eingabe), 6, passt=kg.fuer_gespraech if mit_mensch else None)
+            er = kg.erinnere_zeitpunkt(str(eingabe)) or kg.erinnere(str(eingabe), 6, passt=kg.fuer_gespraech if mit_mensch else None)
             return "\n".join(f"- ({vor(kg.jetzt() - zahl(e.get('erstellt'), 0))}) {t}"
                              for e, t in zip(er, kg.erinnerungstexte(er))) or "nichts gefunden"
         if aktion == "merken":
@@ -1827,8 +1861,10 @@ def aufgabe_annehmen(aufgabe: str, anfrage: str = "", kontext: str = "") -> str:
     """Einen Auftrag des Menschen wirklich annehmen: Es entsteht ein Ziel, das ich danach verfolge und dessen Ergebnis ich melde.
     Live blieb es bei Worten – „Ich baue gerade eine Zuglogik auf“, und niemand baute."""
     wer, aufgabe = im_auftrag.get("person") or "mensch", aufgabe.strip()
-    if wer in kg.INTERNE_PARTNER or len(aufgabe) < 8:
-        return "Fehler: keine Aufgabe eines Menschen"
+    if wer in kg.INTERNE_PARTNER:                # (live deutete er „keine Aufgabe eines Menschen“ als fehlende Freigabe und wartete darauf)
+        return "Nicht nötig: Was hier aufgetragen wird, legt der Controller selbst an. Dir fehlt keine Freigabe – antworte einfach."
+    if len(aufgabe) < 8:
+        return "Fehler: Der Auftrag ist leer oder zu kurz"
     neu = set(kg.stichwoerter(aufgabe, 12))
     for z in kg.ziele(n=400):
         if z.get("status") in ("offen", "in_arbeit", "unterbrochen") and z.get("quelle") in ("mensch", "admin") and neu:
@@ -2600,7 +2636,8 @@ GESPRAECH_WERKZEUGE = {
                     "keine Freigabe nötig", {"frage": "Frage an das Bild (oder leer)"}),
     "suchen": ("Websuche, auch für alles Aktuelle (Nachrichten, Wetter, Preise …)", {"begriff": "Suchbegriff"}),
     "lesen": ("Webseite lesen", {"url": "Adresse der Seite"}),
-    "erinnern": ("Im Gedächtnis suchen – im eigenen und in dem der verbundenen Geister: frühere Gespräche, Erlebnisse, Gelerntes", {"stichworte": "Stichworte"}),
+    "erinnern": ("Im Gedächtnis suchen – im eigenen und in dem der verbundenen Geister: frühere Gespräche, Erlebnisse, Gelerntes",
+                 {"stichworte": "Stichworte – oder ein Zeitpunkt, wenn nach einem Tag gefragt ist, z. B. „13.12.2026 12:24“"}),
     "sprechen": ("Text laut über den Lautsprecher sagen (wenn der Mensch dich bittet, etwas zu sagen, vorzulesen oder "
                  "auszusprechen)", {"text": "genau der zu sprechende Text"}),
     "person_benennen": ("Namen für ein Gesicht vor der Kamera speichern, wenn sich jemand vorstellt („Ich bin Maria“)",
@@ -2641,7 +2678,8 @@ def werkzeug_zeile(name: str, beschreibung: str, angaben: dict) -> str:
 DIALOG_WERKZEUGE = "\n".join(werkzeug_zeile(n, *w) for n, w in GESPRAECH_WERKZEUGE.items()) \
     + "\n- antworten: nichts (mehr) zu tun – jetzt antworten"
 DIALOG_AKTIONEN = set(GESPRAECH_WERKZEUGE)
-UNTERRICHT_WERKZEUGE = "\n".join(werkzeug_zeile(n, *w) for n, w in GESPRAECH_WERKZEUGE.items() if n != "sprechen") \
+NICHT_IM_UNTERRICHT = {"sprechen", "aufgabe_annehmen"}       # niemand hört zu; Aufträge legt der Controller an
+UNTERRICHT_WERKZEUGE = "\n".join(werkzeug_zeile(n, *w) for n, w in GESPRAECH_WERKZEUGE.items() if n not in NICHT_IM_UNTERRICHT) \
     + "\n- antworten: nichts (mehr) zu tun – jetzt antworten"
 
 
@@ -2827,7 +2865,7 @@ def hinweis_aufnehmen(person: str, text: str, nur: str = ""):
         if (z.get("key") != nur if nur else z.get("fuer") != person) or z.get("hinweis") or not isinstance(z.get("hilfe_ts"), (int, float)):
             continue
         if jetzt - z["hilfe_ts"] > kg.HILFE_FENSTER_S or int(zahl(z.get("hilfe_pruefungen"), 0)) >= kg.HILFE_PRUEFUNGEN \
-                or int(zahl(z.get("neuversuche"), 0)) >= kg.NEUVERSUCHE_MAX:
+                or int(zahl(z.get("neuversuche"), 0)) >= kg.NEUVERSUCHE_MAX + kg.HINWEIS_VERSUCHE:
             continue
         key = z.pop("key")
         z["hilfe_pruefungen"] = int(zahl(z.get("hilfe_pruefungen"), 0)) + 1

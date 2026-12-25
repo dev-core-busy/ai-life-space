@@ -36,6 +36,7 @@ class FakeLLM:
         self.antworten, self.aufrufe = list(antworten), []
         self.cfg = type("C", (), {"aktiv": True})()
         self.limiter = FakeLimiter()
+        self.sperre = self.limiter.sperre
 
     async def chat(self, messages, max_tokens=None, **_):
         self.aufrufe.append(list(messages))

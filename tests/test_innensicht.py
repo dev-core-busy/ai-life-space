@@ -203,3 +203,13 @@ AutoTokenizer.from_pretrained({str(quelle)!r}).save_pretrained({str(modell)!r})
     assert erg[2]["ergebnisse"][1] is None and -1 <= erg[2]["ergebnisse"][0]["valenz"] <= 1
     assert erg[3]["injiziert"] == 1 and erg[3]["kontrolle"] == 1
     assert erg[4]["schritte"] == 2 and (tmp_path / "adapter" / "adapter_config.json").exists()
+
+
+def test_laedt_nur_bei_genug_speicher(kern, monkeypatch):
+    i = kern.controller.innensicht
+    monkeypatch.setattr(ins, "speicher", lambda *_: {"gesamt": 2 * 2**30, "belegt": 2 * 2**30 - 100 * 2**20})
+    assert not i.platz() and "100 MB" in i.fehler
+    monkeypatch.setattr(ins, "speicher", lambda *_: {"gesamt": 2 * 2**30, "belegt": 2**30})
+    assert i.platz()
+    monkeypatch.setattr(ins, "speicher", lambda *_: None)          # nicht messbar: wie bisher
+    assert i.platz()

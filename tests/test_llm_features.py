@@ -313,3 +313,131 @@ def test_abgebrochener_aufruf_zaehlt_auf_das_limit():
             await t
     asyncio.run(go())
     assert svc.limiter._events[-1][1] == 300
+
+
+# --------------------------------------------------------------------------- Ausweichen bei erschöpftem Kontingent (0.12.3)
+def mit_kontingent(default, fallback, grenze=1000, **fb):
+    svc = LLMService(LLMConfig(provider="openai_compatible", api_url="http://llm.test/v1", model="m",
+                               limits=llm_mod.LLMLimits(tokens_per_hour=grenze)),
+                     LLMConfig(provider="openai_compatible", api_url="http://fallback.test/v1", model="fb", **fb))
+    mock(svc.default, default)
+    if svc.fallback:
+        mock(svc.fallback, fallback)
+    return svc
+
+
+def ok(text, n=1):
+    return [(200, sse(text_chunk(text, "stop"))) for _ in range(n)]
+
+
+FRAGE = [{"role": "user", "content": "x"}]
+
+
+def test_fallback_uebernimmt_bei_erschoepftem_kontingent():
+    default, fallback = FakeServer(*ok("Default")), FakeServer(*ok("Fallback", 3))
+    svc = mit_kontingent(default, fallback)
+    svc.limiter.record(1000)
+    assert run(svc.chat(FRAGE))["llm"] == "fallback"                       # ohne Geduld …
+    assert run(svc.chat(FRAGE, warten_s=60))["llm"] == "fallback"          # … und aus der Schlange, ohne zu warten
+    assert run(svc.chat(FRAGE, vorrang=True, sofort=True))["llm"] == "fallback"
+    st = svc.status()
+    assert st["ausgewichen"]["fenster"] == "hour" and st["sperre"] is None and not default.requests
+    assert st["fallback_usage"]["hour"]["requests"] == 3 and st["usage"]["hour"]["tokens"] == 1000      # jedes auf eigene Rechnung
+    svc.limiter._events.clear()                                            # wieder Kontingent: zurück zum Default
+    assert run(svc.chat(FRAGE))["llm"] == "default" and svc.status()["ausgewichen"] is None
+
+
+def test_ohne_erlaubnis_bleibt_es_beim_warten():
+    fallback = FakeServer(*ok("Fallback"))
+    svc = mit_kontingent(FakeServer(), fallback, bei_kontingent=False)
+    svc.limiter.record(1000)
+    with pytest.raises(llm_mod.RateLimitExceeded):
+        run(svc.chat(FRAGE))
+    assert svc.status()["sperre"] and svc.status()["fallback_usage"] is None and not fallback.requests
+
+
+def test_eigene_limits_des_fallbacks():
+    svc = mit_kontingent(FakeServer(), FakeServer(*ok("Fallback")), limits=llm_mod.LLMLimits(requests_per_hour=1))
+    svc.limiter.record(1000)
+    assert run(svc.chat(FRAGE, vorrang=True))["llm"] == "fallback"
+    with pytest.raises(llm_mod.RateLimitExceeded):
+        run(svc.chat(FRAGE, vorrang=True))
+    assert svc.status()["sperre"] and svc.status()["ausgewichen"] is None  # jetzt muss wirklich gewartet werden
+
+
+@pytest.mark.parametrize("fehler", [(500, "kaputt"), (401, "falscher Key")])
+def test_versagt_das_fallback_wartet_der_aufruf_auf_das_default(monkeypatch, fehler):
+    monkeypatch.setattr(llm_mod, "RETRY_BASE_DELAY", 0.0)
+    monkeypatch.setattr(llm_mod, "SCHLANGE_TAKT_S", 0.02)
+    default, fallback = FakeServer(*ok("Default")), FakeServer(*[fehler] * 6)
+    svc = mit_kontingent(default, fallback)
+    svc.limiter._events.append([llm_mod.time.time() - 3600 + 0.4, 1000, "alt", ""])      # gleich wieder frei
+    assert run(svc.chat(FRAGE, warten_s=30))["llm"] == "default"
+    assert svc.fallback_down_until > llm_mod.time.time()
+    svc.limiter.record(1000)
+    n = len(fallback.requests)
+    with pytest.raises(llm_mod.RateLimitExceeded):                         # und wird nicht gleich wieder gefragt
+        run(svc.chat(FRAGE))
+    assert len(fallback.requests) == n
+
+
+def test_beide_ausgefallen_nennt_den_fehler(monkeypatch):
+    monkeypatch.setattr(llm_mod, "RETRY_BASE_DELAY", 0.0)
+    svc = mit_kontingent(FakeServer(down=True), FakeServer(down=True))
+    with pytest.raises(LLMError) as e:
+        run(svc.chat(FRAGE))
+    assert e.value.unreachable and not isinstance(e.value, llm_mod.LLMAusgefallen)
+    assert svc.limiter.usage()["hour"]["tokens"] == svc.fallback_limiter.usage()["hour"]["tokens"] == 0
+
+
+def test_bilder_nur_an_ein_llm_das_sie_versteht():
+    svc = mit_kontingent(FakeServer(), FakeServer())
+    svc.fallback._ohne_bilder = ("fb", llm_mod.time.time() + 100)
+    assert [r for _, r in svc._konten()] == ["default", "fallback"] and [r for _, r in svc._konten(bilder=True)] == ["default"]
+
+
+def test_verbindung_testen_fragt_genau_dieses_llm():
+    default, fallback = FakeServer(*ok("D")), FakeServer(*ok("F"))
+    svc = mit_kontingent(default, fallback)
+    svc.limiter.record(5000)                                               # auch bei erschöpftem Kontingent
+    assert run(svc.testen("default", "x"))["content"] == "D" and run(svc.testen("fallback", "x"))["content"] == "F"
+    default.down = True
+    with pytest.raises(LLMError):                                          # kein Ausweichen: Es geht um genau dieses LLM
+        run(svc.testen("default", "x"))
+    aus = LLMService(LLMConfig(provider="fake"), LLMConfig(provider="fake", aktiv=False))
+    assert run(aus.testen("fallback", "x"))["llm"] == "fallback"           # abgeschaltet, aber eingerichtet
+    with pytest.raises(LLMError, match="noch nicht eingerichtet"):
+        run(LLMService(LLMConfig(provider="fake")).testen("fallback", "x"))
+
+
+def test_neue_konfiguration_behaelt_den_verbrauch():
+    alt, neu = mit_kontingent(FakeServer(), FakeServer()), mit_kontingent(FakeServer(), FakeServer())
+    alt.limiter.record(700), alt.fallback_limiter.record(300)
+    neu.uebernehmen(alt)
+    assert neu.verbrauch_gesamt()["hour"]["tokens"] == 1000 and alt.abgeloest
+
+
+# --------------------------------------------------------------------------- Denktext
+@pytest.mark.parametrize("roh,rein", [
+    ("Der Nutzer will …\n</think>\n\nHallo!", "Hallo!"), ("<think>grübel</think>Hallo!", "Hallo!"), ("Hallo!", "Hallo!"),
+    ("text.split('<think>')[1].split('</think>')", "text.split('<think>')[1].split('</think>')")])
+def test_denktext_kommt_nie_in_die_antwort(roh, rein):
+    assert llm_mod.ohne_denktext(roh) == rein
+    if "split" not in roh:
+        assert run(service(FakeServer((200, sse(text_chunk(roh, "stop"))))).chat(FRAGE))["content"] == rein
+
+
+def test_ohne_modellliste_steht_die_ursache_in_der_meldung(monkeypatch):
+    """Live: Das Fallback war vom Netzfilter gesperrt, gemeldet wurde nur „keine Modellliste verfügbar“."""
+    async def hinweis(url):
+        return " – der Netzfilter des Containers sperrt fallback.test"
+    monkeypatch.setattr(llm_mod.netz, "filter_hinweis", hinweis)
+    monkeypatch.setattr(llm_mod, "RETRY_BASE_DELAY", 0.0)
+    fallback = FakeServer(*ok("F"), down=True, models=["fb"])
+    svc = mit_kontingent(FakeServer(), fallback)
+    svc.fallback.cfg.model = svc.fallback.model = ""
+    with pytest.raises(LLMError, match="Netzfilter") as e:
+        run(svc.testen("fallback", "x"))
+    assert e.value.unreachable
+    fallback.down = False                                                  # behoben: der nächste Test sieht es sofort
+    assert run(svc.testen("fallback", "x"))["content"] == "F"

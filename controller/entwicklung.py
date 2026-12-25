@@ -23,12 +23,14 @@ from lifespace import kognition
 
 from .geistantwort import BEGINN_S, GeistAntwort
 from .store import SHARED, Store
+from .vorgaben import STOERUNG
 
 log = logging.getLogger(__name__)
 
 SCHLUESSEL = "selbst:entwicklung"
 PRUEF_ABSTAND_S = 3600
 ERINNERUNG_ABSTAND_S = 24 * 3600     # Erinnerungstest höchstens einmal am Tag …
+ERINNERUNG_WIEDERHOLEN_S = 2 * 3600  # … und nach einem Ausfall (LLM, Geist) so bald wieder
 ERINNERUNG_FRAGEN = 3                # … mit so vielen Fragen
 ERINNERUNG_ALTER_S = 2 * 86400       # nur Gespräche, die mindestens so alt sind
 ERINNERUNG_MIN, ERINNERUNG_QUOTE = 9, 0.7
@@ -166,7 +168,8 @@ def bewerten(daten: dict) -> list[dict]:
                 f"Brier {brier:.3f} gegen Grundrate {basis:.3f} bei {n} Antworten" if n else "noch keine Antworten",
                 round(brier, 4) if brier is not None else None))
     # 5 Autobiografie
-    er = [e for e in daten.get("erinnerungen") or [] if isinstance(e, dict) and isinstance(e.get("richtig"), bool)]
+    er = [e for e in daten.get("erinnerungen") or [] if isinstance(e, dict) and isinstance(e.get("richtig"), bool)
+          and not STOERUNG.match(str(e.get("antwort") or ""))]               # (bis 0.12.2 mitgezählt: LLM-Ausfälle)
     eq = sum(e["richtig"] for e in er) / len(er) if er else None
     out.append((len(er) >= ERINNERUNG_MIN and eq is not None and eq >= ERINNERUNG_QUOTE,
                 f"{eq:.0%} richtig bei {len(er)} Fragen" if er else "noch nicht geprüft", eq))
@@ -319,7 +322,8 @@ class Entwicklung:
                     intern = _obj(z.get("intern"))
                     intern["erinnerungen"] = ([e for e in intern.get("erinnerungen") or [] if isinstance(e, dict)]
                                               + neu)[-30:]
-                    intern["erinnerung_zeit"] = time.time()
+                    # ohne eine einzige Antwort (LLM oder Geist nicht da) nicht erst morgen wieder
+                    intern["erinnerung_zeit"] = time.time() - (0 if neu else ERINNERUNG_ABSTAND_S - ERINNERUNG_WIEDERHOLEN_S)
                     self.store.mem_set(SHARED, SCHLUESSEL, {**z, "intern": intern})
                 self.pruefen()
                 self.fehler = ""

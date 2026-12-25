@@ -1617,7 +1617,8 @@ function ampel() {
   if (s.pause) gruende.push("System pausiert");
   if (s.skripte_gesperrt && !s.pause) gruende.push(s.skripte_gesperrt);
   if (s.llm && s.llm.default_gestoert_bis) gruende.push("Default-LLM gestört – Fallback aktiv");
-  if (s.llm && s.llm.aktiv === "fallback" && !s.llm.default_gestoert_bis) gruende.push("Fallback-LLM aktiv");
+  if (s.llm && s.llm.ausgewichen) gruende.push("Kontingent des Default-LLM erschöpft – Fallback übernimmt");
+  else if (s.llm && s.llm.aktiv === "fallback" && !s.llm.default_gestoert_bis) gruende.push("Fallback-LLM aktiv");
   if (s.llm && s.llm.eingeschaltet === false) gruende.push("LLM abgeschaltet");
   if (s.internet && !s.internet.aktiv) gruende.push("Internet abgeschaltet");
   if (s.verbund && s.verbund.aktiv && (s.verbund.partner || []).some(x => x.erlaubt && x.erreichbar === false))
@@ -1746,8 +1747,9 @@ function renderStatus() {
   const aktiv = s.llm.aktiv === "fallback" && s.llm.fallback ? s.llm.fallback : s.llm.default;
   $("#c-llm").innerHTML = (aktiv.provider === "fake" ? "Test-LLM (fake)" : esc(aktiv.model || "?"))
     + (s.llm.fallback ? ` <span class="badge ${s.llm.aktiv === "fallback" ? "warn" : "ok"}">${s.llm.aktiv === "fallback" ? "Fallback" : "Default"}</span>` : "")
-    + (s.llm.default_gestoert_bis ? `<div class="muted" style="font-weight:400;font-size:12px">Default nicht erreichbar</div>` : "");
-  const d = s.llm.usage.day; $("#c-usage").textContent = `heute ${d.requests.toLocaleString("de-DE")} Anfragen · ${d.tokens.toLocaleString("de-DE")} Tokens`;
+    + (s.llm.default_gestoert_bis ? `<div class="muted" style="font-weight:400;font-size:12px">Default nicht erreichbar</div>` : "")
+    + (s.llm.ausgewichen ? `<div class="muted" style="font-weight:400;font-size:12px">Kontingent des Default erschöpft, frei in ca. ${s.llm.ausgewichen.frei_in_s >= 5400 ? Math.round(s.llm.ausgewichen.frei_in_s / 3600) + " h" : Math.max(1, Math.round(s.llm.ausgewichen.frei_in_s / 60)) + " min"} – Fallback übernimmt</div>` : "");
+  const du = s.llm.usage.day, df = (s.llm.fallback_usage || {}).day || {requests: 0, tokens: 0}, d = {requests: du.requests + df.requests, tokens: du.tokens + df.tokens}; $("#c-usage").textContent = `heute ${d.requests.toLocaleString("de-DE")} Anfragen · ${d.tokens.toLocaleString("de-DE")} Tokens` + (df.requests ? ` (davon Fallback ${df.tokens.toLocaleString("de-DE")})` : "");
   $("#c-running").textContent = `${s.scripts.filter(x => x.running).length} von ${s.scripts.length}`;
   cpuKarte(s.auslastung, s.llm.sperre);
   rechnerKarte(s.auslastung);
@@ -2047,14 +2049,15 @@ function rechnerKarte(a) {
 
 const FENSTER_NAME = {minute: "Minute", hour: "Stunde", day: "Tag"};
 function llmGrenzen(l) {
-  const g = l && l.limits, u = (l && l.usage) || {}, anteil = (l && l.hintergrund_anteil) || 0;
-  if (!g) return;
+  const anteil = (l && l.hintergrund_anteil) || 0;
+  if (!l || !l.limits) return;
   const zeilen = [];
+  for (const [zusatz, g, u] of [["", l.limits, l.usage || {}], ["Fallback: ", l.fallback_limits || {}, l.fallback_usage || {}]])
   for (const f of ["minute", "hour", "day"]) {
     for (const [art, wort] of [["tokens", "Tokens"], ["requests", "Anfragen"]]) {
       const grenze = (g[f] || {})[art], wert = ((u[f] || {})[art]) || 0;
       if (!grenze) continue;
-      zeilen.push(kachelBalken(`${wort} pro ${FENSTER_NAME[f]}`, wertVon(wert, grenze), wert / grenze, anteil,
+      zeilen.push(kachelBalken(`${zusatz}${wort} pro ${FENSTER_NAME[f]}`, wertVon(wert, grenze), wert / grenze, anteil,
                          `${Number(wert).toLocaleString("de-DE")} von ${Number(grenze).toLocaleString("de-DE")} ${wort} in der letzten ${FENSTER_NAME[f]} (gleitend). Hintergrundarbeit darf bis ${Math.round(anteil * 100)} % (Strich), der Rest bleibt für Gespräche.`));
     }
   }
@@ -2806,7 +2809,8 @@ const HINWEISE = {
     aktiv: "Schaltet die lokale Bildanalyse ein: Personen, Gesichter und Wiedererkennung mit OpenCV, ohne LLM. Die Modelle (≈ 75 MB) laden beim ersten Gebrauch; das Skript anwesenheit nutzt sie.",
   },
   llm: {
-    aktiv: "Schaltet das Fallback-LLM ein. Es springt nur ein, wenn das Default-LLM nicht erreichbar ist (Verbindungsfehler, Zeitüberschreitung, Serverfehler, 429); nach 60 s wird das Default wieder versucht.",
+    aktiv: "Schaltet das Fallback-LLM ein. Es springt nur ein, wenn das Default-LLM nicht erreichbar ist (Verbindungsfehler, Zeitüberschreitung, Serverfehler, 429); nach 60 s wird das Default wieder versucht. Mit „Bei erschöpftem Kontingent nutzen“ auch, wenn dessen Limits erreicht sind.",
+    bei_kontingent: "Ist das Token- oder Anfrage-Kontingent des Default-LLM verbraucht, geht es sofort mit dem Fallback weiter, statt zu warten. Sobald das Default wieder Kontingent hat, wird es wieder benutzt. Achtung: Bei einem kostenpflichtigen Fallback entstehen Kosten – die Limits dieses Fallbacks begrenzen sie. Aus = Aufgaben warten, bis das Default wieder Kontingent hat.",
     provider: "Schnittstelle des LLM-Anbieters. „OpenAI-kompatibel“ passt auch zu Ollama, vLLM, LiteLLM und vielen anderen Servern.",
     model: "Name des Modells beim Anbieter; leer = das erste angebotene. Bietet der Anbieter nur ein Modell an, wird es automatisch verwendet, auch wenn der Name abweicht.",
     api_url: "Basisadresse der API; leer = Standard des Anbieters. Für eigene Server z. B. https://rechner:8000/v1.",
@@ -2821,7 +2825,7 @@ const HINWEISE = {
     cert_check_hostname: "Prüft, ob der Name im Zertifikat zur Adresse passt. Nur abschalten, wenn ein eigener Zertifikatsanker auf eine IP-Adresse oder einen anderen Namen ausgestellt ist.",
     anthropic_fallbacks: "Nur bei Anthropic: Ist das gewählte Modell gerade überlastet, darf Anthropic serverseitig auf ein Ersatzmodell ausweichen. Aus = in diesem Fall ein Fehler bzw. der Wechsel zum Fallback-LLM.",
   },
-  limits: "Obergrenze für alle Skripte zusammen, 0 = keine Grenze. Hintergrundarbeit darf davon nur 80 % nutzen, der Rest bleibt für Gespräche mit dir reserviert.",
+  limits: "Obergrenze für alle Skripte zusammen, 0 = keine Grenze. Hintergrundarbeit darf davon nur 80 % nutzen, der Rest bleibt für Gespräche mit dir reserviert. Default und Fallback haben je eigene Grenzen; ohne „Bei erschöpftem Kontingent nutzen“ gelten die des Default für beide.",
 };
 function hinweiseSetzen(wurzel = document) {
   for (const form of wurzel.querySelectorAll("#config form.grid, form.grid[data-hw]")) {
@@ -2852,9 +2856,9 @@ function llmPanel(sec, data) {
   const panel = $(`#llm-panel-${sec}`);
   panel.innerHTML = `
     <h2>${fb ? "Fallback-LLM" : "Default-LLM"} <span class="muted" style="font-weight:400">– ${fb
-      ? "springt ein, wenn das Default nicht erreichbar ist" : "wird für alle Skripte verwendet"}</span></h2>
+      ? "springt ein, wenn das Default nicht erreichbar oder sein Kontingent erschöpft ist" : "wird für alle Skripte verwendet"}</span></h2>
     <form class="grid" autocomplete="off">
-      ${fb ? '<label>Aktiv</label><input name="aktiv" type="checkbox">' : ""}
+      ${fb ? '<label>Aktiv</label><input name="aktiv" type="checkbox"><label>Bei erschöpftem Kontingent nutzen</label><input name="bei_kontingent" type="checkbox">' : ""}
       <label>Anbieter</label><select name="provider"></select>
       <label>Modell</label><div class="row"><input name="model" list="models-${sec}" style="flex:1"
           placeholder="leer = erstes angebotenes Modell"><datalist id="models-${sec}"></datalist>
@@ -2871,18 +2875,18 @@ function llmPanel(sec, data) {
       <label>Zertifikatsanker</label><input name="cert_file" placeholder="z. B. config/llm-cert.pem">
       <label>Hostname prüfen</label><input name="cert_check_hostname" type="checkbox">
       <label>Anthropic-Ersatzmodell</label><input name="anthropic_fallbacks" type="checkbox">
-      ${fb ? "" : '<label>Limits (gesamt)</label><div class="row" data-limits></div>'}
+      <label>${fb ? "Limits (Fallback)" : "Limits (gesamt)"}</label><div class="row" data-limits></div>
     </form>
     <div class="row" style="margin-top:12px">
       <button class="btn primary" data-act="save">Speichern</button>
-      ${fb ? "" : '<button class="btn" data-act="test">Verbindung testen</button>'}
+      <button class="btn" data-act="test"${fb && !data ? ' disabled title="Erst ausfüllen und speichern"' : ' title="Fragt genau dieses LLM mit den gespeicherten Einstellungen"'}>Verbindung testen</button>
       <span class="muted" data-info="key"></span>
     </div>`;
   const f = $("form", panel);
   fillSelect(f.provider, cfgCache.auswahl.provider, PROVIDER_LABELS);
   fillSelect(f.reasoning_effort, cfgCache.auswahl.reasoning_effort, EFFORT_LABELS);
   const d = data || {provider: "openai_compatible", aktiv: false, temperature: "auto", max_tokens: 16000, timeout: 180,
-                     cert_check_hostname: true, anthropic_fallbacks: true};
+                     cert_check_hostname: true, anthropic_fallbacks: true, bei_kontingent: true};
   fillForm(f, d);
   geheimStand(f.api_key, data?.api_key_gesetzt);
   const lim = $("[data-limits]", panel);
@@ -2908,9 +2912,9 @@ function llmPanel(sec, data) {
       : `Keine Modellliste erhältlich${r.fehler ? " (" + r.fehler + ")" : ""} – es gilt der eingetragene Name.`;
   };
   const t = $("[data-act=test]", panel);
-  if (t) t.onclick = async () => {
+  t.onclick = async () => {
     t.disabled = true;
-    await act(() => rpc("llm.test"), r => `Antwort von ${r.llm} (${r.model}): ${r.antwort}\n(${r.usage.input_tokens} + ${r.usage.output_tokens} Tokens)`);
+    await act(() => rpc("llm.test", {rolle: fb ? "fallback" : "default"}), r => `Antwort von ${fb ? "Fallback" : "Default"} (${r.model}): ${r.antwort}\n(${r.usage.input_tokens} + ${r.usage.output_tokens} Tokens)`);
     t.disabled = false;
   };
 }

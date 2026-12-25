@@ -29,6 +29,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from .auslastung import speicher
 from .modelle import Modelle
 from .store import SHARED, Store
 from .worker import Worker, WorkerFehler
@@ -61,6 +62,8 @@ BESSER_MIN = 0.02                 # eigene Erfahrung mindestens 2 % besser vorhe
 VERGESSEN_MAX = 0.02              # … und Allgemeines höchstens 2 % schlechter
 KORPUS = Path(__file__).with_name("innensicht_korpus.txt")
 UMGEBUNG_WIEDERHOLEN_S = 3600
+START_RUHE_S = 900                # nach dem Start laden erst alle anderen: Live (2 GB) hing der Controller zweimal hintereinander daran
+FREI_MIN = 600 * 2**20            # so viel Speicher muss frei sein, bevor das Modell geladen wird
 
 
 def _zahl(v) -> float | None:
@@ -138,6 +141,14 @@ class Innensicht:
     def umgebung_bereit(self) -> bool:
         m = self.venv / "pakete.txt"
         return (self.venv / "bin" / "python").exists() and m.exists() and m.read_text() == self._marke()
+
+    def platz(self) -> bool:
+        """Ist genug Speicher frei, um das Modell zu laden (oder ist es schon geladen)?"""
+        s = speicher(None)
+        if self.worker.laeuft or not s or s["gesamt"] - s["belegt"] >= FREI_MIN:
+            return True
+        self.fehler = f"Zu wenig freier Arbeitsspeicher ({(s['gesamt'] - s['belegt']) // 2**20} MB) – neuer Versuch in {LESEN_S // 60} Minuten"
+        return False
 
     def bereit(self) -> bool:
         return self.aktiv() and self.umgebung_bereit() and self.modelle.vorhanden(MODELL)
@@ -302,8 +313,10 @@ class Innensicht:
     # -- Schleife ------------------------------------------------------------
     async def schleife(self):
         loop = asyncio.get_running_loop()
+        await asyncio.sleep(START_RUHE_S)
         while True:
             try:
+                self.fehler = ""
                 if self.aktiv() and not self.ist_pausiert() and not self.mensch_da():
                     if not self.umgebung_bereit() and loop.time() >= self._umgebung_nach:
                         self._umgebung_nach = loop.time() + UMGEBUNG_WIEDERHOLEN_S
@@ -311,9 +324,8 @@ class Innensicht:
                     if not self.modelle.vorhanden(MODELL) and loop.time() >= self._laden_nach:
                         self._laden_nach = loop.time() + UMGEBUNG_WIEDERHOLEN_S
                         await self.modelle.sicherstellen(MODELL)
-                    if self.bereit():
+                    if self.bereit() and self.platz():
                         await self.allein(self.runde())
-                    self.fehler = ""
                 elif self.worker.laeuft:
                     await self.worker.stop()
             except asyncio.CancelledError:

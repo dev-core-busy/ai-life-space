@@ -145,8 +145,7 @@ class Erziehung:
     def budget_frei(self) -> bool:
         """Ist das Kontingent dieser Stunde verbraucht, wartet eine Sitzung in der Schlange (``llm.WARTEN_S``). Aussichtslos ist
         sie nur, wenn es länger dauert – also beim Tageslimit."""
-        lim = getattr(self.llm, "limiter", None)
-        sperre = lim.sperre() if lim is not None else None
+        sperre = self.llm.sperre() if hasattr(self.llm, "sperre") else None
         return not sperre or sperre["frei_in_s"] <= WARTEN_S
 
     def grund_gegen_sitzung(self, jetzt: float | None = None, von_hand: bool = False, fortsetzung: bool = False) -> str | None:

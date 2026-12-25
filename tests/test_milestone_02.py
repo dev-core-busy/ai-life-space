@@ -302,6 +302,11 @@ def test_settings_save_keeps_secrets_out_of_config(make_config, tmp_path):
     assert fb.model == "f" and fb.api_key == "fb-key" and "fb-key" not in cfg.config_path.read_text()
     assert tomllib.loads(cfg.secrets_path.read_text())["llm_fallback"]["api_key"] == "fb-key"
 
+    assert fb.bei_kontingent and fb.limits.tokens_per_hour == 0
+    _, fb, *_ = settings.save(cfg, {"llm_fallback": {"bei_kontingent": False, "limits": {"tokens_per_hour": 5000}}})
+    assert fb.model == "f" and not fb.bei_kontingent and fb.limits.tokens_per_hour == 5000
+    assert settings.current(cfg)["llm"]["limits"]["tokens_per_day"] == 0        # (cfg selbst ändert erst der Controller)
+
     # Leerer Key = unverändert
     settings.save(cfg, {"llm": {"api_key": "", "model": "m2"}})
     assert tomllib.loads(cfg.secrets_path.read_text())["llm"]["api_key"] == "geheim-123"
@@ -348,6 +353,10 @@ def test_web_ui_and_api(make_config, controller_factory, tmp_path):
         assert r["result"]["antwort"] == "Echo: hi"
         r = web.post("/api/rpc", json={"method": "gibts.nicht"})
         assert r.status_code == 404
+        r = web.post("/api/rpc", json={"method": "llm.test", "params": {"rolle": "default"}}).json()
+        assert r["result"]["llm"] == "default" and r["result"]["antwort"]
+        r = web.post("/api/rpc", json={"method": "llm.test", "params": {"rolle": "fallback"}}).json()
+        assert "noch nicht eingerichtet" in r["error"]["message"]
         r = web.post("/api/rpc", json={"method": "config.set",
                                        "params": {"llm": {"provider": "fake", "api_key": "k"}}}).json()
         assert r["result"]["llm"]["api_key_gesetzt"] is True and "api_key" not in r["result"]["llm"]

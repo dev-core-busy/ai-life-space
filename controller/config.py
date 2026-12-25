@@ -81,6 +81,7 @@ class LLMConfig:
     cert_file: str = ""          # PEM-Anker: nur dieses Zertifikat wird akzeptiert
     cert_check_hostname: bool = True
     anthropic_fallbacks: bool = True
+    bei_kontingent: bool = True  # nur [llm_fallback]: auch einspringen, wenn das Kontingent des Default-LLM erschöpft ist
     limits: LLMLimits = field(default_factory=LLMLimits)
 
     def __post_init__(self):

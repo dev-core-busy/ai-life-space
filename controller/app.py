@@ -477,6 +477,7 @@ class Controller:
             return
         quelle = (event.get("von") or "").split("@")[0]
         daten = event.get("data") if isinstance(event.get("data"), dict) else {}
+        intern_dialog = event["topic"].startswith("dialog.") and bool({daten.get("von"), daten.get("an")} & set(kognition.INTERNE_PARTNER))
         for name in self.sandbox.discover():
             if name == quelle:
                 continue            # ein Skript startet sich nicht selbst über eigene Ereignisse
@@ -490,6 +491,10 @@ class Controller:
             except SandboxError:
                 continue
             if any(topic_matches(p, event["topic"]) for p in mf.ausloeser):
+                # Übungen mit Erzieher, Schule, Prüfstand und Vertretung starteten je Nachricht bis zu sieben selbst entwickelte
+                # Auswerter – gedacht waren sie für das Gespräch mit dem Menschen, und der kleine Rechner hing daran
+                if intern_dialog and (self.store.herkunft().get(name) or {}).get("art") == "selbst":
+                    continue
                 await self._durch_ereignis(name, mf, event)
 
     # -- Der Mensch spricht den Geist an, und der läuft gerade nicht ---------
@@ -710,7 +715,7 @@ class Controller:
             "rekurrenz_quote": rek / bc if bc else None,
             "stimmung_valenz": stimmung.get("valenz"),
             "stimmung_erregung": stimmung.get("erregung"),
-            "llm_tokens_stunde": self.llm.limiter.usage()["hour"]["tokens"],
+            "llm_tokens_stunde": self.llm.verbrauch_gesamt()["hour"]["tokens"],
             "einsichten": len(self.store.mem_keys(SHARED, "einsicht:")),
             "ziele_erreicht": sum(1 for k in self.store.mem_keys(SHARED, "ziel:")
                                   if isinstance(z := self.store.mem_get(SHARED, k), dict) and z.get("status") == "erreicht"),
@@ -1477,9 +1482,10 @@ class Controller:
 
     async def _llm_usage(self, ctx: CallContext, params):
         """Interozeption: Verbrauch und Limits des LLM (ohne Zugangsdaten)."""
-        lim = self.cfg.llm.limits
-        return {"verbrauch": self.llm.limiter.usage(), "aktiv": self.llm.last_used,
-                "limits": {k: getattr(lim, k) for k in ("requests_per_hour", "requests_per_day",
+        # Springt das Fallback bei erschöpftem Kontingent ein, zählen beide zusammen (0 = eines davon ohne Grenze)
+        alle = [self.cfg.llm.limits] + ([self.cfg.llm_fallback.limits] if self.llm.ausweichen else [])
+        return {"verbrauch": self.llm.verbrauch_gesamt(), "aktiv": self.llm.last_used,
+                "limits": {k: sum(getattr(x, k) for x in alle) if all(getattr(x, k) for x in alle) else 0 for k in ("requests_per_hour", "requests_per_day",
                                                          "tokens_per_hour", "tokens_per_day")}}
 
     async def _llm_chat(self, ctx: CallContext, params):
@@ -2545,9 +2551,12 @@ class Controller:
         return self.llm.status()
 
     async def _a_llm_test(self, ctx, params):
-        prompt = str(params.get("prompt") or "Antworte nur mit: OK")
+        """``rolle`` (default/fallback): genau dieses LLM; ohne Angabe das, das gerade an der Reihe ist."""
+        prompt, rolle = str(params.get("prompt") or "Antworte nur mit: OK"), params.get("rolle")
+        if rolle not in (None, "default", "fallback"):
+            raise RpcError(protocol.INVALID_PARAMS, "rolle: default oder fallback")
         try:
-            r = await self.llm.chat([{"role": "user", "content": prompt}], max_tokens=params.get("max_tokens"),
+            r = await self.llm.testen(rolle, prompt, params.get("max_tokens")) if rolle else await self.llm.chat([{"role": "user", "content": prompt}], max_tokens=params.get("max_tokens"),
                                     wer="Verbindungstest")
         except (LLMError, ValueError) as exc:
             raise _err(exc, protocol.UPSTREAM_ERROR) from exc
@@ -2856,9 +2865,7 @@ class Controller:
             # wenn laufende (oft minutenlange) Aufrufe fertig sein können.
             old_llm = self.llm
             self.llm = LLMService(new_llm, new_fb)
-            self.llm.limiter._events = old_llm.limiter._events  # Verbrauch bleibt erhalten
-            self.llm.nutzung = old_llm.nutzung                   # laufende Aufrufe bleiben sichtbar und gezählt
-            old_llm.abgeloest = True                             # wer noch wartet, stellt sich beim neuen an
+            self.llm.uebernehmen(old_llm)
 
             async def spaeter_schliessen():
                 try:

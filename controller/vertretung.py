@@ -78,7 +78,9 @@ eine KI bist, die seinen Menschen vertritt; fragt er danach, sag es offen. Verha
 - Reagiere auf das, was der Geist wirklich gesagt hat. Ist etwas daneben, sag es einmal kurz. Ist es gut, stimm zu oder mach einfach weiter.
 - Erfinde nichts: keine Erlebnisse, Termine, Gefühle, Zusagen oder persönlichen Ansichten des Menschen, und nichts, was der Geist angeblich
   gesagt oder getan hat. Fragt der Geist nach so etwas und steht es nicht unten, sag, dass du ihn fragst, und trag es in "frage_an_mensch" ein.
-  Du siehst und tust auch nichts außerhalb des Gesprächs.
+  Du siehst und tust auch nichts außerhalb des Gesprächs: Versprich nichts („das kläre ich“, „ich schalte das frei“), denn niemand löst es ein.
+- In seinem Container darf der Geist alles ohne Freigabe: Dateien, Skripte, Fähigkeiten, Werkzeuge. Glaubt er, ihm fehle dafür eine Erlaubnis,
+  sag ihm, dass er keine braucht und einfach anfangen soll. Frag den Menschen nie nach solchen Freigaben.
 - Entscheide nichts, was nur der Mensch entscheiden darf (Freigaben, Käufe, dauerhafte Regeln, Persönliches). Solches gehört in "frage_an_mensch".
 - Keine Regieanweisungen, keine Anführungszeichen um die Nachricht, keine Aussagen darüber, ob der Geist Bewusstsein hat."""
 
@@ -87,6 +89,21 @@ FORM = ('Antworte nur mit JSON: {"urteil": "passt"|"daneben"|"unklar", "nachrich
         'Nachricht etwas aufträgst, das echte Arbeit braucht (bauen, lernen, herausfinden): der Auftrag in einem Satz, sonst leer", "ende": true|false}. '
         '"urteil" bewertet die letzte Antwort des Geistes so, wie dieser Mensch sie aufnähme (bei der ersten Nachricht "unklar"): "daneben" nur, wenn '
         'er sich wirklich beschweren würde. "ende": true, sobald er das Gespräch hier beenden würde.')
+# Live (25.12.): „Dateizugriff kläre ich“ – danach wartete der Geist auf eine Freigabe, die es gar nicht gibt, und der Mensch bekam die Frage
+# danach. Dem Prompt allein ist das nicht zu überlassen.
+ZUSAGE = re.compile(r"\bich\s+(?:\w+\s+){0,4}?(?:klär|kümmer|besorg|veranlass|organisier|genehmig)\w*|\b(?:klär|kümmer|besorg|veranlass|organisier|genehmig)\w*\s+ich\b"
+                    r"|\bich\b[^.!?]{0,60}\bfrei(?:geb|schalt)|\b(?:ich\s+(?:gebe?|schalte?)|(?:gebe?|schalte?)\s+ich)\b[^.!?]{0,60}\bfrei\b", re.I)
+FREIGABE = re.compile(r"freigab|freigeb|freigegeb|freischalt|freigeschalt|berechtigung|genehmig|zugriffsrecht", re.I)
+OHNE_ZUSAGE = "Das kann ich dir nicht zusagen. Eine Freigabe brauchst du in deinem Container aber nicht, mach einfach weiter."
+
+
+def ohne_zusagen(text: str) -> str:
+    """Nimmt Sätze heraus, in denen die Vertretung etwas verspricht, das sie nicht tun kann."""
+    if not ZUSAGE.search(text):
+        return text
+    return " ".join(s for s in re.split(r"(?<=[.!?])\s+", text) if not ZUSAGE.search(s)).strip() or OHNE_ZUSAGE
+
+
 ARTEN = ('"zufrieden" (stimmt zu, bedankt sich, geht darauf ein), "unzufrieden" (widerspricht, beschwert sich, berichtigt, wiederholt sich) oder '
          '"sachlich" (neues Thema, neue Frage oder Bitte ohne erkennbare Wertung)')
 
@@ -376,6 +393,7 @@ class Vertretung:
         for key, z in self.store.mem_eintraege(SHARED, "ziel:"):
             if (isinstance(z, dict) and z.get("status") == "gescheitert" and z.get("fuer") and z.get("fuer") not in kognition.INTERNE_PARTNER
                     and not z.get("hinweis") and key not in erledigt
+                    and _zahl(z.get("neuversuche")) < kognition.NEUVERSUCHE_MAX + kognition.HINWEIS_VERSUCHE      # sonst verpufft der Hinweis
                     and HILFE_NACH_S < jetzt - _zahl(z.get("hilfe_ts")) < kognition.HILFE_FENSTER_S - 3600):
                 return {"art": "hilfe", "id": key, "ziel": key, "worum": str(z.get("text"))[:300],
                         "lage": f"Der Geist kommt bei dieser Aufgabe nicht weiter und hat um Hilfe gebeten: „{str(z.get('text'))[:500]}“\nWoran es hing: "
@@ -453,7 +471,7 @@ class Vertretung:
                 f"den Ton und die Anrede, lass alles Übrige weg. Antworte nur mit der Nachricht.\n\n{text}"}], "Kürzen", denken=False)).strip().strip("„“\"")
             if 0 < len(kurz.split()) < len(text.split()):
                 text = kurz
-        return {**roh, "nachricht": text}
+        return {**roh, "nachricht": ohne_zusagen(text)}
 
     def antwort_empfangen(self, event: dict):
         self._warten.ereignis(event)
@@ -462,7 +480,7 @@ class Vertretung:
         """Offene Frage für den Menschen merken – jede nur einmal."""
         frage = " ".join(str(frage or "").split())[:400]
         worte = set(kognition.stichwoerter(frage, 12))
-        if len(frage) < 8 or any(worte and len(worte & (w := set(kognition.stichwoerter(str(f.get("frage")), 12)))) / max(1, min(len(worte), len(w))) >= 0.6
+        if len(frage) < 8 or FREIGABE.search(frage) or any(worte and len(worte & (w := set(kognition.stichwoerter(str(f.get("frage")), 12)))) / max(1, min(len(worte), len(w))) >= 0.6
                                  for f in self._liste("fragen")):
             return
         self.z["fragen"] = (self._liste("fragen") + [{"id": uuid.uuid4().hex[:8], "frage": frage, "anlass": anlass["worum"][:200], "zeit": time.time(),
@@ -527,7 +545,8 @@ class Vertretung:
                 verlauf.append((VON, text))
                 s["wechsel"] = runde + 1
                 antwort = await self._warten.fragen(self.publish, {"von": VON, "text": text, "vertretung": {
-                    "sitzung": sid, "runde": runde + 1, "letzte": letzte, **({"ziel": anlass["ziel"]} if anlass.get("ziel") and not runde else {})}}, warten_s)
+                    "sitzung": sid, "runde": runde + 1, "letzte": letzte, **({"zu_ziel": anlass["ziel"]} if anlass.get("ziel") else {}),
+                    **({"ziel": anlass["ziel"]} if anlass.get("ziel") and not runde else {})}}, warten_s)
                 if antwort is None:
                     abbruch = "Geist hat nicht geantwortet"
                     break

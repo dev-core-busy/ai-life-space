@@ -190,3 +190,11 @@ def test_personen_unter_einem_schluessel(ext):
         for k in store.mem_keys(SHARED, "person:") + store.mem_keys(SHARED, "archiv:person:"):
             store.mem_delete(SHARED, k)
     assert kg.person_schluessel("mensch") in ("mensch", kg.hauptperson())
+
+
+def test_llm_ausfaelle_zaehlen_nicht_als_falsch_erinnert(ext):
+    def stufe(antworten):
+        ab = ew.bewerten({"erinnerungen": [{"richtig": r, "antwort": a} for r, a in antworten]})
+        return next(s for s in ab if s["kennung"] == "autobiografie")
+    ausfall = (False, "(Ich kann gerade nicht denken: Token-Limit pro hour erreicht (2000000))")
+    assert stufe([(True, "Fahrrad")] * 9 + [ausfall] * 20)["bestanden"] and "noch nicht" in stufe([ausfall] * 20)["stand"]

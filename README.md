@@ -193,6 +193,15 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   als die Sprechblase, wird sie als Ganzes verkleinert statt zu scrollen; würde sie dafür zu klein (Handy, lange Texte), bleibt
   sie lesbar groß und der Dialog scrollt. Der Geist liefert nur vollständige Dokumente aus: Reicht das Token-Budget nicht,
   schreibt er es noch einmal ohne stilles Nachdenken, sonst meldet er den Fehlschlag.
+- **Fallback bei erschöpftem Kontingent (0.12.3):** Ist das Token- oder Anfrage-Kontingent des Default-LLM verbraucht, übernimmt
+  sofort das Fallback, statt dass Aufgaben warten; danach geht es von selbst zurück. Schalter „Bei erschöpftem Kontingent nutzen“ und
+  eigene Limits unter Konfiguration → LLM → Fallback-LLM (Standard an – bei einem kostenpflichtigen Fallback Limits setzen). Auch das
+  Fallback hat jetzt „Verbindung testen“; geprüft wird immer genau das gewählte LLM, und sperrt der Netzfilter die Adresse, steht das in der
+  Meldung. Ohne nutzbares Fallback verteilt der Controller das Stundenkontingent in Abschnitten von zehn Minuten, damit nicht nach
+  20 Minuten alles stillsteht; Aufträge des Menschen sind davon ausgenommen und dürfen bis 92 % nutzen.
+  Außerdem: Die Vertretung verspricht nichts mehr, was sie nicht tun kann, und ihre Hinweise lösen wirklich einen neuen Versuch aus;
+  ein LLM-Ausfall zählt in Prüfungen nicht mehr als falsche Antwort; der Geist findet Erinnerungen auch über Datum und Uhrzeit;
+  die Innensicht lädt erst eine Viertelstunde nach dem Start und nur bei genug freiem Speicher.
 - **Der Lautsprecher gehört dem Gespräch (0.12.2):** Zu hören ist nur noch der Geist: seine Antworten, Ergebnisse deiner
   Aufträge und Fragen an dich. Alle anderen Skripte, Fähigkeiten und Probeläufe sind stumm, das setzt der Controller durch.
   Was der Geist von sich aus meldet (Vorhaben, Entwicklungsstufen, gespeicherte Vorgaben), steht nur geschrieben im Dialog.
@@ -459,7 +468,7 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Oberfläche fragt nach); der aktuelle Lernstand wird vorher als `vor-rollback-*.sqlite` gesichert.
   Lernstände werden nach 30 Tagen lokal gelöscht (stündliche Prüfung); `rollback --gedaechtnis` geht nur, solange es den Lernstand gibt.
 - **Netzlaufwerk** (NFS/CIFS) optional für `life-space/`; fehlt es, starten keine Skripte.
-- **Default- und Fallback-LLM**: Ist das Default nicht erreichbar, springt das Fallback ein.
+- **Default- und Fallback-LLM**: Ist das Default nicht erreichbar oder sein Kontingent erschöpft, springt das Fallback ein.
   Modellnamen dynamisch – bietet ein Anbieter nur ein Modell an, wird es verwendet. Funktionsumfang
   je Konfiguration wie ein jarvis-LLM-Profil (`openai_compatible`,
   `openrouter`, `google`, `anthropic`, `fake`; Denktiefe, temperature „auto“, Tool-Calling nativ

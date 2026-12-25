@@ -227,6 +227,29 @@ def test_ereignis_waehrend_der_arbeit_geht_nicht_verloren(make_config, controlle
     assert gesehen("haken_werk") == ["0"]                                         # Werksstand: Auslassen ist gewollt
 
 
+@needs_bwrap
+def test_unterricht_startet_keine_selbst_entwickelten_auswerter(make_config, controller_factory):
+    cfg = make_config()
+    d = cfg.life_space_dir / "auswerter"
+    d.mkdir()
+    (d / "main.py").write_text("pass\nprint(1)\n")
+    (d / "skript.yaml").write_text("ausloeser: [dialog.antwort]\n")
+    rc = controller_factory(cfg)
+    ctl, gestartet = rc.controller, []
+    ctl.store.herkunft_setzen("auswerter", "selbst", "geist", "")
+
+    async def merken(name, mf, event):
+        gestartet.append((name, event["data"]["an"]))
+    ctl._durch_ereignis = merken
+    for an in ("vertretung", "erzieher", "schule", "pruefstand", "mensch"):
+        rc.run(ctl.events.publish("dialog.antwort", {"an": an, "text": "x", "stumm": True}, von="geist"))
+    ende = time.time() + 5
+    while time.time() < ende and not gestartet:
+        time.sleep(0.05)
+    ctl.store._q("DELETE FROM dialog WHERE topic='dialog.antwort' AND daten LIKE '%\"text\": \"x\"%'")
+    assert [a for n, a in gestartet if n == "auswerter"] == ["mensch"]
+
+
 def test_leeres_programm():
     from controller.manifest import leeres_programm
     for leer in ("", "\n# nur ein Kommentar\n", '"""Doku"""\n', "pass\n"):

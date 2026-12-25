@@ -49,6 +49,8 @@ tokens_per_day = 0
 # Modellname: Bietet der Anbieter nur ein Modell an, wird es automatisch verwendet.
 # [llm_fallback]
 # aktiv = true
+# bei_kontingent = true    # auch einspringen, wenn die Limits des Default erreicht sind (statt zu warten); dann gelten für das
+#                          # Fallback eigene Limits: [llm_fallback.limits] mit denselben Feldern wie [llm.limits]
 # provider = "openai_compatible"
 # model = ""
 # api_url = "http://localhost:11434/v1"

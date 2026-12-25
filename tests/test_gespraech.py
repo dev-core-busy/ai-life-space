@@ -986,7 +986,7 @@ def test_aufgabe_annehmen_legt_ein_ziel_an(g, monkeypatch):
     assert "schon" in g.aufgabe_annehmen("Grundregeln von Schach lernen") and len(angelegt) == 1
     assert g.aufgabe_annehmen("Baue einen Wetterbericht für den Garten").startswith("Fehler")                 # Tagesgrenze
     monkeypatch.setitem(g.im_auftrag, "person", "erzieher")
-    assert g.aufgabe_annehmen("Lerne etwas völlig Neues").startswith("Fehler")
+    assert "keine Freigabe" in g.aufgabe_annehmen("Lerne etwas völlig Neues") and len(angelegt) == 1
 
 
 def test_auftrag_gilt_nur_mit_den_worten_des_menschen(g):

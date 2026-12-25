@@ -325,6 +325,33 @@ def erinnere(anfrage: str, k: int = 6, praefix: str = "ep:", gewichte: dict | No
     return out
 
 
+ZEITANGABE = re.compile(r"\b(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})?(?:\D{0,20}?(\d{1,2}):(\d{2}))?")
+ZEITFENSTER_S = 20 * 60              # „gegen 12:24 Uhr“
+
+
+def erinnere_zeitpunkt(anfrage: str, k: int = 6) -> list[dict]:
+    """Was war am genannten Tag (mit Uhrzeit: um diese Zeit)? Die Stichwortsuche findet Daten nicht – im Text einer Erinnerung steht
+    keins. Gespräche zuerst, mit Uhrzeit das zeitlich Nächste. Leer ohne Datum in der Anfrage."""
+    m = ZEITANGABE.search(anfrage)
+    if not m:
+        return []
+    tag, monat, jahr, stunde, minute = (int(x) if x else None for x in m.groups())
+    jahr = time.localtime(jetzt()).tm_year if jahr is None else jahr + 2000 if jahr < 100 else jahr
+    try:
+        beginn = time.mktime((jahr, monat, tag, stunde or 0, minute or 0, 0, 0, 0, -1))
+    except (ValueError, OverflowError):
+        return []
+    von, bis = (beginn - ZEITFENSTER_S, beginn + ZEITFENSTER_S) if stunde is not None else (beginn, beginn + 86400)
+    a, b = f"{int(von * 1000)}", f"{int(bis * 1000)}"
+    gemeinsam = next((a[:i] for i in range(len(a), 0, -1) if b.startswith(a[:i])), "")      # nur diesen Zeitraum laden
+    treffer = [{"key": key, **e} for key, e in memory.eintraege(f"ep:{gemeinsam}", geteilt=True)
+               if isinstance(e, dict) and isinstance(e.get("erstellt"), (int, float)) and von <= e["erstellt"] <= bis
+               and "Prüfreiz-" not in str(e.get("text", ""))]
+    treffer.sort(key=lambda e: (e.get("typ") != "dialog" or str(e.get("quelle")) in KEINE_PERSONEN,
+                                abs(e["erstellt"] - beginn) if stunde is not None else e["erstellt"]))
+    return treffer[:k]
+
+
 def letzte_episoden(n: int = 20, seit: float = 0.0) -> list[dict]:
     out = []
     for k, e in memory.eintraege("ep:", n * 3, geteilt=True):
@@ -959,6 +986,7 @@ def ausfaelle_nachholen() -> list[str]:
 # Ein gescheitertes Ziel wird nur neu versucht, wenn sich seitdem etwas geändert hat – sonst wäre es bloße
 # Wiederholung. Die Grenzen liegen hier im schreibgeschützten SDK, die Tagesgrenze setzt der Controller durch.
 NEUVERSUCHE_MAX = 2                  # je Ziel
+HINWEIS_VERSUCHE = 1                 # … und so viele mehr, wenn jemand auf die Hilfe-Bitte einen Hinweis gibt (sonst verpufft er)
 NEUVERSUCHE_PRO_TAG = 3              # selbst gesetzte Ziele zusammen; Ziele vom Menschen zählen nicht mit
 NEUVERSUCH_ABSTAND_S = 24 * 3600     # frühestens so lange nach dem Scheitern (ein Hinweis vom Menschen sofort)
 NEUVERSUCH_FENSTER_S = 14 * 86400    # länger Gescheitertes bleibt gescheitert
@@ -1048,9 +1076,9 @@ def neuversuch_starten(key: str, z: dict, gruende: list[str]) -> bool:
     n = int(z.get("neuversuche") or 0) + 1
     frueher = str(z.get("ergebnis") or "")[-500:]
     z.update({"status": "offen", "neuversuche": n, "runden": 0, "bonus": 0, "zuletzt": 0,
-              "neuversuch_kontext": (f"Neuer Versuch {n} von {NEUVERSUCHE_MAX}. Beim letzten Mal gescheitert: "
+              "neuversuch_kontext": (f"Neuer Versuch {n} von {max(n, NEUVERSUCHE_MAX)}. Beim letzten Mal gescheitert: "
                                      f"{frueher}\nSeitdem neu:\n" + "\n".join(f"- {g}" for g in gruende))[:2000],
-              "ergebnis": f"Neuversuch {n} von {NEUVERSUCHE_MAX} – " + "; ".join(g[:80] for g in gruende)[:300]})
+              "ergebnis": f"Neuversuch {n} von {max(n, NEUVERSUCHE_MAX)} – " + "; ".join(g[:80] for g in gruende)[:300]})
     for feld in ("erledigt", "protokoll", "hinweis"):
         z.pop(feld, None)
     memory.set(key, {k: v for k, v in z.items() if k != "key"}, geteilt=True)

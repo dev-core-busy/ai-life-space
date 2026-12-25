@@ -23,7 +23,7 @@ from .verbund import VERBUND_FIELDS, gueltiger_name
 
 LLM_FIELDS = ("provider", "model", "api_url", "system_prompt", "reasoning_effort", "temperature",
               "prompt_tool_calling", "max_tokens", "timeout", "cert_file", "cert_check_hostname",
-              "anthropic_fallbacks")
+              "anthropic_fallbacks", "bei_kontingent")
 LIMIT_FIELDS = ("requests_per_minute", "requests_per_hour", "requests_per_day",
                 "tokens_per_minute", "tokens_per_hour", "tokens_per_day")
 MOUNT_FIELDS = ("aktiv", "typ", "quelle", "optionen")
@@ -190,7 +190,7 @@ def current(cfg) -> dict:
     }
 
 
-def _merge_llm(section: dict, sec: dict, update: dict, with_limits: bool) -> tuple[dict, dict]:
+def _merge_llm(section: dict, sec: dict, update: dict) -> tuple[dict, dict]:
     section = dict(section or {})
     section.pop("base_url", None)
     limits_raw = dict(section.pop("limits", {}))
@@ -198,10 +198,9 @@ def _merge_llm(section: dict, sec: dict, update: dict, with_limits: bool) -> tup
     for k in LLM_FIELDS + ("aktiv",):
         if k in update:
             section[k] = update[k]
-    if with_limits:
-        for k in LIMIT_FIELDS:
-            if k in (update.get("limits") or {}):
-                limits_raw[k] = int(update["limits"][k] or 0)
+    for k in LIMIT_FIELDS:
+        if k in (update.get("limits") or {}):
+            limits_raw[k] = int(update["limits"][k] or 0)
     if str(update.get("api_key") or "").strip():
         sec["api_key"] = str(update["api_key"]).strip()
     if update.get("api_key_entfernen") is True:
@@ -230,7 +229,7 @@ def save(cfg, update: dict) -> tuple:
             if name == "llm_fallback" and name not in raw and not update.get(name):
                 continue
             raw[name], secrets[name] = _merge_llm(raw.get(name, {}), secrets.get(name, {}),
-                                                  update.get(name) or {}, with_limits=name == "llm")
+                                                  update.get(name) or {})
 
     nl_raw = dict(raw.get("netzlaufwerk", {}))
     sec_nl = dict(secrets.get("netzlaufwerk", {}))

@@ -125,3 +125,18 @@ def test_vorhandene_wiederholungen_kommen_ins_archiv(tmp_path):
     assert e["wiederholt"] == 4 and e["zuerst"] == 100.0
     assert "wiederholt" not in st.mem_get(SHARED, "ep:200:x")
     st.close()
+
+
+def test_erinnern_an_einen_zeitpunkt(monkeypatch):
+    def ts(*t):
+        return time.mktime((2026, 12, *t, 0, 0, 0, -1))
+    eintraege = {}
+    for zeit, text, typ in ((ts(13, 12, 24), "Fahrrad kaputt", "dialog"), (ts(13, 12, 30), "grübel", "gedanke"), (ts(13, 18, 0), "Abendessen", "dialog"),
+                            (ts(14, 12, 24), "anderer Tag", "dialog"), (ts(13, 12, 25), "Prüfreiz-7", "dialog")):
+        eintraege[f"ep:{int(zeit * 1000)}:x"] = {"text": text, "typ": typ, "quelle": "mensch", "erstellt": zeit}
+    monkeypatch.setattr(kg.memory, "eintraege", lambda p, letzte=None, geteilt=False: [(k, v) for k, v in eintraege.items() if k.startswith(p)])
+    monkeypatch.setattr(kg, "jetzt", lambda: ts(25, 12, 0))
+    texte = lambda a: [e["text"] for e in kg.erinnere_zeitpunkt(a)]  # noqa: E731
+    assert texte("Worum ging es am 13.12.2026 gegen 12:24 Uhr?") == ["Fahrrad kaputt", "grübel"]
+    assert texte("Was war am 13.12.?") == ["Fahrrad kaputt", "Abendessen", "grübel"]
+    assert texte("Fahrrad") == [] == texte("99.99.2026") == texte("Version 0.12.3")

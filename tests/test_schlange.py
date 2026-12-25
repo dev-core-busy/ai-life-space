@@ -140,3 +140,25 @@ def test_llm_ohne_bilder_wird_nicht_wieder_mit_bildern_gefragt():
     assert len(n) == 2 and not svc.sieht()                                  # eine Absage, danach nur noch der Textaufruf
     svc.default.model = "anderes"
     assert svc.sieht()                                                      # neues Modell: neu versuchen
+
+
+def test_kontingent_ueber_die_stunde_verteilt():
+    svc = dienst(tokens_per_hour=60000)                       # Hintergrund 48000 je Stunde, also 8000 je zehn Minuten
+    svc.limiter.record(8000)
+
+    async def go():
+        hintergrund = asyncio.create_task(svc.chat(FRAGE, warten_s=30, rang=5, wer="strom"))
+        await asyncio.sleep(0.1)
+        assert not hintergrund.done()                         # seine Scheibe ist verbraucht …
+        assert (await svc.chat(FRAGE, warten_s=30, rang=8, wer="geist"))["content"] == "Echo: x"      # … der Auftrag des Menschen läuft
+        svc.limiter._events[0][0] -= L.SCHEIBE_S
+        return await asyncio.wait_for(hintergrund, 2)
+    assert asyncio.run(go())["content"] == "Echo: x"
+
+
+def test_auftrag_des_menschen_darf_mehr_vom_kontingent():
+    svc = dienst(tokens_per_hour=100000)
+    svc.limiter._events.append([time.time() - 1800, 85000, "alt"])
+    assert asyncio.run(svc.chat(FRAGE, warten_s=1, rang=8))["content"] == "Echo: x"
+    with pytest.raises(RateLimitExceeded):
+        asyncio.run(svc.chat(FRAGE, warten_s=1, rang=5))

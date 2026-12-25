@@ -420,3 +420,19 @@ def test_unbrauchbarer_auftrag_wird_nicht_jede_runde_neu_erfragt(monkeypatch):
     mem.set("ziel:t1", z, geteilt=True)
     g.ziel_verfolgen(k, st)
     assert not any("eigentlichen Auftrag" in p for p in prompts[vorher:])
+
+
+def test_hinweis_wirkt_auch_nach_dem_letzten_eigenen_neuversuch(monkeypatch):
+    """Live: Zwei eigene Neuversuche waren verbraucht, die Bitte um Hilfe stand noch – der Hinweis darauf verpuffte."""
+    g, mem, _, _, _, _ = geist_vorbereiten(monkeypatch, [{"hinweis": "Lies die Datei selbst"}] * 2)
+    monkeypatch.setattr(g.kg, "ziele", lambda status, n=50: [
+        {"key": k, **v} for (_, k), v in mem.items() if k.startswith("ziel:") and v.get("status") == status])
+    ziel = {"text": "Partie auswerten", "status": "gescheitert", "quelle": "mensch", "fuer": "anna", "erstellt": 1, "erledigt": g.kg.jetzt(),
+            "hilfe_ts": g.kg.jetzt(), "ergebnis": "x", "neuversuche": g.kg.NEUVERSUCHE_MAX}
+    mem.set("ziel:t1", ziel, geteilt=True)
+    g.hinweis_aufnehmen("anna", "Lies die Datei selbst")
+    z = mem.get("ziel:t1", geteilt=True)
+    assert z["status"] == "offen" and z["neuversuche"] == g.kg.NEUVERSUCHE_MAX + 1 and "3 von 3" in z["ergebnis"]
+    mem.set("ziel:t1", {**ziel, "neuversuche": g.kg.NEUVERSUCHE_MAX + 1}, geteilt=True)
+    g.hinweis_aufnehmen("anna", "Lies die Datei selbst")
+    assert mem.get("ziel:t1", geteilt=True)["status"] == "gescheitert"          # einmal, nicht endlos

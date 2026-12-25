@@ -40,12 +40,13 @@ class GeistAntwort:
                 self._begonnen.set()
         elif event.get("topic") == "dialog.antwort":
             if not d.get("auf") or _kopf(d.get("auf")) == self._frage:
-                self._antwort.set_result(str(d.get("text") or ""))
+                # „Ich kann gerade nicht denken“ ist keine Antwort: Als solche gezählt, hieß jeder Token-Mangel „falsch erinnert“
+                self._antwort.set_result(None if d.get("stoerung") else str(d.get("text") or ""))
 
     async def fragen(self, publish: Callable[[str, dict], Awaitable], daten: dict,
                      beginn_s: float = BEGINN_S, fertig_s: float = FERTIG_S) -> str | None:
         """Sendet ``daten`` als ``dialog.eingabe`` und liefert die Antwort – oder None, wenn der Geist nicht
-        binnen ``beginn_s`` anfängt bzw. nach dem Anfang nicht binnen ``fertig_s`` fertig wird."""
+        binnen ``beginn_s`` anfängt, nach dem Anfang nicht binnen ``fertig_s`` fertig wird oder ihm das LLM fehlte."""
         loop = asyncio.get_running_loop()
         self._antwort, self._begonnen = loop.create_future(), asyncio.Event()
         self._frage = _kopf(daten.get("text"))

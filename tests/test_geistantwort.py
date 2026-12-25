@@ -66,3 +66,9 @@ def test_fremde_meldungen_zaehlen_nicht():
     a, _, _ = _lauf([(0.02, denkt("  Was kommt heraus,\nwenn du 2 + 2 rechnest? ")), (0.4, antwort("4"))],
                     beginn_s=0.2, fertig_s=1.0)
     assert a == "4"
+
+
+def test_llm_ausfall_ist_keine_antwort():
+    ev = antwort("(Ich kann gerade nicht denken: Token-Limit pro hour erreicht)")
+    ev["data"]["stoerung"] = True
+    assert _lauf([(0.05, ev)])[0] is None

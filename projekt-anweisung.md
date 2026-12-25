@@ -167,7 +167,7 @@ Der Controller läuft auf dem Host-System (außerhalb der Sandbox) als eigener B
 
 ### 3.2 Schnittstellen
 1. **LLM:**
-   * Es gibt **genau ein aktives LLM**: eine **Default**-Konfiguration und optional eine **Fallback**-Konfiguration, die einspringt, wenn das Default nicht erreichbar ist (Verbindungsfehler, Zeitüberschreitung, 5xx, 429). Beide sind im Controller konfigurierbar. Skripte haben keine Modellauswahl und kennen keine API-Keys.
+   * Es gibt **genau ein aktives LLM**: eine **Default**-Konfiguration und optional eine **Fallback**-Konfiguration, die einspringt, wenn das Default nicht erreichbar oder (abschaltbar) sein Kontingent erschöpft ist (Verbindungsfehler, Zeitüberschreitung, 5xx, 429). Beide sind im Controller konfigurierbar. Skripte haben keine Modellauswahl und kennen keine API-Keys.
    * **Dynamische Modellnamen:** Der Controller fragt die angebotenen Modelle ab; bietet ein Anbieter nur ein Modell an, wird es verwendet, auch wenn der hinterlegte Name abweicht.
    * Konfigurierbar: API-Endpunkt (z. B. OpenAI-kompatibel, Anthropic, lokales Ollama/vLLM), API-Key, Modellname, System-Prompt, Temperatur sowie Token-/Rate-Limits pro Zeitraum.
    * Unterstützt Streaming und Tool-Calling.

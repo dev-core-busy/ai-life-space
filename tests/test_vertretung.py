@@ -297,3 +297,50 @@ def test_hinweis_der_vertretung_gilt_genau_diesem_ziel(monkeypatch):
     assert neu == ["ziel:b"]
     g.hinweis_aufnehmen("vertretung", "Nimm die andere Quelle")
     assert neu == ["ziel:b"]                                       # ohne Bezug hilft sie keinem Ziel des Menschen
+
+
+@pytest.mark.parametrize("text,rein", [
+    ("Dateizugriff kläre ich. Zeig mir erst die Züge.", "Zeig mir erst die Züge."), ("Dann kläre ich die Freigabe", vt.OHNE_ZUSAGE),
+    ("Ich gebe dir den Zugriff frei!", vt.OHNE_ZUSAGE), ("Ich kümmere mich darum. Und das Brett?", "Und das Brett?"),
+    ("Kannst du das klären?", "Kannst du das klären?"), ("Ich finde das unklar.", "Ich finde das unklar."), ("ich hab heute frei", "ich hab heute frei")])
+def test_sie_sagt_nichts_zu(text, rein):
+    assert vt.ohne_zusagen(text) == rein
+
+
+def test_keine_frage_nach_freigaben_und_nur_wirksame_hilfe(bau):
+    v = bau(LLM(Handbuch=REGELN, sonst={"nachricht": "Hm.", "frage_an_mensch": "Darf der Geist auf die Dateien zugreifen, gibst du das frei? Freigabe?", "ende": False}))
+    gespraech(v.store)
+    ziel = {"text": "Go", "status": "gescheitert", "fuer": "mensch", "hilfe_ts": time.time() - 7200, "ergebnis": "x"}
+    v.store.mem_set(SHARED, "ziel:zu", {**ziel, "neuversuche": vt.kognition.NEUVERSUCHE_MAX + 1})
+    assert v.anlass(time.time())["art"] == "gespraech"             # dieses Ziel kann nicht mehr weitergehen: Hilfe verpufft
+    v.store.mem_set(SHARED, "ziel:offen", {**ziel, "neuversuche": vt.kognition.NEUVERSUCHE_MAX})
+    s = asyncio.run(v.sitzung(von_hand=True))
+    d = [d["vertretung"] for t, d in v.ereignisse if t == "dialog.eingabe"]
+    assert s["art"] == "hilfe" and d[0]["ziel"] == "ziel:offen" and all(x["zu_ziel"] == "ziel:offen" for x in d) and "ziel" not in d[-1]
+    assert not v.z.get("fragen")
+
+
+def test_geist_kennt_im_gespraech_das_ergebnis_seines_ziels(monkeypatch):
+    from tests.test_ziele import lade
+    g = lade("geist")
+    z = {"text": "Partie auswerten", "status": "gescheitert", "protokoll": ["119 Züge gelesen"], "ergebnis": "J3 fehlt"}
+    monkeypatch.setattr(g.lifespace.memory, "get", lambda key, *a, **k: z if key == "ziel:1" else None)
+    t = g.ziel_kontext({"vertretung": {"zu_ziel": "ziel:1"}})
+    assert "119 Züge" in t and "J3 fehlt" in t and "Partie auswerten" in t
+    assert g.ziel_kontext({"vertretung": {"zu_ziel": "vorgabe:1"}}) == g.ziel_kontext({}) == g.ziel_kontext({"vertretung": "x"}) == ""
+    assert "aufgabe_annehmen" not in g.lern_werkzeuge("vertretung", {})[1]
+
+
+def test_irrtum_ueber_fehlende_freigabe_wird_an_der_frage_berichtigt(monkeypatch):
+    from tests.test_ziele import lade
+    g = lade("geist")
+    monkeypatch.setattr(g, "leinwand_ausstehend", lambda: "")
+    verlauf = [{"role": "assistant", "content": "Ich warte gerade auf deine Freigabe für den Dateizugriff."}]
+    assert "ohne Freigabe" in g.gemessen("Und, wie weit bist du?", False, verlauf)
+    assert g.gemessen("Und, wie weit bist du?", False, [{"role": "assistant", "content": "Das Brett ist fertig, du hast freie Wahl."}]) == ""
+    gesehen = []
+    monkeypatch.setattr(g, "systemprompt", lambda st: "S")
+    monkeypatch.setattr(g, "vom_verbund", lambda *a: "")
+    monkeypatch.setattr(g.kg, "antwort", lambda msgs, **k: gesehen.append(msgs[-1]["content"]) or "ok")
+    g.formulieren("Und?", "vertretung", [], "", {}, {}, verlauf)
+    assert "ohne Freigabe" in gesehen[0]
