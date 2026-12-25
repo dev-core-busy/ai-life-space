@@ -209,13 +209,13 @@ def test_agent_gibt_auf_und_nennt_den_grund(ext, monkeypatch):
 
 
 def test_wartet_auf_kontingent_und_macht_weiter(ext, monkeypatch):
-    """Live war der Hintergrundanteil jede Stunde ausgeschöpft: warten statt aufgeben, die anderen treten zurück."""
+    """Live war der Hintergrundanteil jede Stunde ausgeschöpft: warten statt aufgeben, in der Schlange etwas weiter vorn."""
     monkeypatch.setattr(programmierer, "WARTE_TAKT_S", 0.01)
     antworten = iter([LifespaceError(programmierer.RATE_LIMITED, "Token-Limit pro hour erreicht"), bash("echo 'X = 1' > m.py"),
                       LifespaceError(programmierer.RATE_LIMITED, "Token-Limit pro hour erreicht"), ABGABE])
 
     def chat(*a, **k):
-        assert werkstatt.llm_anteil("strom") == 0.5 and werkstatt.llm_anteil("extern") == 0.8
+        assert werkstatt.rang_zuschlag("strom") == 0 < werkstatt.rang_zuschlag("extern")
         if isinstance(r := next(antworten), Exception):
             raise r
         return r
@@ -229,7 +229,7 @@ def test_wartet_auf_kontingent_und_macht_weiter(ext, monkeypatch):
         grenze.check(anteil=0.5)
     erg = programmierer.arbeite("x", abgabe=["m.py"])
     assert erg["status"] == "fertig" and erg["schritte"] == 2, erg
-    assert werkstatt.llm_anteil("strom") == 0.8                              # danach gilt wieder der volle Anteil
+    assert werkstatt.rang_zuschlag("extern") == 0
     for text, warten in (("pro hour", 0), ("pro day", 1500)):                # nicht ewig, und nie einen ganzen Tag
         antworten = iter([LifespaceError(programmierer.RATE_LIMITED, text)])
         assert programmierer.arbeite("x", abgabe=["m.py"], warten_s=warten)["status"] == "llm"
@@ -348,3 +348,27 @@ def test_lizenzhinweis_liegt_bei():
     text = (ROOT / "docs/lizenzen/mini-swe-agent.txt").read_text()
     assert "Permission is hereby granted" in text and "Kilian A. Lieret" in text
     assert "docs/lizenzen/mini-swe-agent.txt" in (programmierer.__doc__ or "") and os.path.basename(programmierer.__file__)
+
+
+def test_ueberholte_fassungen_werden_nicht_weiter_mitgeschickt():
+    from lifespace import programmierer as p
+    alt, mittel, neu = "def a():\n    return 1\n" * 9, "def a():\n    return 2\n" * 9, "def a():\n    return 3\n" * 9
+
+    def schritt(nr, befehl, antwort="Exit-Code 0"):
+        return [{"role": "assistant", "content": "", "tool_calls": [{"id": str(nr), "name": "bash", "arguments": {"befehl": befehl}}]},
+                {"role": "tool", "tool_call_id": str(nr), "content": antwort}]
+    verlauf = [{"role": "system", "content": "S"}, {"role": "user", "content": f"Verbessere:\n{alt}\nEnde"},
+               *schritt(1, f"cat <<'EOF' > ./skills/x.py\n{mittel}EOF\npython test.py"),
+               *schritt(2, f"cat <<'EOF' > skills/andere.py\n{mittel}EOF"),
+               *schritt(3, f"cat > skills/x.py <<'EOF'\n{neu}EOF"),
+               *schritt(4, "cat <<'EOF' >> skills/andere.py\n# mehr\nEOF")]
+    out = p.ueberholtes(verlauf, {"skills/x.py": alt})
+    b = [n["tool_calls"][0]["arguments"]["befehl"] for n in out if n.get("tool_calls")]
+    assert mittel not in b[0] and p.UEBERHOLT in b[0] and b[0].endswith("EOF\npython test.py")
+    assert mittel in b[1] and neu in b[2]                          # Gültiges bleibt vollständig, Anhängen ersetzt nichts
+    assert alt not in out[1]["content"] and out[1]["content"].endswith("Ende")
+    assert mittel in verlauf[2]["tool_calls"][0]["arguments"]["befehl"]            # das Original bleibt unangetastet
+    # Kam die spätere Fassung nie an, gilt die frühere weiter
+    verlauf[7]["content"] = "Nicht ausgeführt: unvollständig"
+    out = p.ueberholtes(verlauf, {"skills/x.py": alt})
+    assert mittel in out[2]["tool_calls"][0]["arguments"]["befehl"] and alt not in out[1]["content"]

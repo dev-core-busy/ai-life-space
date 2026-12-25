@@ -29,6 +29,7 @@ from typing import Awaitable, Callable
 from lifespace import kognition
 
 from .geistantwort import BEGINN_S, GeistAntwort
+from .llm import WARTEN_S
 from .store import SHARED, Store
 
 log = logging.getLogger(__name__)
@@ -220,12 +221,12 @@ class Schule:
             if self.heute(jetzt) >= PRUEFUNGEN_PRO_TAG:
                 return "Tagesgrenze der Prüfungen erreicht"
         if not self.budget_frei():
-            return "LLM-Kontingent dieser Stunde zur Hälfte verbraucht"
+            return "LLM-Kontingent ist für längere Zeit verbraucht"
         return None
 
     async def _llm(self, prompt: str) -> str:
         for _ in range(2):                       # denkende Modelle: leere Antwort bei Längenabbruch einmal wiederholen
-            r = await self.llm.chat([{"role": "user", "content": prompt}], max_tokens=8000, wer="Schule")
+            r = await self.llm.chat([{"role": "user", "content": prompt}], max_tokens=8000, wer="Schule", warten_s=WARTEN_S, rang=6.0)
             text = str(r.get("content") or "")
             if text.strip() or r.get("stop_reason") != "length":
                 return text

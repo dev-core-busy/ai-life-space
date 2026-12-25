@@ -109,6 +109,49 @@ def eindampfen(verlauf: list[dict]) -> list[dict]:
     return out
 
 
+# Ganze Datei neu geschrieben: „cat <<'EOF' > datei“ oder „cat > datei <<'EOF'“ (nie „>>“)
+_GANZE_DATEI = re.compile(r"cat[ \t]+(?:<<-?[ \t]*(['\"]?)(\w+)\1[ \t]*>(?!>)[ \t]*(\S+)|>(?!>)[ \t]*(\S+)[ \t]*<<-?[ \t]*(['\"]?)(\w+)\5)[^\n]*\n(.*?)^\t*(?:\2|\6)[ \t]*$",
+                          re.S | re.M)
+UEBERHOLT = "[frühere Fassung – später vollständig neu geschrieben]"
+
+
+def _pfad(p: str) -> str:
+    return p.strip("'\"").removeprefix("./")
+
+
+def ueberholtes(verlauf: list[dict], dateien: dict[str, str] | None = None) -> list[dict]:
+    """Fassungen einer Datei, die später ganz neu geschrieben wurde, nicht weiter mitschicken. Jeder Schritt schickt den ganzen Verlauf;
+    die gültige Fassung bleibt vollständig (gekürzt man sie, halbierte sich im Versuch die Erfolgsquote). ``dateien``: stehen am
+    Anfang auch im Auftrag."""
+    antworten = {n.get("tool_call_id"): str(n.get("content") or "") for n in verlauf if n.get("role") == "tool"}
+    spaeter: set[str] = set()
+    out = list(verlauf)
+    for i in range(len(verlauf) - 1, 1, -1):
+        aufrufe = []
+        for a in reversed(verlauf[i].get("tool_calls") or []):
+            befehl = (a.get("arguments") or {}).get("befehl") if isinstance(a.get("arguments"), dict) else None
+            if isinstance(befehl, str) and not antworten.get(str(a.get("id") or ""), "Nicht ausgeführt").startswith("Nicht ausgeführt"):
+                hier = set()
+                for m in reversed(list(_GANZE_DATEI.finditer(befehl))):
+                    datei = _pfad(m[3] or m[4])
+                    if datei in spaeter | hier and len(m[7]) > len(UEBERHOLT):
+                        befehl = befehl[:m.start(7)] + UEBERHOLT + "\n" + befehl[m.end(7):]
+                    hier.add(datei)
+                spaeter |= hier
+                if befehl != a["arguments"]["befehl"]:
+                    a = {**a, "arguments": {**a["arguments"], "befehl": befehl}}
+            aufrufe.insert(0, a)
+        if aufrufe:
+            out[i] = {**verlauf[i], "tool_calls": aufrufe}
+    if len(out) > 1:
+        auftrag = str(out[1].get("content") or "")
+        for pfad, text in (dateien or {}).items():
+            if _pfad(pfad) in spaeter and len(text) > len(UEBERHOLT) and text in auftrag:
+                auftrag = auftrag.replace(text, UEBERHOLT)
+        out[1] = {**out[1], "content": auftrag}
+    return out
+
+
 def _ausgabe(erg: dict) -> str:
     kopf = "Zeit abgelaufen – der Befehl wurde abgebrochen" if erg.get("zeit_abgelaufen") else f"Exit-Code {erg.get('exit')}"
     teile = [kopf, str(erg.get("ausgabe") or "").rstrip() or "(keine Ausgabe)"]
@@ -186,17 +229,18 @@ def arbeite(auftrag: str, dateien: dict[str, str] | None = None, *, abgabe: list
                 gemahnt = True
                 verlauf.append({"role": "user", "content": "Das Budget geht zu Ende. Behebe nur noch, was falsch ist, und gib dann ab."})
             n += 1
-            verlauf = eindampfen(verlauf)
+            verlauf = eindampfen(ueberholtes(verlauf, dateien))
+            pause = time.time()
             try:
                 r = llm.chat(verlauf, [BASH], max_tokens=ANTWORT_TOKENS, denken=False if ausgeufert else denken)
             except LifespaceError as exc:
                 if exc.code != RATE_LIMITED or "pro day" in exc.message or gewartet >= warten_s:
                     return ende("llm", exc.message)
-                pause = time.time()
                 time.sleep(WARTE_TAKT_S)
                 gewartet += time.time() - pause
                 n -= 1
                 continue
+            gewartet += r.get("gewartet_s") or 0.0           # in der Schlange vor dem Kontingent
             verbrauch = r.get("usage") or {}
             verbraucht += int(verbrauch.get("input_tokens") or 0) + int(verbrauch.get("output_tokens") or 0)
             aufrufe = [a for a in r.get("tool_calls") or [] if isinstance(a, dict)]

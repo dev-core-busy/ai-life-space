@@ -91,14 +91,12 @@ def konsolidiere():
     Nie löschen, nur archivieren (Präfix ``archiv:``)."""
     grenze = kg.jetzt() - 30 * 86400
     weg = 0
-    for k in lifespace.memory.keys("ep:", geteilt=True):
-        e = lifespace.memory.get(k, None, geteilt=True)
+    for k, e in lifespace.memory.eintraege("ep:", geteilt=True):
         if isinstance(e, dict) and e.get("erstellt", 0) < grenze and (e.get("wichtigkeit") or 5) <= 3 \
                 and not e.get("zugriffe"):
             kg.archiviere(k)
             weg += 1
-    for k in lifespace.memory.keys("einsicht:", geteilt=True):   # kg.einsichten() filtert stimmen <= 0 schon aus
-        e = lifespace.memory.get(k, None, geteilt=True)
+    for k, e in lifespace.memory.eintraege("einsicht:", geteilt=True):   # kg.einsichten() filtert stimmen <= 0 schon aus
         if isinstance(e, dict) and (e.get("stimmen", 1) or 0) <= 0:
             kg.archiviere(k)
     return weg

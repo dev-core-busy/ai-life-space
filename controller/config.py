@@ -125,7 +125,7 @@ class SandboxConfig:
 
 
 GEIST_FIELDS = ("eigene_ziele_pro_tag", "semantische_suche", "innensicht", "erzieher", "erzieher_sitzungen_pro_tag",
-                "erzieher_wechsel")
+                "erzieher_wechsel", "vertretung", "vertretung_pro_tag")
 
 
 @dataclass
@@ -138,9 +138,11 @@ class GeistConfig:
     erzieher: bool = False                # KI-Erzieher übernimmt die Bezugsperson-Rolle, wenn kein Mensch da ist
     erzieher_sitzungen_pro_tag: int = 2
     erzieher_wechsel: int = 5             # Nachrichten des Erziehers je Sitzung
+    vertretung: bool | None = None        # KI-Vertretung des Menschen im Gespräch; nicht gesetzt = wie ``erzieher``
+    vertretung_pro_tag: int = 4           # Gespräche der Vertretung je Tag
 
     def __post_init__(self):
-        for feld, lo, hi in (("erzieher_sitzungen_pro_tag", 0, 12), ("erzieher_wechsel", 1, 12)):
+        for feld, lo, hi in (("erzieher_sitzungen_pro_tag", 0, 12), ("erzieher_wechsel", 1, 12), ("vertretung_pro_tag", 0, 12)):
             try:
                 wert = int(getattr(self, feld))
             except (TypeError, ValueError) as exc:
@@ -148,7 +150,9 @@ class GeistConfig:
             if not lo <= wert <= hi:
                 raise ValueError(f"{feld} muss zwischen {lo} und {hi} liegen")
             setattr(self, feld, wert)
-        for feld in ("semantische_suche", "innensicht", "erzieher"):
+        if self.vertretung is None:
+            self.vertretung = self.erzieher
+        for feld in ("semantische_suche", "innensicht", "erzieher", "vertretung"):
             wert = getattr(self, feld)
             if isinstance(wert, str):
                 wert = wert.strip().lower() in ("1", "true", "ja", "an", "on")

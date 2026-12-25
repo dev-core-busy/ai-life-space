@@ -1,0 +1,6 @@
+einstiegspunkt: main.py
+ziel: Nachts Erinnerungen verdichten (Quellen bleiben im Archiv) und aus weit auseinanderliegenden Erinnerungen Ideen träumen
+messwert: Verdichtete Erinnerungen, deren Aussagen durch ihre Quellen belegt sind
+zeitplan: "10 0-6 * * *"
+ausloeser: [schlaf.start]
+limits: {ram_mb: 512}

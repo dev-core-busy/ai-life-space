@@ -125,6 +125,19 @@
   .ziehbar.zieht > .zieh-griff { opacity: 1; cursor: grabbing; }
   body.zieht-gerade, body.zieht-gerade * { cursor: grabbing !important; user-select: none; }
   body.nur-lesen .zieh-griff { display: none; }
+  /* Aufgaben: Prioritätenliste mit Ziehgriff je Zeile */
+  .aufgaben { list-style: none; margin: 10px 0 0; padding: 0; }
+  .aufgabe { display: grid; grid-template-columns: 24px 26px minmax(0, 1fr) auto; gap: 8px; align-items: start; padding: 9px 4px; border-top: 1px solid var(--border); }
+  .aufgabe:first-child { border-top: 0; }
+  .aufgabe.pausiert .auf-text { opacity: .6; }
+  .aufgabe.zieht { opacity: .5; outline: 2px dashed var(--accent); outline-offset: -2px; }
+  .auf-griff { width: 24px; height: 26px; padding: 0; border: 0; background: none; color: var(--muted); cursor: grab; touch-action: none; border-radius: 4px; }
+  .auf-griff:hover, .auf-griff:focus-visible { background: var(--bg); color: var(--text); }
+  .auf-platz { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; line-height: 26px; }
+  .auf-text { overflow-wrap: anywhere; line-height: 1.45; padding-top: 2px; }
+  .auf-knoepfe { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  body.nur-lesen .auf-griff { visibility: hidden; }
+  @media (max-width: 700px) { .aufgabe { grid-template-columns: 24px 22px minmax(0, 1fr); } .auf-knoepfe { grid-column: 3; justify-content: flex-start; } }
   #anordnung-fuss { margin-top: 6px; font-size: 12px; text-align: right; }
   #anordnung-fuss button { font: inherit; font-size: 12px; margin-left: 6px; }
   body.nur-lesen #anordnung-zurueck { display: none; }
@@ -193,7 +206,7 @@
   .treffer-hinten mark.treffer { color: transparent; }
   #g-vorgaben .erfuellung-zahl { font-size: 12px; font-variant-numeric: tabular-nums; }
   #g-vorgaben .begruendung { font-size: 12px; }
-  .unterinhalt:has(> :is(#p-dialog, #p-personen, #p-indikatoren, #p-selbstbild, #p-entwicklung, #p-erziehung, #p-schule, #p-oberstufe, #p-moeglichkeiten, #p-innensicht).aktiv) > .geist-suche { display: none; }
+  .unterinhalt:has(> :is(#p-dialog, #p-aufgaben, #p-personen, #p-indikatoren, #p-selbstbild, #p-entwicklung, #p-vertretung, #p-erziehung, #p-schule, #p-oberstufe, #p-moeglichkeiten, #p-innensicht, #p-schlaf).aktiv) > .geist-suche { display: none; }
   .stufen { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
   .stufen li { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
   .stufen li.naechste { border-color: var(--accent); }
@@ -532,6 +545,16 @@ Offen: was auf dich oder auf eine Fortsetzung wartet. Ein Klick auf eine Zeile �
       <div class="alert" id="chat-stt" style="margin-top:8px" hidden></div>
       <div class="muted" id="chat-geist" style="margin-top:6px" hidden></div>
     </div>
+    <div class="panel" id="p-aufgaben" data-menue="Aufgaben">
+      <div class="row"><h2 style="margin:0">Aufgaben nach Priorität</h2><span class="muted" id="auf-llm" style="margin-left:auto"></span></div>
+      <div class="muted" style="margin-top:6px">Alles, was der Geist zu erledigen hat, das Wichtigste oben. Ohne dein Zutun gehen deine Aufträge vor Schule,
+        eigenen Vorhaben und Neugier. Am Griff ziehen (oder Pfeiltasten) ordnet um; dieselbe Reihenfolge gilt, wenn das LLM-Kontingent knapp ist:
+        Dann warten die Aufgaben und gehen von selbst weiter.</div>
+      <div class="row" style="margin-top:10px"><input id="auf-neu" placeholder="Neue Aufgabe für den Geist …" aria-label="Neue Aufgabe" style="flex:1">
+        <button class="btn primary" id="auf-neu-send">Hinzufügen</button>
+        <button class="btn schreibt" id="auf-neu-zuerst" title="Hinzufügen und vor alles andere stellen">Als Erstes</button></div>
+      <ol id="auf-liste" class="aufgaben"></ol>
+    </div>
     <div class="panel" id="p-personen" data-menue="Personen">
       <h2>Personen (Kamera)</h2>
       <div class="muted">Gesichter, die das Skript <span class="mono">anwesenheit</span> ohne LLM erkannt hat. Namen vergibst du hier
@@ -557,6 +580,22 @@ Offen: was auf dich oder auf eine Fortsetzung wartet. Ein Klick auf eine Zeile �
         <span class="muted" id="g-entw-sum"></span></div>
       <ol class="stufen" id="g-entw"></ol>
       <div id="g-entw-erinnerung" style="margin-top:10px"></div>
+    </div>
+    <div class="panel" id="p-vertretung" data-menue="Vertretung">
+      <h2>Vertretung</h2>
+      <div class="muted">Spricht für dich mit dem Geist, solange du keine Zeit hast: beantwortet seine Hilfe-Bitten und Fragen, führt Gespräche und
+        sagt ihm, wenn etwas daneben war. Gebildet wird sie nach deinen wirklichen Nachrichten. Sie gibt sich nicht als du aus, entscheidet keine
+        Freigaben und legt keine Regeln fest. Einschalten unter Konfiguration → System → Geist.</div>
+      <div class="row" style="margin-top:8px"><button class="btn" id="g-vtr-start">Gespräch jetzt führen</button>
+        <span class="muted" id="g-vtr-status"></span></div>
+      <h3 style="margin-top:14px">Fragen an dich</h3>
+      <div class="muted">Was nur du wissen oder entscheiden kannst. Deine Antwort geht als Nachricht von dir an den Geist.</div>
+      <div id="g-vtr-fragen" style="margin-top:8px"></div>
+      <h3 style="margin-top:14px">Wie gut trifft sie dich?</h3>
+      <div id="g-vtr-treue"></div>
+      <div id="g-vtr-handbuch" style="margin-top:6px"></div>
+      <h3 style="margin-top:14px">Gespräche</h3>
+      <div id="g-vtr" style="margin-top:8px"></div>
     </div>
     <div class="panel" id="p-erziehung" data-menue="Erziehung">
       <h2>Erziehung</h2>
@@ -624,6 +663,18 @@ Offen: was auf dich oder auf eine Fortsetzung wartet. Ein Klick auf eine Zeile �
     </div>
     <div class="panel" id="p-kurzzeitgedaechtnis" data-menue="Kurzzeitgedächtnis"><h2>Kurzzeitgedächtnis (Global Workspace)</h2><table><tbody id="g-ws"></tbody></table></div>
     <div class="panel" id="p-strom" data-menue="Gedankenstrom"><h2>Gedankenstrom</h2><table><tbody id="g-strom"></tbody></table></div>
+    <div class="panel" id="p-schlaf" data-menue="Schlaf und Träume">
+      <h2>Schlaf und Träume</h2>
+      <div class="muted">Nachts fasst der Geist verwandte Erinnerungen zu einer zusammen. Jeder Satz wird gegen die Quellen geprüft, die
+        Quellen bleiben im Archiv. Danach träumt er: Zwei Erinnerungen ohne Zusammenhang treffen aufeinander. Träume sind Vorstellungen
+        und verändern keine Erinnerung; höchstens eine Idee je Nacht geht als Anregung in seine Ziele.</div>
+      <div class="row" style="margin-top:8px"><button class="btn" id="g-schlaf-start">Jetzt schlafen</button>
+        <span class="muted" id="g-schlaf-stand"></span></div>
+      <h3 style="margin-top:12px">Träume</h3>
+      <table><tbody id="g-traeume"></tbody></table>
+      <h3 style="margin-top:12px">Nächte</h3>
+      <table><thead><tr><th>Nacht</th><th>Zusammengefasst</th><th>Quellen im Archiv</th><th>Idee</th></tr></thead><tbody id="g-naechte"></tbody></table>
+    </div>
     <div class="panel" id="p-selbstbild" data-menue="Selbstbild"><h2>Selbstbild</h2><div id="g-bio"></div></div>
     <div class="panel" id="p-einsichten" data-menue="Einsichten"><h2>Einsichten</h2><table><tbody id="g-einsichten"></tbody></table></div>
     <div class="panel" id="p-vorgaben" data-menue="Vorgaben">
@@ -877,6 +928,10 @@ Offen: was auf dich oder auf eine Fortsetzung wartet. Ein Klick auf eine Zeile �
             title="Findet Erinnerungen auch, wenn sie andere Wörter benutzen (lokales Modell multilingual-e5-small, einmalig ~135 MB, keine Tokens). Aus = nur Stichwortsuche.">
           <label>Innensicht-Kern</label><input name="innensicht" type="checkbox"
             title="Kleines offenes Modell (Qwen2.5-0.5B) für Affekt aus Aktivierungen, Introspektionstests und nächtliches Lernen in Gewichten. Einmalig ~1 GB Modell und ~1 GB Laufzeit (torch), im Betrieb ~1,3 GB Arbeitsspeicher. Antworten gibt weiter nur das aktive LLM.">
+          <label>Vertretung</label><input name="vertretung" type="checkbox"
+            title="Spricht für dich mit dem Geist, solange du nicht da bist (tagsüber 7–22 Uhr), gebildet nach deinen wirklichen Nachrichten. Benutzt das aktive LLM.">
+          <label>Gespräche der Vertretung pro Tag</label><input name="vertretung_pro_tag" type="number" min="0" max="12"
+            title="Mindestens 2 Stunden Abstand zwischen zwei Gesprächen.">
           <label>KI-Erzieher</label><input name="erzieher" type="checkbox"
             title="Übt mit dem Geist an der nächsten Entwicklungsstufe, solange du nicht da bist (tagsüber 7–22 Uhr, nur wenn das LLM-Kontingent der Stunde zu weniger als der Hälfte genutzt ist). Benutzt das aktive LLM.">
           <label>Erzieher-Sitzungen pro Tag</label><input name="erzieher_sitzungen_pro_tag" type="number" min="0" max="12"
@@ -1279,7 +1334,7 @@ let state = null, logName = null;
 // Rolle der Sitzung: admin oder gast (nur ansehen – gesperrt wird im Server, hier nur ausgeblendet)
 const ANMELDUNG = fetch("/api/anmeldung").then(r => r.json()).catch(() => ({}));
 let NUR_LESEN = false;
-const SCHREIB_KNOEPFE = ["g-entw-pruefen", "g-erz-start", "ob-kritik", "g-vorgaben-pruefen", "in-check", "in-update",
+const SCHREIB_KNOEPFE = ["g-schlaf-start", "g-entw-pruefen", "g-erz-start", "g-vtr-start", "ob-kritik", "g-vorgaben-pruefen", "in-check", "in-update",
   "nl-mount", "nl-umount", "si-jetzt", "si-probe", "si-liste", "up-check", "vb-schluessel", "vbm-fragen", "ger-trennen", "hw-ton", "hw-ton-stopp", "hw-stt-cert",
   "hw-tts-test", "hw-vision-test"];
 ANMELDUNG.then(a => {
@@ -2380,13 +2435,13 @@ function zeichneUebersicht(u) {
     : `<b>${n(vg.aktiv)}</b> aktiv · ${m == null ? '<span class="muted">noch nicht bewertet</span>' : `Erfüllung Ø ${m} %`}
       ${n(vg.schwach) ? ` <span class="badge warn">${n(vg.schwach)} unter 50 %</span>` : ""}
       ${m == null ? "" : `<div class="fortschritt-bahn" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${m}" aria-label="Erfüllung" style="margin-top:3px"><div style="width:${m}%;background:${m >= 80 ? "var(--st-gut)" : m >= 50 ? "var(--st-warn)" : "var(--st-krit)"}"></div></div>`}`;
-  const offen = [[n(of.freigaben), "Freigaben warten", "warn"], [n(of.unterbrochen), "Ziele unterbrochen", ""], [n(of.schule), "Schulaufträge", ""]]
+  const offen = [[n(of.freigaben), "Freigaben warten", "warn"], [n(of.fragen), n(of.fragen) === 1 ? "Frage an dich" : "Fragen an dich", "warn"], [n(of.unterbrochen), "Ziele unterbrochen", ""], [n(of.schule), "Schulaufträge", ""]]
     .filter(([x]) => x).map(([x, t, k]) => `<span class="badge ${k}">${x} ${t}</span>`).join(" ") || '<span class="muted">nichts</span>';
   $("#c-auftraege-inhalt").classList.remove("muted");
-  $("#c-auftraege-inhalt").innerHTML = zeile("geist/ziele", "Aufgaben", aufgaben)
+  $("#c-auftraege-inhalt").innerHTML = zeile("geist/aufgaben", "Aufgaben", aufgaben)
     + zeile("geist/vorhaben", "Vorhaben", vorhaben + (vorhabenZusatz ? `<div style="margin-top:3px">${vorhabenZusatz}</div>` : ""))
     + zeile("geist/vorgaben", "Anweisungen", vorgaben)
-    + zeile(n(of.freigaben) ? "skripte" : "geist/ziele", "Offen", offen);
+    + zeile(n(of.freigaben) ? "skripte" : n(of.fragen) ? "geist/vertretung" : "geist/ziele", "Offen", offen);
 }
 $("#g-ziele").addEventListener("click", async ev => {
   const b = ev.target.closest("[data-ziel-wiederholen]");
@@ -2657,6 +2712,8 @@ const HINWEISE = {
     anwesend_s: "So viele Sekunden nach deiner letzten Chat- oder Sprachnachricht giltst du als anwesend. Dann fragt das System Freigaben aktiv im Chat nach („ja“/„nein“ genügt), der Geist darf die für Gespräche reservierten LLM-Kontingente nutzen, und Erzieher und Schulprüfungen warten.",
   },
   "gs-form": {
+    vertretung: "Eine KI spricht für dich mit dem Geist, solange du nicht da bist: Sie beantwortet seine Hilfe-Bitten und Fragen und führt eigene Gespräche mit ihm. Gebildet wird sie nach deinen wirklichen Nachrichten; was nur du wissen kannst, legt sie dir unter Geist → Vertretung vor.",
+    vertretung_pro_tag: "Höchstzahl der Gespräche je Tag; zwischen zweien liegen mindestens 2 Stunden. 0 = nur wenn du unter Geist → Vertretung eines von Hand startest.",
     erzieher: "Ein KI-Erzieher übt mit dem Geist an der nächsten Entwicklungsstufe und unterrichtet ihn in seinen Lernaufträgen, solange du nicht da bist – tagsüber von 7 bis 22 Uhr und nur, wenn das LLM-Kontingent der Stunde zu weniger als der Hälfte genutzt ist. Er benutzt das aktive LLM und ist nicht du: Stufen, die dich brauchen, zählen weiter nur mit dir.",
     erzieher_sitzungen_pro_tag: "Höchstzahl der Sitzungen des KI-Erziehers je Tag; zwischen zwei Sitzungen liegen mindestens 3 Stunden. 0 = er unterrichtet nur, wenn du unter Geist → Erziehung eine Sitzung von Hand startest.",
     erzieher_wechsel: "So viele Nachrichten schreibt der Erzieher höchstens je Sitzung. Jede kostet einen LLM-Aufruf beim Erzieher und eine Antwort des Geistes – mehr Nachrichten erlauben längere Übungen, verbrauchen aber mehr Kontingent.",
@@ -3582,7 +3639,113 @@ $("#vb-verlauf").addEventListener("click", ev => {   // von Hand auf- oder zugek
 $("#vb-filter").onchange = () => loadVerbund();
 $("#vb-wissen").onchange = () => loadVerbund();
 
+// Prioritätenliste (0.12.0): Reihenfolge und Zustand kommen vom Controller; hier nur ziehen, anhalten, streichen, hinzufügen
+const Aufgaben = (() => {
+  const HERKUNFT = {mensch: "von dir", admin: "von dir", schule: "Schule", vertretung: "Vertretung", verbund: "Verbund", vorhaben: "eigenes Vorhaben"};
+  const GRIFF = '<svg viewBox="0 0 10 16" width="10" height="16" fill="currentColor" aria-hidden="true">'
+    + [2, 8].flatMap(x => [3, 8, 13].map(y => `<circle cx="${x}" cy="${y}" r="1.4"/>`)).join("") + "</svg>";
+  const liste = $("#auf-liste");
+  let ziehen = null;
+  const uhr = ts => new Date(ts * 1000).toLocaleTimeString("de-DE", {hour: "2-digit", minute: "2-digit"});
+  const reihe = () => [...liste.querySelectorAll(".aufgabe:not(.pausiert)")];
+  function stand(a, jetzt) {
+    if (a.pausiert) return ["angehalten", ""];
+    const w = a.wartet;
+    if (w && !(w.bis && w.bis < jetzt && w.art === "llm"))
+      return [w.art === "llm" ? `wartet auf LLM-Kontingent${w.bis ? ` bis ${uhr(w.bis)}` : ""}` : `wartet: ${w.grund}`, "warn"];
+    return {in_arbeit: ["in Arbeit", "ok"], unterbrochen: ["wird fortgesetzt", ""], offen: ["offen", ""]}[a.status] || [a.art === "vorhaben" ? "läuft" : a.status, ""];
+  }
+  function zeile(a, jetzt) {
+    const [text, kl] = stand(a, jetzt);
+    const herkunft = a.art === "lernauftrag" ? "lernt eine Fähigkeit" : a.art === "vorhaben" ? HERKUNFT[a.quelle] || "eigenes Vorhaben" : HERKUNFT[a.quelle] || "eigenes Ziel";
+    return `<li class="aufgabe${a.pausiert ? " pausiert" : ""}" data-key="${esc(a.key)}">
+      ${a.pausiert ? "<span></span>" : `<button type="button" class="auf-griff" aria-label="Verschieben" title="Ziehen zum Verschieben (oder Pfeiltasten)">${GRIFF}</button>`}
+      <span class="auf-platz">${a.pausiert ? "–" : esc(a.platz)}</span>
+      <div class="auf-text">${esc(a.text)} <span class="badge ${kl}">${esc(text)}</span>
+        <div class="muted">${esc(herkunft)}${a.art === "vorhaben" ? ` · ${esc(a.fertig)} von ${esc(a.gesamt)} Meilensteinen${a.naechstes ? ` · als Nächstes: ${esc(a.naechstes)}` : ""}` : ""}
+          ${a.gesetzt ? ` · ${a.gesetzt === "mensch" ? "von dir eingeordnet" : `eingeordnet von ${esc(a.gesetzt)}`}` : ""}${a.zuletzt ? ` · zuletzt ${esc(vorZeit(a.zuletzt))}` : ""}</div></div>
+      <div class="auf-knoepfe">
+        ${a.pausiert || a.platz === 1 ? "" : '<button class="btn schreibt" data-auf="zuerst" title="Vor alles andere stellen">Zuerst</button>'}
+        ${a.gesetzt && !a.pausiert ? '<button class="btn schreibt" data-auf="automatisch" title="Deine Einordnung aufheben: Die Aufgabe steht wieder dort, wo sie nach ihrer Herkunft hingehört">Automatisch</button>' : ""}
+        <button class="btn schreibt" data-auf="${a.pausiert ? "weiter" : "anhalten"}">${a.pausiert ? "Fortsetzen" : "Anhalten"}</button>
+        <button class="btn schreibt" data-auf="streichen" title="Aufgeben – ins Archiv, nichts wird gelöscht">Streichen</button></div></li>`;
+  }
+  async function laden() {
+    if (ziehen) return;
+    const d = await rpc("aufgaben.liste").catch(() => null);
+    if (!d || ziehen) return;
+    const warten = objListe(d.llm?.schlange), sp = d.llm?.sperre;
+    $("#auf-llm").textContent = d.llm?.eingeschaltet === false ? "LLM ist abgeschaltet" : sp
+      ? `LLM-Kontingent erschöpft, frei ${sp.frei_in_s < 90 ? "gleich" : `in etwa ${Math.round(sp.frei_in_s / 60)} min`}${warten.length ? ` · ${warten.length} warten` : ""}` : "";
+    $("#auf-llm").title = warten.map((w, i) => `${i + 1}. ${w.was || w.wer} (${w.wer})`).join("\n");
+    const fokus = document.activeElement?.closest?.(".aufgabe")?.dataset.key, griff = document.activeElement?.classList.contains("auf-griff");
+    liste.innerHTML = objListe(d.aufgaben).map(a => zeile(a, d.jetzt)).join("") || '<li class="muted" style="padding:8px 4px">Gerade steht nichts an.</li>';
+    if (fokus && griff) liste.querySelector(`[data-key="${CSS.escape(fokus)}"] .auf-griff`)?.focus();
+  }
+  async function setzen(key, teil, meldung) {
+    await act(() => rpc("aufgaben.setzen", {key, ...teil}), meldung);
+    await laden();
+  }
+  function ablegen(el, vorher) {
+    const r = reihe(), i = r.indexOf(el);
+    if (r.map(x => x.dataset.key).join() === vorher.join()) return;
+    setzen(el.dataset.key, {...(i > 0 ? {nach: r[i - 1].dataset.key} : {}), ...(i === 0 && r[1] ? {vor: r[1].dataset.key} : {})});
+  }
+  liste.addEventListener("pointerdown", ev => {
+    const g = ev.target.closest(".auf-griff");
+    if (!g || ev.button !== 0 || NUR_LESEN) return;
+    ev.preventDefault();
+    try { g.setPointerCapture(ev.pointerId); } catch { /* geht auch ohne */ }
+    ziehen = {el: g.closest(".aufgabe"), vorher: reihe().map(x => x.dataset.key)};
+    ziehen.el.classList.add("zieht"); document.body.classList.add("zieht-gerade");
+  });
+  document.addEventListener("pointermove", ev => {
+    if (!ziehen) return;
+    if (ev.clientY < 70) window.scrollBy(0, -14); else if (ev.clientY > innerHeight - 40) window.scrollBy(0, 14);
+    const ziel = reihe().find(x => { const r = x.getBoundingClientRect(); return ev.clientY >= r.top && ev.clientY <= r.bottom; });
+    if (!ziel || ziel === ziehen.el) return;
+    const r = ziel.getBoundingClientRect(), ref = ev.clientY > r.top + r.height / 2 ? ziel.nextElementSibling : ziel;
+    if (ref !== ziehen.el && ref !== ziehen.el.nextElementSibling) liste.insertBefore(ziehen.el, ref);
+  });
+  const loslassen = () => {
+    if (!ziehen) return;
+    const {el, vorher} = ziehen;
+    ziehen = null;
+    el.classList.remove("zieht"); document.body.classList.remove("zieht-gerade");
+    ablegen(el, vorher);
+  };
+  document.addEventListener("pointerup", loslassen);
+  document.addEventListener("pointercancel", loslassen);
+  liste.addEventListener("keydown", ev => {
+    const el = ev.target.closest(".auf-griff")?.closest(".aufgabe");
+    if (!el || NUR_LESEN || !["ArrowUp", "ArrowDown"].includes(ev.key)) return;
+    ev.preventDefault();
+    const r = reihe(), i = r.indexOf(el), vorher = r.map(x => x.dataset.key);
+    if (ev.key === "ArrowUp" && i > 0) liste.insertBefore(el, r[i - 1]);
+    else if (ev.key === "ArrowDown" && i < r.length - 1) liste.insertBefore(r[i + 1], el);
+    el.querySelector(".auf-griff").focus();
+    ablegen(el, vorher);
+  });
+  liste.addEventListener("click", async ev => {
+    const b = ev.target.closest("[data-auf]"), key = b?.closest(".aufgabe").dataset.key;
+    if (!b) return;
+    if (b.dataset.auf === "streichen") {
+      if (confirm("Diese Aufgabe streichen? Der Geist arbeitet nicht weiter daran. Sie wird archiviert, nicht gelöscht.")
+          && await act(() => rpc("aufgaben.streichen", {key}), "Aufgabe gestrichen")) laden();
+    } else setzen(key, {zuerst: {zuerst: true}, automatisch: {automatisch: true}, anhalten: {pausiert: true}, weiter: {pausiert: false}}[b.dataset.auf]);
+  });
+  async function neu(zuerst) {
+    const text = $("#auf-neu").value.trim();
+    if (text && await act(() => rpc("geist.ziel", {text, zuerst}), "Aufgabe hinzugefügt")) { $("#auf-neu").value = ""; laden(); }
+  }
+  $("#auf-neu-send").onclick = () => neu(false);
+  $("#auf-neu-zuerst").onclick = () => neu(true);
+  $("#auf-neu").addEventListener("keydown", ev => { if (ev.key === "Enter") neu(false); });
+  return {laden};
+})();
+
 async function loadGeist() {
+  Aufgaben.laden();
   loadVerbund();
   loadSchule();
   loadOberstufe();
@@ -3660,7 +3823,9 @@ async function loadGeist() {
   entwicklungZeigen(g.entwicklung);
   moeglichkeitenZeigen(g.moeglichkeiten);
   innensichtZeigen(g.innensicht);
+  schlafZeigen(g.schlaf || {});
   erziehungZeigen(g.erziehung);
+  vertretungZeigen(g.vertretung);
   for (const t of document.querySelectorAll("#geist .unterinhalt tbody")) trefferMarkieren(t, suche);
 }
 // 0.11.38 Entwicklung, Möglichkeiten, Innensicht – alles aus dem geteilten Gedächtnis: Typen prüfen, immer esc()
@@ -3669,11 +3834,12 @@ const zahlOder = v => typeof v === "number" && isFinite(v) ? v : null;
 function entwicklungZeigen(e) {
   if (!e || typeof e !== "object") { $("#g-entw").innerHTML = '<li class="muted">Noch nicht bewertet.</li>'; $("#g-entw-sum").textContent = ""; return; }
   const naechste = e.naechste && typeof e.naechste === "object" ? e.naechste.kennung : "";
-  $("#g-entw-sum").textContent = `Stufe ${Number(e.stufe) || 0} von ${Number(e.von) || 0}${e.stufe_name ? ` – ${e.stufe_name}` : ""} · Stand vom ${fmtTime(e.zeit)}`;
+  $("#g-entw-sum").textContent = `Stufe ${Number(e.stufe) || 0} von ${Number(e.von) || 0}${e.stufe_name ? ` – ${e.stufe_name}` : ""}${Number(e.stufe_vorlaeufig) > Number(e.stufe) ? ` (vorläufig ${Number(e.stufe_vorlaeufig)}, mit deiner Vertretung)` : ""} · Stand vom ${fmtTime(e.zeit)}`;
   $("#g-entw").innerHTML = objListe(e.stufen).map((s, i) => `<li class="${s.kennung === naechste ? "naechste" : ""}">
       <span class="badge ${s.bestanden ? "ok" : (s.kennung === naechste ? "warn" : "")}">${s.bestanden ? "erreicht" : (s.kennung === naechste ? "als Nächstes" : "offen")}</span>
       <b>${i + 1}. ${esc(s.name)}</b> <span class="muted">– Vorbild: ${esc(s.vorbild)}</span>
       <div>${esc(s.ziel)}</div><div class="muted">Kriterium: ${esc(s.kriterium)} · Stand: ${esc(s.stand)}</div>
+      ${s.vertretung ? `<div class="muted">${s.vertretung.vorlaeufig ? '<span class="badge warn">vorläufig erreicht</span> ' : ""}Mit deiner Vertretung: ${esc(s.vertretung.stand)}</div>` : ""}
       ${s.mensch ? `<div class="muted"><b>Du:</b> ${typeof s.mensch === "string" ? esc(s.mensch) : "Diese Stufe braucht dich."}</div>` : ""}</li>`).join("");
   const er = objListe(e.erinnerungen);
   $("#g-entw-erinnerung").innerHTML = er.length ? `<details data-id="erinnerungen"><summary class="muted">Letzte Erinnerungsprüfungen (${er.filter(x => x.richtig === true).length}/${er.length} richtig)</summary>
@@ -3710,6 +3876,68 @@ $("#g-erz").addEventListener("click", async ev => {
 $("#g-erz-start").onclick = async () => {
   if (await act(() => rpc("geist.erziehung", {starten: true}), "Sitzung gestartet – dauert einige Minuten")) { loadGeist(); setTimeout(loadGeist, 60000); }
 };
+// 0.12.0 Vertretung – spricht für den Menschen mit dem Geist (Texte vom LLM bzw. Geist: immer esc)
+const VTR_ART = {hilfe: "Hilfe-Bitte", frage: "offene Frage", gespraech: "Gespräch"};
+function vertretungZeigen(v) {
+  const st = v && typeof v.status === "object" && v.status ? v.status : {}, tr = v?.treue || {}, hb = v?.handbuch;
+  $("#g-vtr-status").textContent = (st.laeuft ? "Gespräch läuft" : st.aktiv ? `an · heute ${Number(st.heute) || 0} von ${Number(st.pro_tag) || 0} Gesprächen`
+    + (st.warum_nicht ? ` · wartet: ${st.warum_nicht}` : "") : "aus") + (st.fehler ? ` · Fehler: ${st.fehler}` : "");
+  $("#g-vtr-start").disabled = !!st.laeuft;
+  const pz = x => typeof x === "number" ? `${Math.round(x * 100)} %` : "–";
+  $("#g-vtr-treue").innerHTML = Number(tr.anzahl) >= 5 ? `<span class="badge ${tr.verlaesslich ? "ok" : "warn"}">${tr.verlaesslich ? "trifft dich" : "noch nicht belegt"}</span>
+      Sie sagt deine Reaktion in ${pz(tr.quote)} von ${esc(tr.anzahl)} Fällen richtig voraus; stures Raten käme auf ${pz(tr.grundrate)}.
+      <div class="muted">Gemessen an deinen Nachrichten, die sie nie zu sehen bekommt. Erst wenn sie dich nachweislich trifft (ab 15 Fällen), gelten Entwicklungsstufen mit ihr als vorläufig erreicht.</div>`
+    : '<div class="muted">Noch zu wenig gemessen – das geschieht einmal am Tag an deinen Nachrichten, die sie nie zu sehen bekommt.</div>';
+  $("#g-vtr-handbuch").innerHTML = hb ? `<details class="eintrag" data-id="vtr-handbuch"><summary>Ihr Bild von dir <span class="muted">· aus ${esc(hb.aus)} Nachrichten, ${fmtTime(hb.zeit)}${Number(v.korrekturen) ? ` · ${esc(v.korrekturen)} Berichtigungen` : ""}</span></summary>
+      <div style="margin-top:6px">${esc(hb.stil)}</div>
+      <table>${objListe(hb.regeln).map(r => `<tr><td class="umbruch"><b>${esc(r.lage)}</b>: ${esc(r.so)}<div class="muted">„${esc(r.beispiel)}“</div></td></tr>`).join("")}</table>
+      ${Array.isArray(hb.anliegen) && hb.anliegen.length ? `<div class="muted">Dir wichtig: ${hb.anliegen.map(esc).join(" · ")}</div>` : ""}</details>` : "";
+  const tippt = document.activeElement?.closest?.("#g-vtr-fragen, #g-vtr");      // Angefangenes nicht wegwerfen
+  const angefangen = [...document.querySelectorAll("#g-vtr-fragen textarea, #g-vtr textarea")].some(t => t.value.trim());
+  if (tippt?.contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA" || angefangen) return;
+  $("#g-vtr-fragen").innerHTML = objListe(v?.fragen).map(f => `<div class="eintrag" style="margin-bottom:10px" data-id="${esc(f.id)}">
+      <div><b>${esc(f.frage)}</b></div><div class="muted">${fmtTime(f.zeit)}${f.vorlaeufig ? ` · sie sagte dem Geist vorläufig: „${esc(f.vorlaeufig)}“` : ""}</div>
+      <textarea class="schreibt" rows="2" style="width:100%;margin-top:6px" maxlength="2000" aria-label="Deine Antwort" placeholder="Deine Antwort"></textarea>
+      <div class="row" style="margin-top:4px"><button class="btn primary" data-vtr-antwort="${esc(f.id)}">Antworten</button>
+        <button class="btn schreibt" data-vtr-weg="${esc(f.id)}" title="Entfernt die Frage, ohne sie zu beantworten.">Verwerfen</button></div></div>`).join("")
+    || '<div class="muted">Keine offenen Fragen.</div>';
+  const s = objListe(v?.sitzungen);
+  $("#g-vtr").innerHTML = s.map(x => `<details class="eintrag" data-id="${esc(x.id)}"><summary>${fmtTime(x.start)} · <b>${esc(VTR_ART[x.art] || x.art)}</b>${x.art === "gespraech" ? "" : `: ${esc(String(x.worum || "").slice(0, 120))}`}
+        · ${esc(Number(x.wechsel) || 0)} Wechsel${x.von_hand ? " · von Hand" : ""}${Number(x.urteile?.daneben) ? ` · <span class="badge warn">${esc(x.urteile.daneben)}-mal daneben</span>` : ""}
+        ${x.abbruch ? `<span class="badge warn">${esc(x.abbruch)}</span>` : ""}${x.zusammenfassung ? `<div class="muted">${esc(x.zusammenfassung)}</div>` : ""}</summary>
+      <table>${objListe(x.nachrichten).map(n => `<tr><td style="width:100px"><span class="badge ${n.rolle === "geist" ? "ok" : ""}">${n.rolle === "geist" ? "Geist" : "Vertretung"}</span></td>
+        <td class="umbruch">${md(String(n.text || ""))}${n.rolle === "geist" ? "" : typeof n.bewertet === "string"
+          ? `<div class="muted">${n.bewertet ? `Du: „${esc(n.bewertet)}“` : "✓ passt zu dir"}</div>`
+          : `<div class="row schreibt" style="margin-top:4px"><button class="btn" data-vtr-passt="${esc(n.ts)}" data-sitzung="${esc(x.id)}">Passt zu mir</button>
+             <button class="btn" data-vtr-anders="${esc(n.ts)}" data-sitzung="${esc(x.id)}">Ich hätte es anders gesagt</button></div>`}</td></tr>`).join("")}</table>
+      ${objListe(x.aufgaben).length || Array.isArray(x.aufgaben) ? `<div class="muted">Aufgetragen: ${x.aufgaben.map(a => esc(a)).join(" · ")}</div>` : ""}
+      ${x.abbruch ? `<div class="row" style="margin-top:6px"><button class="btn schreibt" data-vtr-wiederholen="${esc(x.id)}" ${st.laeuft ? "disabled" : ""}>Wiederholen</button></div>` : ""}</details>`).join("")
+    || '<div class="muted">Noch kein Gespräch.</div>';
+}
+async function vertretungStarten(p) {
+  if (await act(() => rpc("geist.vertretung", p), "Gespräch gestartet – dauert einige Minuten")) { loadGeist(); setTimeout(loadGeist, 60000); }
+}
+$("#g-vtr-start").onclick = () => vertretungStarten({starten: true});
+$("#p-vertretung").addEventListener("click", async ev => {
+  const b = ev.target.closest("button"), d = b?.dataset;
+  if (!d) return;
+  if (d.vtrWiederholen) return vertretungStarten({wiederholen: d.vtrWiederholen});
+  if (d.vtrAntwort || d.vtrWeg) {
+    const feld = b.closest(".eintrag").querySelector("textarea");
+    if (d.vtrAntwort && !feld.value.trim()) return feld.focus();
+    if (await act(() => rpc("geist.vertretung_setzen", {frage: d.vtrAntwort || d.vtrWeg, text: d.vtrAntwort ? feld.value : ""}),
+      d.vtrAntwort ? "Antwort an den Geist geschickt" : "Frage entfernt")) { feld.value = ""; feld.blur(); loadGeist(); }
+  } else if (d.vtrPasst) {
+    if (await act(() => rpc("geist.vertretung_setzen", {sitzung: d.sitzung, ts: Number(d.vtrPasst), so: ""}), "Gemerkt")) loadGeist();
+  } else if (d.vtrAnders) {
+    b.closest(".row").outerHTML = `<div style="margin-top:4px"><textarea rows="2" style="width:100%" maxlength="600" aria-label="So hätte ich es gesagt" placeholder="So hätte ich es gesagt"></textarea>
+      <div class="row" style="margin-top:4px"><button class="btn primary" data-vtr-so="${esc(d.vtrAnders)}" data-sitzung="${esc(d.sitzung)}">Merken</button></div></div>`;
+  } else if (d.vtrSo) {
+    const feld = b.closest("td").querySelector("textarea");
+    if (!feld.value.trim()) return feld.focus();
+    if (await act(() => rpc("geist.vertretung_setzen", {sitzung: d.sitzung, ts: Number(d.vtrSo), so: feld.value}), "Gemerkt – sie richtet sich danach")) { feld.value = ""; feld.blur(); loadGeist(); }
+  }
+});
 // 0.11.41 Schule – Lernaufträge, Prüfungen (Texte von Mensch, Prüfer und Geist: immer esc)
 const schOffen = new Set();
 const SCH_STATUS = {lernt: ["lernt", ""], bestanden: ["bestanden – Wiederholung steht aus", "warn"], behalten: ["behalten", "ok"],
@@ -3829,6 +4057,16 @@ function moeglichkeitenZeigen(m) {
   $("#g-moegl-skripte").innerHTML = `${sk.length} Skripte (${sk.filter(s => s.laeuft).length} laufen)`
     + (Array.isArray(m.pakete) ? ` · ${m.pakete.length} Pakete installiert` : "") + ` · erfasst ${fmtTime(m.zeit)}`;
 }
+function schlafZeigen(s) {
+  const n = s.stand, naechte = (s.verlauf || []).slice().reverse();
+  $("#g-schlaf-stand").textContent = !n ? "noch nicht geschlafen" : n.fertig ? `ausgeschlafen ${fmtTime(n.fertig)}`
+    : n.unterbrochen ? `unterbrochen (${String(n.unterbrochen).slice(0, 120)}) – macht zur nächsten Stunde weiter` : `schläft seit ${fmtTime(n.beginn)}`;
+  $("#g-traeume").innerHTML = (s.traeume || []).slice().reverse().map(t => `<tr><td style="width:150px">${fmtTime(t.erstellt)}</td><td>${esc(t.text)}`
+    + (t.idee ? `<div style="margin-top:4px"><b>Idee:</b> ${esc(t.idee)}${t.angeregt ? ' <span class="badge ok">wird verfolgt</span>' : ""}</div>` : "")
+    + "</td></tr>").join("") || '<tr><td class="muted">noch keine Träume</td></tr>';
+  $("#g-naechte").innerHTML = naechte.map(v => `<tr><td>${esc(v.nacht)}</td><td>${Number(v.verdichtet) || 0} von ${Number(v.gruppen) || 0} Themen</td>
+      <td>${Number(v.quellen) || 0}</td><td>${esc(v.idee || "–")}</td></tr>`).join("") || '<tr><td class="muted" colspan="4">noch keine Nacht</td></tr>';
+}
 function innensichtZeigen(i) {
   const st = i && typeof i.status === "object" && i.status ? i.status : {};
   $("#g-ins-status").textContent = !st.aktiv ? "aus" : st.bereit ? (st.geladen ? "bereit, Modell geladen" : "bereit")
@@ -3860,6 +4098,7 @@ for (const b of document.querySelectorAll("[data-innensicht]")) b.onclick = asyn
   b.disabled = false;
   if (r) loadGeist();
 };
+$("#g-schlaf-start").onclick = () => act(() => rpc("events.publish", {topic: "schlaf.start", data: {}}), "Der Geist legt sich schlafen – dauert einige Minuten");
 $("#g-pruefen").onclick = async () => {
   if (await act(() => rpc("events.publish", {topic: "pruefstand.start", data: {}}), "Prüfstand gestartet – dauert bis zu 4 Minuten")) {
     setTimeout(loadGeist, 60000);

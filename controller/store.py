@@ -322,8 +322,18 @@ class Store:
         return bool(before)
 
     def mem_keys(self, ns: str, prefix: str = "") -> list[str]:
-        rows = self._q("SELECT key FROM memory WHERE script=? ORDER BY key", (ns,))
-        return [r[0] for r in rows if r[0].startswith(prefix or "")]
+        if not prefix:
+            return [r[0] for r in self._q("SELECT key FROM memory WHERE script=? ORDER BY key", (ns,))]
+        return [r[0] for r in self._q("SELECT key FROM memory WHERE script=? AND key >= ? AND key < ? ORDER BY key",
+                                      (ns, prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1)))]
+
+    def mem_eintraege(self, ns: str, prefix: str, letzte: int | None = None) -> list[tuple[str, object]]:
+        """Alle Einträge mit diesem Präfix (nach Schlüssel geordnet) auf einmal; ``letzte``: nur die letzten so vielen."""
+        if not prefix:
+            raise StoreError("prefix fehlt")
+        rows = self._q("SELECT key, value FROM memory WHERE script=? AND key >= ? AND key < ? ORDER BY key DESC LIMIT ?",
+                       (ns, prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1), -1 if letzte is None else max(0, int(letzte))))
+        return [(k, json.loads(v)) for k, v in reversed(rows)]
 
     def mem_stand(self, praefixe: tuple[str, ...]) -> tuple:
         """Anzahl und letzte Änderung der Einträge mit diesen Präfixen, eigene und die der Partner."""

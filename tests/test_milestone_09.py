@@ -12,7 +12,7 @@ from lifespace.client import Client, LifespaceError
 from lifespace.kognition import json_aus, stichwoerter
 
 GEIST = ["antrieb", "reflexion", "neugier", "selbstmodell", "wahrnehmung", "geist", "faehigkeiten", "evolution",
-         "strom", "metakognition", "aufmerksamkeit", "vorhersage", "pruefstand"]
+         "strom", "metakognition", "aufmerksamkeit", "vorhersage", "pruefstand", "schlaf"]
 
 
 def test_json_aus():
@@ -183,8 +183,13 @@ def test_geist_smoke(make_config, controller_factory):
         assert erg[0]["data"]["ergebnis"]["woerter"] == 3
         # Vorgegebenes Ziel wird bearbeitet (Test-LLM liefert keinen sinnvollen Plan → Runde ohne Abschluss)
         key = admin.call("geist.ziel", {"text": "Teste das Zielsystem"})["key"]
-        wait_for(lambda: any(z["key"] == key and z["status"] in ("erreicht", "gescheitert", "unterbrochen")
-                             for z in admin.call("geist.zustand")["ziele"]), 90)
+        try:
+            wait_for(lambda: any(z["key"] == key and z["status"] in ("erreicht", "gescheitert", "unterbrochen")
+                                 for z in admin.call("geist.zustand")["ziele"]), 90)
+        except TimeoutError:                       # sonst sagt der Fehlschlag nicht, woran es hing
+            pytest.fail(f"{admin.call('geist.zustand')['ziele']}\n"
+                        f"{[(e['topic'], e.get('von'), str(e.get('data'))[:80]) for e in admin.call('events.recent', {'limit': 60})]}\n"
+                        f"{admin.call('script.logs', {'name': 'geist', 'lines': 40})['log']}")
         assert script("geist")["running"]
     finally:
         admin.close()

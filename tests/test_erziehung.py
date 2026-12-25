@@ -27,6 +27,9 @@ class FakeLimiter:
     def usage(self):
         return {"hour": {"tokens": self.tokens, "requests": 0}}
 
+    def sperre(self):
+        return {"frei_in_s": self.tokens} if self.tokens else None
+
 
 class FakeLLM:
     def __init__(self, antworten):
@@ -90,8 +93,27 @@ def test_grenzen(tmp_path):
     store.mem_set(SHARED, ez.SCHLUESSEL, {"sitzungen": [{"start": mittag - 3600}]})
     assert e.grund_gegen_sitzung(mittag) == "Abstand zur letzten Sitzung"
     store.mem_set(SHARED, ez.SCHLUESSEL, {})
-    e.llm.limiter.tokens = 600
-    assert "Kontingent" in e.grund_gegen_sitzung(mittag, von_hand=True)  # Kontingent gilt auch von Hand
+    e.llm.limiter.tokens = 600                                            # nur diese Stunde: Er stellt sich an
+    assert e.grund_gegen_sitzung(mittag, von_hand=True) is None
+    e.llm.limiter.tokens = 20000                                          # Tageslimit gilt auch von Hand
+    assert "Kontingent" in e.grund_gegen_sitzung(mittag, von_hand=True)
+
+
+def test_abgebrochene_sitzung_wird_von_selbst_fortgesetzt(tmp_path, monkeypatch):
+    llm = FakeLLM([json.dumps({"nachricht": "Weiter geht es: Was fiel dir auf?", "ende": True}), json.dumps({"zusammenfassung": "gut"})])
+    e, store, gesendet = erzieher(tmp_path, llm, sitzungen_pro_tag=lambda: 1)
+    monkeypatch.setattr(ez, "STUNDEN", range(24))
+    jetzt = time.time()
+    alt = {"id": "abc", "start": jetzt - 1300, "ende": jetzt - 1200, "stufe": "bezug", "abbruch": "Geist hat nicht geantwortet", "wechsel": 1}
+    store.mem_set(SHARED, ez.SCHLUESSEL, {"sitzungen": [alt]})
+    store.erziehung_add("abc", "erzieher", "Worum geht es mir bei dieser Bitte?")
+    s = asyncio.run(e.sitzung())                      # trotz Abstand und Tagesgrenze: Sie gehört noch zur ersten
+    assert s["wiederholung_von"] == "abc" and s["fortgesetzt"] == 1 and not s.get("abbruch")
+    assert "Worum geht es mir" in llm.aufrufe[0][0]["content"]
+    assert e.abgebrochene(jetzt + 3000) is None
+    for grund in ({"ende": jetzt - 60}, {"fortgesetzt": ez.FORTSETZEN_MAX}, {"ende": jetzt - 86400}):
+        store.mem_set(SHARED, ez.SCHLUESSEL, {"sitzungen": [{**alt, **grund}]})
+        assert e.abgebrochene(jetzt) is None
 
 
 def test_sitzung_ablauf_und_verlauf(tmp_path, monkeypatch):

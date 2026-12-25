@@ -142,7 +142,9 @@ def test_meilenstein_fuehrt_zum_naechsten_und_vorhaben_wird_gemeldet(monkeypatch
 
 
 def test_lernauftrag_wartet_auf_ergebnis(monkeypatch):
-    g = lade("geist")
+    g, mem = lade("geist"), Speicher()
+    monkeypatch.setattr(g.lifespace.memory, "get", mem.get)
+    monkeypatch.setattr(g.lifespace.memory, "set", mem.set)
     veroeffentlicht = []
 
     def publish(topic, daten):
@@ -179,6 +181,11 @@ def test_unterbrochene_runde_geht_mit_verbrauchten_schritten_weiter(monkeypatch)
         runden.append(z["runden"])
         if z["status"] == "gescheitert":
             break
+        if "wartet" in z:                       # es ruht, bis Kontingent frei ist – ein neuer Anlauf vorher ändert nichts
+            davor = dict(z)
+            g.ziel_verfolgen(k, st)
+            assert mem.get("ziel:t1", geteilt=True) == davor
+            z["wartet"]["bis"] = 0
         antworten[:] = [{"aktion": "suchen", "eingabe": "a"}, None]
     assert z["status"] == "gescheitert" and len(aufrufe) == 3 * g.ZIEL_RUNDEN and runden[:3] == [0, 0, 1]
 
@@ -259,6 +266,7 @@ def test_code_als_block_und_abgeschnitten_gemeldet(monkeypatch):
     aufrufe, antworten, gemeldet = [], [], []
     monkeypatch.setattr(f.lifespace.llm, "chat", lambda msgs, **kw: (aufrufe.append(kw), antworten.pop(0))[1])
     monkeypatch.setattr(f.lifespace.events, "publish", lambda topic, daten: gemeldet.append((topic, daten)))
+    monkeypatch.setattr(f.lifespace.memory, "get", Speicher().get)
     monkeypatch.setattr(f.kg, "zaehle", lambda *a: None)
     code = 'BESCHREIBUNG = "x"\nTEXT = """```"""\n\ndef test():\n    assert TEXT\n'
     antworten.append({"content": '{"name": "zaehler", "verbessern": ""}\n```python\n' + code + '```\n',
@@ -313,6 +321,7 @@ def test_antrieb_wachstum(monkeypatch):
 def test_evolution_misst_neu_und_waehlt_eltern_nur_aus_aktueller_bewertung(monkeypatch, tmp_path):
     evo = lade("evolution")
     speicher = Speicher()
+    speicher.eintraege = lambda prefix, letzte=None, geteilt=False: [(k, speicher.get(k, None, geteilt)) for k in speicher.keys(prefix, geteilt)]
     monkeypatch.setattr(evo.lifespace, "memory", speicher)
     aktuell = {"stil": "Antworte knapp.", "max_schritte": 5, "gedaechtnis_k": 5}
     alt = {"stil": "Resonanz-Loop über drei Zyklen", "max_schritte": 4, "gedaechtnis_k": 4}

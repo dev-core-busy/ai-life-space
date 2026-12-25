@@ -5,8 +5,8 @@ dranbleibt. Der Mensch kann nicht den ganzen Tag vor dem System sitzen. Der Erzi
 aktiven LLM, die der CONTROLLER führt (Skripte können sie weder starten noch beeinflussen):
 
 * Sitzungen nur, wenn eingeschaltet, kein Mensch anwesend ist (der hat immer Vorrang), tagsüber, höchstens
-  ``erzieher_sitzungen_pro_tag`` am Tag, mit Abstand, und nur, solange das LLM-Kontingent der Stunde zu weniger als
-  ``BUDGET_ANTEIL`` verbraucht ist. Je Sitzung höchstens ``erzieher_wechsel`` Nachrichten – keine Ereigniskette.
+  ``erzieher_sitzungen_pro_tag`` am Tag, mit Abstand, und nur, solange das LLM-Kontingent nicht für länger
+  verbraucht ist (ist nur die Stunde ausgeschöpft, wartet er wie alle in der Schlange). Je Sitzung höchstens ``erzieher_wechsel`` Nachrichten – keine Ereigniskette.
 * Er übt an der nächsten offenen Stufe, die eine KI begleiten kann. Wiedererkennen und Fürsorge gehen nur mit dem
   Menschen; Bezug und Perspektive übt er, sie ZÄHLEN aber nur mit dem Menschen (die Metakognition bucht Gespräche mit
   dem Erzieher unter einer eigenen Kategorie). Erinnerungsübungen nutzen echte ältere Gespräche, die danach von der
@@ -26,6 +26,7 @@ from typing import Awaitable, Callable
 from lifespace import kognition
 
 from .geistantwort import BEGINN_S, GeistAntwort
+from .llm import WARTEN_S
 from .store import SHARED, Store
 
 log = logging.getLogger(__name__)
@@ -35,8 +36,9 @@ VON = "erzieher"
 PRUEF_ABSTAND_S = 900
 SITZUNG_ABSTAND_S = 3 * 3600
 STUNDEN = range(7, 22)                 # tagsüber – nachts ruht der Geist
-BUDGET_ANTEIL = 0.5                    # nur, solange weniger als die Hälfte des Stundenkontingents verbraucht ist
 SITZUNGEN_MERKEN = 100
+FORTSETZEN_NACH_S, FORTSETZEN_BIS_S = 600, 12 * 3600     # abgebrochene Sitzung von selbst zu Ende führen
+FORTSETZEN_MAX = 3
 GEUEBT_MAX = 200
 
 # Was der Erzieher je Stufe tun kann – fehlt eine Stufe hier, braucht sie den Menschen selbst.
@@ -141,14 +143,14 @@ class Erziehung:
         return sum(time.strftime("%Y-%m-%d", time.localtime(_zahl(x.get("start")) or 0)) == tag for x in self.sitzungen())
 
     def budget_frei(self) -> bool:
-        lim, use = getattr(self.llm, "limiter", None), None
-        if lim is None:
-            return True
-        use = lim.usage()["hour"]
-        t, r = lim.limits.tokens_per_hour, lim.limits.requests_per_hour
-        return not ((t and use["tokens"] >= t * BUDGET_ANTEIL) or (r and use["requests"] >= r * BUDGET_ANTEIL))
+        """Ist das Kontingent dieser Stunde verbraucht, wartet eine Sitzung in der Schlange (``llm.WARTEN_S``). Aussichtslos ist
+        sie nur, wenn es länger dauert – also beim Tageslimit."""
+        lim = getattr(self.llm, "limiter", None)
+        sperre = lim.sperre() if lim is not None else None
+        return not sperre or sperre["frei_in_s"] <= WARTEN_S
 
-    def grund_gegen_sitzung(self, jetzt: float | None = None, von_hand: bool = False) -> str | None:
+    def grund_gegen_sitzung(self, jetzt: float | None = None, von_hand: bool = False, fortsetzung: bool = False) -> str | None:
+        """``fortsetzung``: Eine abgebrochene Sitzung wird zu Ende geführt – sie zählt nicht noch einmal gegen Tagesgrenze und Abstand."""
         jetzt = jetzt or time.time()
         if self.laeuft:
             return "Es läuft schon eine Sitzung"
@@ -165,12 +167,12 @@ class Erziehung:
                 return "Mensch ist da – er hat Vorrang"
             if time.localtime(jetzt).tm_hour not in STUNDEN:
                 return "Nachtruhe"
-            if self.heute(jetzt) >= self.sitzungen_pro_tag():
+            if not fortsetzung and self.heute(jetzt) >= self.sitzungen_pro_tag():
                 return "Tagesgrenze erreicht"
-            if jetzt - max([_zahl(x.get("start")) or 0 for x in self.sitzungen()] + [0]) < SITZUNG_ABSTAND_S:
+            if not fortsetzung and jetzt - max([_zahl(x.get("start")) or 0 for x in self.sitzungen()] + [0]) < SITZUNG_ABSTAND_S:
                 return "Abstand zur letzten Sitzung"
         if not self.budget_frei():
-            return "LLM-Kontingent dieser Stunde zur Hälfte verbraucht"
+            return "LLM-Kontingent ist für längere Zeit verbraucht"
         return None
 
     def status(self) -> dict:
@@ -190,7 +192,7 @@ class Erziehung:
 
     async def _llm(self, messages: list[dict]) -> str:
         for _ in range(2):                       # denkende Modelle: leere Antwort bei Längenabbruch einmal wiederholen
-            r = await self.llm.chat(messages, max_tokens=8000, wer="Erzieher")
+            r = await self.llm.chat(messages, max_tokens=8000, wer="Erzieher", warten_s=WARTEN_S, rang=6.0)
             text = str(r.get("content") or "")
             if text.strip() or r.get("stop_reason") != "length":
                 return text
@@ -257,6 +259,22 @@ class Erziehung:
             raise ValueError("Sitzung wurde schon wiederholt")
         return alt
 
+    def abgebrochene(self, jetzt: float) -> dict | None:
+        """Die jüngste Sitzung, wenn sie abbrach und von selbst zu Ende geführt werden soll: nach ``FORTSETZEN_NACH_S``, höchstens
+        ``FORTSETZEN_MAX``-mal hintereinander, nur am selben Tag."""
+        alle = self.sitzungen()
+        alt = alle[-1] if alle else None
+        if not alt or not alt.get("abbruch") or alt.get("stufe") not in UEBUNGEN or not alt.get("id"):
+            return None
+        if not FORTSETZEN_NACH_S <= jetzt - (_zahl(alt.get("ende")) or 0) <= FORTSETZEN_BIS_S or (_zahl(alt.get("fortgesetzt")) or 0) >= FORTSETZEN_MAX:
+            return None
+        return alt
+
+    def bisher(self, sid: str) -> str:
+        """Was in der abgebrochenen Sitzung schon gesagt wurde."""
+        return "\n".join(f"{'Du' if n.get('rolle') == VON else 'Geist'}: {str(n.get('text'))[:600]}"
+                         for n in self.store.erziehung_nachrichten(sid)[-8:])
+
     def stufe_von(self, alt: dict) -> tuple[dict, dict | None]:
         """Stufe und Lernauftrag einer früheren Sitzung – die Stufe mit ihrem heutigen Stand."""
         entwicklung = self.store.mem_get(SHARED, "selbst:entwicklung")
@@ -273,7 +291,14 @@ class Erziehung:
                       wiederholen: dict | None = None) -> dict | None:
         """Eine Sitzung; ``wiederholen`` (eine abgebrochene) übt dieselbe Stufe mit demselben Lernauftrag noch einmal."""
         jetzt = time.time()
-        if (grund := self.grund_gegen_sitzung(jetzt, von_hand)):
+        fortsetzung = not von_hand and wiederholen is None and bool(alt := self.abgebrochene(jetzt))
+        if fortsetzung:
+            try:
+                self.stufe_von(alt)
+                wiederholen = alt
+            except RuntimeError:                 # Stufe oder Lernauftrag gibt es nicht mehr: eine gewöhnliche Sitzung
+                fortsetzung = False
+        if (grund := self.grund_gegen_sitzung(jetzt, von_hand, fortsetzung)):
             if von_hand:
                 raise RuntimeError(grund)
             return None
@@ -290,10 +315,14 @@ class Erziehung:
         sid = uuid.uuid4().hex[:10]
         self.laeuft = sid
         lage, geuebt = self.kontext(stufe, auftrag)
+        if wiederholen and (schon := self.bisher(str(wiederholen["id"]))):
+            lage += ("\n\nDiese Sitzung wurde vorhin unterbrochen (Technik, nicht der Geist). Bisher:\n" + schon
+                     + "\nKnüpfe daran an, statt von vorn zu beginnen.")
         verlauf: list[dict] = [{"role": "system", "content": ROLLE + "\n\n" + lage},
                                {"role": "user", "content": "(Die Sitzung beginnt. Schreib deine erste Nachricht an den Geist.)"}]
         eintrag = {"id": sid, "start": jetzt, "stufe": stufe["kennung"], "stufe_name": stufe.get("name"),
                    "von_hand": von_hand, "wechsel": 0, **({"wiederholung_von": wiederholen["id"]} if wiederholen else {}),
+                   **({"fortgesetzt": int(_zahl(wiederholen.get("fortgesetzt")) or 0) + 1} if fortsetzung else {}),
                    **({"auftrag": auftrag["id"]} if stufe["kennung"] == "grundschule" and auftrag else {})}
         abbruch = ""
         try:

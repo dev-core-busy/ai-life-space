@@ -20,6 +20,7 @@ from lifespace import kognition
 
 from .abgleich import ARTEN, NACHGEHOLT_S, RECHTZEITIG_S, Abgleich
 from .geistantwort import BEGINN_S, GeistAntwort
+from .llm import WARTEN_S
 from .privat import Privatschutz, selbstpruefung
 from .store import SHARED, Store
 
@@ -72,7 +73,7 @@ class Verbundpruefung:
         return out[:n]
 
     async def _llm(self, prompt: str):
-        r = await self.llm.chat([{"role": "user", "content": prompt}], max_tokens=8000, wer="Verbund-Prüfung")
+        r = await self.llm.chat([{"role": "user", "content": prompt}], max_tokens=8000, wer="Verbund-Prüfung", warten_s=WARTEN_S, rang=4.5)
         return kognition.json_aus(str(r.get("content") or ""), None)
 
     async def fragen_bilden(self, kandidaten: list[dict]) -> list[dict]:

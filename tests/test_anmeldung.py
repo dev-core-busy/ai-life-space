@@ -152,6 +152,7 @@ def test_bremse_nach_fehlversuchen(web, monkeypatch):
 # --------------------------------------------------------------------------- Gast (nur ansehen, 0.11.44)
 # Alles, was der Gast NICHT darf. Neue Admin-Methode → hier oder in web.LESEN eintragen (bewusste Entscheidung).
 GESPERRT = {
+    "aufgaben.setzen", "aufgaben.streichen", "geist.vertretung_setzen",
     "anmeldung.gast_entfernen", "anmeldung.gast_setzen", "anmeldung.passwort_setzen", "anmeldung.status", "config.set",
     "dialog.loeschen", "events.publish", "freigabe.entscheiden", "geist.aufraeumen", "geist.entwicklung_pruefen",
     "geist.vorgabe_entfernen", "gespraech.berichtigen", "geist.vorgabe_setzen", "geist.vorgaben_pruefen", "geist.vorhaben_wiederholen", "geist.ziel", "git.commit",

@@ -320,6 +320,25 @@ class SandboxManager:
     def log_path(self, name: str) -> Path:
         return self.cfg.log_dir / f"{name}.log"
 
+    LOG_MAX, LOG_REST = 20 * 1024 * 1024, 2 * 1024 * 1024
+
+    def logs_kuerzen(self) -> list[str]:
+        """Zu groß gewordene Skript-Logs auf ihr Ende kürzen (live: 403 MB). Der Rest geht nach ``<name>.log.1``. Die Skripte schreiben mit
+        O_APPEND weiter, ohne dass ihre Datei neu geöffnet werden müsste."""
+        gekuerzt = []
+        for p in self.cfg.log_dir.glob("*.log"):
+            try:
+                if p.is_symlink() or p.stat().st_size <= self.LOG_MAX:
+                    continue
+                with open(p, "r+b") as fh:
+                    fh.seek(-self.LOG_REST, os.SEEK_END)
+                    p.with_suffix(".log.1").write_bytes(fh.read())
+                    fh.truncate(0)
+                gekuerzt.append(p.stem)
+            except OSError as exc:
+                log.warning("Log %s: %s", p.name, exc)
+        return gekuerzt
+
     def _log(self, name: str, text: str):
         self.cfg.log_dir.mkdir(parents=True, exist_ok=True)
         with open(self.log_path(name), "ab") as fh:

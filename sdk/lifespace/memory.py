@@ -34,6 +34,15 @@ def keys(prefix: str = "", *, geteilt: bool = False) -> list[str]:
     return default_client().call("memory.keys", {"prefix": prefix, "geteilt": geteilt})
 
 
+def eintraege(prefix: str, letzte: int | None = None, *, geteilt: bool = False) -> list[tuple[str, Any]]:
+    """Alle ``(Schlüssel, Wert)`` mit diesem Anfang in einem Abruf, nach Schlüssel geordnet; ``letzte``: nur die letzten
+    so vielen. Viel sparsamer als ``keys`` und dann je Schlüssel ``get``."""
+    params = {"prefix": prefix, "geteilt": geteilt}
+    if letzte is not None:
+        params["letzte"] = letzte
+    return [(k, v) for k, v in default_client().call("memory.eintraege", params)]
+
+
 def search(query: str, limit: int = 10, *, geteilt: bool = False, praefix: str = "",
            semantisch: bool = False, verbund: bool = False) -> list[dict]:
     """Stichwortsuche über Schlüssel und Werte: ``[{"key", "value", "treffer"}, …]``, beste zuerst.

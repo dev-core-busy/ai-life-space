@@ -80,10 +80,10 @@ def vorgaben(liste: list[dict]) -> dict:
             "schwach": sum(p < 50 for p in prozente)}
 
 
-def daten(store, *, vorgaben_liste: list[dict], freigaben: int, schulauftraege: int, jetzt: float | None = None) -> dict:
+def daten(store, *, vorgaben_liste: list[dict], freigaben: int, schulauftraege: int, fragen: int = 0, jetzt: float | None = None) -> dict:
     z = ziele(store, jetzt)
     return {"ziele": z, "vorhaben": vorhaben(store), "vorgaben": vorgaben(vorgaben_liste),
-            "offen": {"freigaben": freigaben, "unterbrochen": z["zustand"]["unterbrochen"], "schule": schulauftraege}}
+            "offen": {"freigaben": freigaben, "unterbrochen": z["zustand"]["unterbrochen"], "schule": schulauftraege, "fragen": fragen}}
 
 
 def wiederholen(store, key: str, jetzt: float | None = None) -> dict:

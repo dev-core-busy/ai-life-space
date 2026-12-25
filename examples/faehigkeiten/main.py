@@ -12,6 +12,10 @@ Dienst, der dauerhaft läuft:
   derselbe Weg wie beim Lernen – Syntax, Test in der Probe-Sandbox, ggf. Freigabe durch den Menschen.
 Die Liste der Fähigkeiten steht für andere Module unter ``selbst:faehigkeiten``.
 
+Lernaufträge stehen dauerhaft unter ``lernauftrag:<id>`` (geteilt): Ein Neustart oder ein erschöpftes LLM-Kontingent bricht
+sie nicht ab, sie gehen danach weiter – das wichtigste Ziel zuerst (Prioritätenliste). Bis 0.11.81 standen sie nur im
+Arbeitsspeicher, und jeder Token-Mangel endete als „abgelehnt“.
+
 Kaputte Fähigkeiten werden abgeschaltet: nach ``FEHLER_MAX`` Fehlern bzw. ``LEER_MAX`` leeren Ergebnissen
 in Folge schaltet der Controller sie über ``lifespace.self.retire`` ab (gesichert, nach ``abgeschaltet/``
 verschoben, in der Liste der Selbständerungen sichtbar und zurücknehmbar) – live liefen Ziele sonst Schritt
@@ -19,10 +23,13 @@ um Schritt gegen dieselbe defekte Fähigkeit. Ein brauchbares Ergebnis setzt die
 """
 
 import ast
+import difflib
 import importlib.util
+import inspect
 import queue
 import re
 import threading
+import time
 from pathlib import Path
 
 import lifespace
@@ -39,6 +46,14 @@ CODE_TOKENS = 16000
 CODE_ZEILEN = 150
 CODE_BLOCK = re.compile(r"```(?:python|py)?[ \t]*\n(.*)\n[ \t]*```", re.S)   # gierig: ``` im Code schadet nicht
 auftraege: queue.Queue = queue.Queue()
+LERNEN_OFFEN_MAX = 30       # mehr wartende Lernaufträge nimmt der Dienst nicht an
+NEUSTARTS_MAX = 3           # so oft darf ein Auftrag mitten in der Arbeit abreißen (Neustart), dann gilt er als abgelehnt
+ARCHIV_NACH_S = 3 * 86400   # Erledigtes wandert danach ins Archiv
+PAUSE_LLM_S = 300           # so lange ruht ein Auftrag, dem das LLM fehlte
+
+
+class LLMFehlt(Exception):
+    """Dem Auftrag fehlt nur das LLM: er wartet, statt zu scheitern."""
 
 
 def laden(name: str):
@@ -51,6 +66,14 @@ def laden(name: str):
     return modul
 
 
+def aufruf(modul) -> str:
+    """Argumente von ausfuehren() – ohne sie rät der Geist sie (live die häufigste Ursache für „3 Fehler in Folge“)."""
+    try:
+        return str(inspect.signature(modul.ausfuehren))[:200]
+    except (AttributeError, TypeError, ValueError):
+        return ""
+
+
 def verzeichnis() -> list[dict]:
     out = []
     for p in sorted(SKILLS.glob("*.py")):
@@ -60,7 +83,7 @@ def verzeichnis() -> list[dict]:
             beschreibung = laden(p.stem).BESCHREIBUNG
         except (Exception, KeyboardInterrupt):  # noqa: BLE001 – eine kaputte Fähigkeit (live: numpy-Import brach mit
             continue                           # SIGINT ab) darf nicht alle anderen mitreißen
-        out.append({"name": p.stem, "beschreibung": str(beschreibung)[:200]})
+        out.append({"name": p.stem, "beschreibung": str(beschreibung)[:200], "aufruf": aufruf(laden(p.stem))})
     kg.setze_selbst("faehigkeiten", out)
     return out
 
@@ -126,6 +149,11 @@ def ausfuehren(daten: dict):
         except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 – zählt als Fehler (→ ggf. abgeschaltet)
             ergebnis["fehler"] = f"{type(exc).__name__}: {exc}"[:300]
 
+    if not (SKILLS / f"{name}.py").is_file():
+        aehnlich = difflib.get_close_matches(name, [p.stem for p in SKILLS.glob("*.py") if not p.name.startswith("_")], 5, 0.4)
+        lifespace.events.publish("faehigkeit.ergebnis", {"name": name, "auftrag": daten.get("auftrag"), "fehler":
+                                                         f"Eine Fähigkeit {name!r} gibt es nicht. Ähnlich: {', '.join(aehnlich) or 'keine'}"})
+        return
     t = threading.Thread(target=lauf, daemon=True)
     t.start()
     t.join(AUSFUEHREN_S)
@@ -158,7 +186,8 @@ REGELN = ("Regeln: benannte Argumente mit Standardwerten, Rückgabe als dict; ne
           "mit 'titel', 'url', 'auszug'), lifespace.llm.ask(text), lifespace.memory, alle installierten Python-Pakete "
           "(fehlende installiert lifespace.packages.install('name')). test() prüft die eigene Logik verlässlich OHNE "
           "Netz und LLM (feste Beispieldaten, z. B. die Auswertung einer mitgelieferten HTML- oder JSON-Probe) mit "
-          "mindestens zwei aussagekräftigen assert. ausfuehren() darf höchstens "
+          "mindestens zwei aussagekräftigen assert, und ebenso ohne Gedächtnis, Ereignisse, Lautsprecher, Mikrofon und Kamera (bei der "
+          "Übernahme sind sie nicht da); Dateien nur in einem eigenen tempfile-Ordner. ausfuehren() darf höchstens "
           f"{AUSFUEHREN_S} s brauchen.")
 
 
@@ -189,6 +218,15 @@ def code_anfragen(prompt: str, mit_kopf: bool) -> tuple[dict, str, str]:
     return kopf, "", "keine Antwort mit Quelltext"
 
 
+def asserts(code: str) -> int:
+    """Aussagekräftige assert im test() – gezählt wie in test.py."""
+    try:
+        test_fn = next((n for n in ast.parse(code).body if isinstance(n, ast.FunctionDef) and n.name == "test"), None)
+    except SyntaxError:
+        return 0
+    return sum(isinstance(n, ast.Assert) and not isinstance(n.test, ast.Constant) for n in ast.walk(test_fn)) if test_fn else 0
+
+
 def programmieren(prompt: str, dateien: dict, erlaubt, schritte: int = 24) -> tuple[str, str, str] | None:
     """(Name, Quelltext, Grund) – das LLM schreibt das Modul in der Werkstatt, führt es aus und berichtigt sich, bis
     ``test.py`` besteht. ``None``: geht hier nicht (keine Werkzeugaufrufe, keine Werkstatt) – dann wie früher in einem Zug."""
@@ -204,7 +242,12 @@ def programmieren(prompt: str, dateien: dict, erlaubt, schritte: int = 24) -> tu
         if (grund := erlaubt(name, code)):
             return grund
         zeile = next((z for z in ausgabe.splitlines() if z.split()[1:2] == [f"{name}:"]), "")
-        return "" if zeile.startswith("OK ") else f"test.py meldet: {zeile or 'nichts zu dieser Fähigkeit'}"
+        if not zeile.startswith("OK "):
+            return f"test.py meldet: {zeile or 'nichts zu dieser Fähigkeit'}"
+        # Hier schon verlangen, was die Übernahme verlangt: Live fiel ein Drittel aller fertigen Arbeiten erst dort durch
+        if pfad in dateien and (neu := asserts(code)) <= (alt := asserts(dateien[pfad])):
+            return f"test() hat {neu} assert, die bisherige Fassung {alt}. Behalte die alten und prüfe das neue Verhalten mit mindestens {alt - neu + 1} weiteren."
+        return ""
 
     erg = lifespace.programmierer.arbeite(
         prompt + f"\n\nHalte das Modul knapp (höchstens {CODE_ZEILEN} Zeilen). Probiere ausfuehren() vor der Abgabe auch wirklich "
@@ -225,8 +268,25 @@ def programmieren(prompt: str, dateien: dict, erlaubt, schritte: int = 24) -> tu
     return Path(pfad).stem, code, ""
 
 
+def melden(topic: str, daten: dict):
+    """Ergebnis eines Auftrags: dauerhaft am Lernauftrag und als Ereignis."""
+    key = f"lernauftrag:{daten.get('auftrag')}"
+    a = lifespace.memory.get(key, None, geteilt=True) if daten.get("auftrag") else None
+    if isinstance(a, dict):
+        gelernt = topic == "faehigkeit.gelernt"
+        text = (f"Fähigkeit {daten.get('name')} {'verbessert' if daten.get('verbessert') else 'gelernt'} und geprüft – jetzt mit "
+                f"faehigkeit {{\"name\": \"{daten.get('name')}\"}} ausführen" if gelernt
+                else f"Fehler: Lernen abgelehnt ({str(daten.get('grund') or 'ohne Grund')[:400]})")
+        a.pop("wartet", None)
+        a.update({"status": "gelernt" if gelernt else "abgelehnt", "ergebnis": text, "name": daten.get("name"), "erledigt": kg.jetzt()})
+        lifespace.memory.set(key, a, geteilt=True)
+    lifespace.events.publish(topic, daten)
+
+
 def ablehnen(name: str, beschreibung: str, auftrag: str, grund: str):
-    lifespace.events.publish("faehigkeit.abgelehnt", {"name": name, "beschreibung": beschreibung, "grund": grund,
+    if grund.startswith("LLM nicht verfügbar"):
+        raise LLMFehlt(grund)
+    melden("faehigkeit.abgelehnt", {"name": name, "beschreibung": beschreibung, "grund": grund,
                                                       **({"auftrag": auftrag} if auftrag else {})})
     kg.zaehle("faehigkeiten", "ohne_code")
 
@@ -319,7 +379,7 @@ def lernen(daten: dict):
         ablehnen(name, beschreibung, auftrag, grund)
         return
     if (gleich := doppelt(name, code, vorhanden)):
-        lifespace.events.publish("faehigkeit.abgelehnt", {
+        melden("faehigkeit.abgelehnt", {
             "name": name, "auftrag": auftrag, "beschreibung": beschreibung,
             "grund": f"fast gleich wie die vorhandene Fähigkeit {gleich} – nutze sie oder verbessere sie "
                      f"(faehigkeit_lernen mit verbessern: {gleich})"})
@@ -334,25 +394,28 @@ def einreichen(name: str, code: str, beschreibung: str, aenderung: str, herkunft
     Freigabe) übernehmen."""
     kennung = {"auftrag": auftrag} if auftrag else {}
     if not re.fullmatch(r"[a-z][a-z0-9_]{1,40}", name) or (SKILLS / f"{name}.py").exists() != ersetzen:
-        lifespace.events.publish("faehigkeit.abgelehnt", {"name": name, "beschreibung": beschreibung, **kennung,
-                                                          "grund": "ungültiger oder schon vergebener Name"})
+        melden("faehigkeit.abgelehnt", {"name": name, "beschreibung": beschreibung, **kennung,
+                                        "grund": "ungültiger oder schon vergebener Name"})
         return False
     try:
         ast.parse(code)
     except SyntaxError as exc:
-        lifespace.events.publish("faehigkeit.abgelehnt", {"name": name, **kennung, "grund": f"Syntaxfehler: {exc.msg}"})
+        melden("faehigkeit.abgelehnt", {"name": name, **kennung, "grund": f"Syntaxfehler: {exc.msg}"})
         return False
     erg = lifespace.self.propose_change({f"skills/{name}.py": code}, beschreibung=aenderung)
     if erg["status"].startswith("angenommen"):
         verzeichnis()
         if ersetzen:
             lifespace.memory.set(f"bilanz:{name}", {})      # die verbesserte Fassung beginnt ohne Fehlerbilanz
-        lifespace.events.publish("faehigkeit.gelernt", {"name": name, "beschreibung": beschreibung, **kennung,
-                                                        **({"verbessert": True} if ersetzen else {}),
-                                                        **({"herkunft": herkunft} if herkunft else {})})
+        melden("faehigkeit.gelernt", {"name": name, "beschreibung": beschreibung, **kennung,
+                                      **({"verbessert": True} if ersetzen else {}), **({"herkunft": herkunft} if herkunft else {})})
         kg.zaehle("faehigkeiten", "uebernommen" if herkunft else ("verbessert" if ersetzen else "gelernt"))
         return True
-    lifespace.events.publish("faehigkeit.abgelehnt", {"name": name, **kennung, "grund": erg.get("grund")})
+    grund = str(erg.get("grund") or "")
+    zeile = next((z for z in str(erg.get("test_ausgabe") or "").splitlines() if z.startswith(f"NEIN {name}:")), "")
+    if zeile:                                    # „Messwert nicht besser“ allein sagt nicht, dass ihr eigener Test durchfiel
+        grund = f"Der Test besteht bei der Übernahme nicht: {zeile[:400]}"
+    melden("faehigkeit.abgelehnt", {"name": name, **kennung, "grund": grund})
     kg.zaehle("faehigkeiten", "abgelehnt")
     return False
 
@@ -373,13 +436,100 @@ def uebernehmen(daten: dict):
                  wichtigkeit=6)
 
 
+# --------------------------------------------------------------------------- Dauerhafte Lernaufträge
+neues = threading.Event()               # ein Auftrag ist dazugekommen
+
+
+def lernauftraege() -> list[dict]:
+    return [{"key": k, **a} for k, a in lifespace.memory.eintraege("lernauftrag:", geteilt=True) if isinstance(a, dict)]
+
+
+def annehmen(daten: dict):
+    """Auftrag festhalten – der Geist legt seinen selbst an, andere Skripte schicken nur das Ereignis."""
+    text = str(daten.get("beschreibung") or "").strip()[:800]
+    auftrag = str(daten.get("auftrag") or "")[:40] or kg.neue_id()
+    key = f"lernauftrag:{auftrag}"
+    if not text:
+        return
+    if sum(a.get("status") in ("offen", "in_arbeit") for a in lernauftraege()) > LERNEN_OFFEN_MAX:
+        ablehnen("", text, auftrag, f"es warten schon {LERNEN_OFFEN_MAX} Lernaufträge")
+        return
+    if not isinstance(lifespace.memory.get(key, None, geteilt=True), dict):
+        lifespace.memory.set(key, {"text": text, "verbessern": str(daten.get("verbessern") or "")[:41], "status": "offen",
+                                   "quelle": str(daten.get("quelle") or "skript")[:40], "erstellt": kg.jetzt()}, geteilt=True)
+    neues.set()
+
+
+def naechster() -> dict | None:
+    """Der wichtigste Auftrag, der jetzt weitergehen kann (Reihenfolge der Prioritätenliste, sonst der älteste)."""
+    liste = {a.get("key"): a for a in kg.aufgaben()}
+    bereit = [a for a in lernauftraege() if a.get("status") in ("offen", "in_arbeit") and isinstance(a.get("text"), str)
+              and kg.warten_vorbei(a) and not (liste.get(a["key"]) or {}).get("pausiert")]
+    zahl = lambda v: v if isinstance(v, (int, float)) else 0        # noqa: E731 – fremdbeschreibbar
+    return min(bereit, key=lambda a: (-zahl((liste.get(a["key"]) or {}).get("gewicht")), zahl(a.get("erstellt"))), default=None)
+
+
+def bearbeiten(a: dict):
+    key, auftrag = a["key"], a["key"].split(":", 1)[1]
+    wert = {k: v for k, v in a.items() if k not in ("key", "wartet")}
+    lifespace.memory.set(key, {**wert, "status": "in_arbeit", "zuletzt": kg.jetzt()}, geteilt=True)
+    try:
+        with lifespace.llm.aufgabe(key):
+            lernen({"beschreibung": wert["text"], "verbessern": wert.get("verbessern"), "auftrag": auftrag})
+    except LLMFehlt as exc:
+        lifespace.memory.set(key, {**wert, "status": "offen", "zuletzt": kg.jetzt(), "ergebnis": f"wartet auf das LLM ({str(exc)[:160]})",
+                                   "wartet": kg.warten_auf_llm(PAUSE_LLM_S, str(exc))}, geteilt=True)
+        print(f"Lernauftrag {auftrag} wartet auf das LLM", flush=True)
+        return
+    except Exception as exc:  # noqa: BLE001 – ein Auftrag darf den Dienst nicht beenden, und er soll nicht ewig wiederkehren
+        print(f"Fehler bei lernen: {exc}", flush=True)
+        melden("faehigkeit.abgelehnt", {"name": "", "beschreibung": wert["text"], "auftrag": auftrag, "grund": f"{type(exc).__name__}: {exc}"[:300]})
+        return
+    stand = lifespace.memory.get(key, {}, geteilt=True)
+    if isinstance(stand, dict) and stand.get("status") == "in_arbeit":           # ohne Meldung zurückgekehrt
+        melden("faehigkeit.abgelehnt", {"name": "", "beschreibung": wert["text"], "auftrag": auftrag, "grund": "ohne Ergebnis beendet"})
+
+
+def nach_neustart():
+    """Was mitten in der Arbeit abriss, beginnt von vorn; Erledigtes ins Archiv."""
+    for a in lernauftraege():
+        key = a.pop("key")
+        if a.get("status") == "in_arbeit":
+            a["neustarts"] = (a["neustarts"] if isinstance(a.get("neustarts"), int) else 0) + 1
+            if a["neustarts"] > NEUSTARTS_MAX:
+                melden("faehigkeit.abgelehnt", {"name": "", "beschreibung": a.get("text"), "auftrag": key.split(":", 1)[1],
+                                                "grund": f"{NEUSTARTS_MAX}-mal mitten in der Arbeit abgerissen"})
+            else:
+                lifespace.memory.set(key, {**a, "status": "offen"}, geteilt=True)
+        elif a.get("status") in ("gelernt", "abgelehnt") and isinstance(a.get("erledigt"), (int, float)) \
+                and kg.jetzt() - a["erledigt"] > ARCHIV_NACH_S:
+            lifespace.memory.set(f"archiv:{key}", a, geteilt=True)
+            lifespace.memory.delete(key, geteilt=True)
+
+
+def lerndienst(uebernahmen: queue.Queue):
+    while True:
+        try:
+            while not uebernahmen.empty():
+                uebernehmen(uebernahmen.get())
+            neues.clear()
+            if (a := naechster()):
+                bearbeiten(a)
+            else:
+                neues.wait(60)
+        except Exception as exc:  # noqa: BLE001
+            print(f"Fehler bei lernen: {exc}", flush=True)
+            time.sleep(5)
+
+
 def main():
     verzeichnis()
     daten_von = lambda ev: ev.get("data") if isinstance(ev.get("data"), dict) else {}  # noqa: E731
-    lernauftraege: queue.Queue = queue.Queue()
+    uebernahmen: queue.Queue = queue.Queue()
+    nach_neustart()
     lifespace.events.subscribe("faehigkeit.ausfuehren", lambda ev: auftraege.put(daten_von(ev)))
-    lifespace.events.subscribe("faehigkeit.lernen", lambda ev: lernauftraege.put(daten_von(ev)))
-    lifespace.events.subscribe("faehigkeit.uebernehmen", lambda ev: lernauftraege.put({**daten_von(ev), "_uebernahme": True}))
+    lifespace.events.subscribe("faehigkeit.lernen", lambda ev: annehmen(daten_von(ev)))
+    lifespace.events.subscribe("faehigkeit.uebernehmen", lambda ev: (uebernahmen.put(daten_von(ev)), neues.set()))
 
     def arbeite(q: queue.Queue, fn, art: str):
         while True:
@@ -390,8 +540,7 @@ def main():
                 print(f"Fehler bei {art}: {exc}", flush=True)
 
     # Lernen (Selbstoptimierung mit Test und ggf. Freigabe, Minuten) blockiert das Ausführen nicht
-    threading.Thread(target=arbeite, args=(lernauftraege, lambda d: uebernehmen(d) if d.get("_uebernahme") else lernen(d),
-                                           "lernen"), daemon=True).start()
+    threading.Thread(target=lerndienst, args=(uebernahmen,), daemon=True).start()
     print(f"Fähigkeiten bereit: {[f['name'] for f in kg.selbst('faehigkeiten', [])]}", flush=True)
     arbeite(auftraege, ausfuehren, "ausfuehren")
 

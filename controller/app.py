@@ -36,7 +36,7 @@ from .hardware import (AENDERUNG_SCHWELLE, HardwareError, HardwareHub, bild_aend
                        weckwort_gefunden, weckwort_treffer)
 from .internet import Blocked, InternetError, InternetProxy
 from .ipc import CallContext, RpcError, RpcServer
-from .llm import LLMError, LLMService, RateLimitExceeded
+from .llm import WARTEN_S, LLMAbgeloest, LLMError, LLMService, RateLimitExceeded
 from .mount import MountError, NetworkMount
 from .optimizer import Optimizer, OptimizerError
 from .packages import PackageError, Packages
@@ -46,10 +46,12 @@ from .updater import RESTART_EXIT_CODE, UpdateError, Updater
 from .privat import Privatschutz
 from .werkstatt import Werkstatt, WerkstattFehler
 from .verbundpruefung import Verbundpruefung
+from .vertretung import Vertretung, VertretungFehler
 from .verbund import FAEHIGKEIT_MUSTER, CODE_MAX, Verbund, VerbundFehler, schluessel_erzeugen
 from . import moeglichkeiten as moeglichkeiten_mod
 from .entwicklung import BEZUG_MIN, BEZUG_QUOTE, Entwicklung, bezug
 from .messung import Gespraechsmessung
+from .prioritaeten import Prioritaeten, PrioritaetFehler
 from .oberflaeche import Anordnung
 from .erziehung import Erziehung
 from .oberstufe import Oberstufe
@@ -63,6 +65,7 @@ from .vision import VisionFehler
 
 log = logging.getLogger("controller")
 MOUNT_CHECK_INTERVAL = 5.0
+PROBE_WARTEN_S = 60.0
 # Beim Beenden: so lange dürfen offene Anfragen/Live-Verbindungen bzw. abgebrochene Hintergrundaufgaben noch zu Ende kommen,
 # bevor die Datenbanken schließen. Was dann noch läuft, wird abgebrochen bzw. gemeldet.
 WEB_ENDE_S = 10.0
@@ -104,6 +107,7 @@ class Controller:
         self.git = LifeSpaceGit(cfg.git_dir, cfg.life_space_dir)
         self.store = Store(cfg.data_dir / "lifespace.sqlite")
         self.vorgaben = Vorgaben(self.store)
+        self.prioritaeten = Prioritaeten(self.store, cfg.data_dir)
         self.lernstaende = Lernstaende(self.store, cfg.data_dir / "lernstaende")
         self.approvals = ApprovalManager(cfg.freigabe, publish=lambda t, d: self.events.publish(t, d, von="controller"))
         self.internet = InternetProxy(cfg.internet, cfg.data_dir, self.llm, self.approvals)
@@ -126,7 +130,8 @@ class Controller:
                                          lambda t, d: self.events.publish(t, d, von="controller"))
         self.entwicklung = Entwicklung(self.store, lambda t, d: self.events.publish(t, d, von="controller"),
                                        llm_bereit=lambda: bool(self.llm.cfg.aktiv), ist_pausiert=lambda: bool(self.pause),
-                                       oberstufe_stand=lambda: self.oberstufe.stand())
+                                       oberstufe_stand=lambda: self.oberstufe.stand(),
+                                       vertretung_treu=lambda: bool(self.vertretung.treue()["verlaesslich"]))
         self.erziehung = Erziehung(self.store, lambda t, d: self.events.publish(t, d, von="controller"), self.llm,
                                    aktiv=lambda: bool(self.cfg.geist.erzieher),
                                    sitzungen_pro_tag=lambda: self.cfg.geist.erzieher_sitzungen_pro_tag,
@@ -134,10 +139,15 @@ class Controller:
                                    mensch_da=lambda: self.approvals.anwesend(), ist_pausiert=lambda: bool(self.pause),
                                    erinnerungen=self.entwicklung.fragen_waehlen,
                                    lernauftraege=lambda: self.schule.auftraege(nur_aktiv=True),
-                                   belegt=lambda: bool(self.schule.laeuft))
+                                   belegt=lambda: bool(self.schule.laeuft or self.vertretung.laeuft))
         self.schule = Schule(self.store, lambda t, d: self.events.publish(t, d, von="controller"), self.llm,
                              mensch_da=lambda: self.approvals.anwesend(), ist_pausiert=lambda: bool(self.pause),
-                             belegt=lambda: bool(self.erziehung.laeuft), budget_frei=self.erziehung.budget_frei)
+                             belegt=lambda: bool(self.erziehung.laeuft or self.vertretung.laeuft), budget_frei=self.erziehung.budget_frei)
+        self.vertretung = Vertretung(self.store, lambda t, d: self.events.publish(t, d, von="controller"), self.llm, cfg.data_dir,
+                                     aktiv=lambda: bool(self.cfg.geist.vertretung), sitzungen_pro_tag=lambda: self.cfg.geist.vertretung_pro_tag,
+                                     mensch_da=lambda: self.approvals.anwesend(), ist_pausiert=lambda: bool(self.pause),
+                                     vorgaben=lambda: self.vorgaben.liste(), budget_frei=self.erziehung.budget_frei,
+                                     belegt=lambda: bool(self.erziehung.laeuft or self.schule.laeuft or self.verbundpruefung.laeuft))
         self.oberstufe = Oberstufe(self.store, lambda t, d: self.events.publish(t, d, von="controller"), self.schule,
                                    fetch=lambda url: self.internet.fetch("schule", url),
                                    abgerufen=lambda s, url, seit: self.internet.abgerufen(s, url, seit),
@@ -225,6 +235,7 @@ class Controller:
         self._tasks.append(asyncio.create_task(self.innensicht.schleife(), name="innensicht"))
         self._tasks.append(asyncio.create_task(self.erziehung.schleife(), name="erziehung"))
         self._tasks.append(asyncio.create_task(self.schule.schleife(), name="schule"))
+        self._tasks.append(asyncio.create_task(self.vertretung.schleife(), name="vertretung"))
         self._tasks.append(asyncio.create_task(self.oberstufe.schleife(), name="oberstufe"))
         self._tasks.append(asyncio.create_task(self.einbettung.schleife(), name="einbettung"))
         self._tasks.append(asyncio.create_task(self._nach_abgleich(), name="stimme-vom-verbund"))      # aus der Kopie, auch ohne Partner
@@ -428,8 +439,8 @@ class Controller:
         if event["topic"] == "dialog.eingabe" and event.get("von") == "admin" and not d.get("freigabe_antwort") \
                 and not d.get("leinwand") and self.hardware.lautsprecher.redet():
             await self.hardware.unterbrechen()       # schreibt der Mensch dazwischen, ist das auch ein Einwurf
-        # Erzieher und Schule haben eigene Verläufe (Tabellen erziehung, schule_pruefung) – nie im Dialog
-        intern = bool({"erzieher", "schule"} & {d.get("von"), d.get("an")})
+        # Erzieher, Schule und Vertretung haben eigene Verläufe (Tabellen erziehung, schule_pruefung) – nie im Dialog
+        intern = bool({"erzieher", "schule", "vertretung"} & {d.get("von"), d.get("an")})
         intern = intern or bool(d.get("ansage"))     # Ansagen (ältere Skripte): kein Gespräch, nicht in den Dialog
         if event["topic"] == "dialog.antwort" and not intern and self._vorzulesen(d):
             d["vorgelesen"] = True                   # Lautsprecher an → jede Nachricht an den Menschen ist auch zu hören
@@ -444,6 +455,7 @@ class Controller:
             self.entwicklung.antwort_empfangen(event)
             self.erziehung.antwort_empfangen(event)
             self.schule.antwort_empfangen(event)
+            self.vertretung.antwort_empfangen(event)
             self.verbundpruefung.antwort_empfangen(event)
         if event["topic"] == "dialog.eingabe" and event.get("von") == "admin" and not d.get("freigabe_antwort"):
             self.vorgaben.nachricht_merken(str(d.get("text") or ""))     # Chat der Oberfläche bzw. alsctl
@@ -596,6 +608,15 @@ class Controller:
             await asyncio.to_thread(self.store.spiegel_aufraeumen)
         except Exception:  # noqa: BLE001
             log.exception("Archiv der Partnerkopien aufräumen")
+        try:
+            if gekuerzt := await asyncio.to_thread(self.sandbox.logs_kuerzen):
+                log.info("Zu große Skript-Logs gekürzt: %s", ", ".join(gekuerzt))
+            for _ in range(60):                  # in kleinen Stapeln, mit Pausen: Jeder Aufruf der Skripte schreibt ins selbe Protokoll
+                if not await asyncio.to_thread(self.audit.aufraeumen):
+                    break
+                await asyncio.sleep(0.5)
+        except Exception:  # noqa: BLE001
+            log.exception("Protokolle aufräumen")
 
     # -- Globale Pause --------------------------------------------------------
     def _lade_pause(self) -> dict | None:
@@ -718,7 +739,7 @@ class Controller:
             self._pakete_zeit = jetzt
         innensicht = self.innensicht.status()
         inventar = moeglichkeiten_mod.erstellen(self.hardware.status(), self._scripts_view(),
-                                                getattr(self, "_pakete", []),
+                                                getattr(self, "_pakete", []), llm_sieht=self.llm.sieht(),
                                                 verbund_aktiv=bool(self.cfg.verbund.aktiv), innensicht=innensicht)
         alt = self.store.mem_get(SHARED, moeglichkeiten_mod.SCHLUESSEL)
         if not isinstance(alt, dict) or {**alt, "zeit": 0} != {**inventar, "zeit": 0}:   # nur bei Änderung (Lernstand)
@@ -800,6 +821,7 @@ class Controller:
             "memory.delete": self._mem_delete,
             "memory.erhoehen": self._mem_incr,
             "memory.keys": self._mem_keys,
+            "memory.eintraege": self._mem_eintraege,
             "memory.search": self._mem_search,
             "events.publish": self._ev_publish,
             "events.subscribe": self._ev_subscribe,
@@ -819,6 +841,8 @@ class Controller:
             "werkstatt.schliessen": self._werkstatt(lambda w, ctx, p: w.schliessen(ctx.script, p.get("id"))),
             "geist.grenzen": self._geist_grenzen,
             "geist.vorgabe_melden": self._geist_vorgabe_melden,
+            "geist.aufgaben": self._geist_aufgaben,
+            "geist.aufgabe_ordnen": self._geist_aufgabe_ordnen,
             "schule.abgeben": self._schule_abgeben,
             "web.fetch": self._web_fetch,
             "web.search": self._web_search,
@@ -1093,6 +1117,12 @@ class Controller:
     async def _mem_keys(self, ctx, params):
         return self.store.mem_keys(self._ns(ctx, params), str(params.get("prefix") or ""))
 
+    async def _mem_eintraege(self, ctx, params):
+        letzte = params.get("letzte")
+        if letzte is not None and (isinstance(letzte, bool) or not isinstance(letzte, int)):
+            raise RpcError(protocol.INVALID_PARAMS, "letzte muss eine ganze Zahl sein")
+        return await self._mem_call(self.store.mem_eintraege, self._ns(ctx, params), str(params.get("prefix") or ""), letzte)
+
     async def _mem_search(self, ctx, params):
         """Stichwortsuche (BM25); mit ``semantisch`` zusätzlich nach Bedeutung (Einbettungen, ``einbettung.py``)."""
         ns, query = self._ns(ctx, params), str(params.get("query") or "")
@@ -1253,9 +1283,31 @@ class Controller:
         return {"eigene_ziele_pro_tag": self.cfg.geist.eigene_ziele_pro_tag,
                 "llm_an": self.cfg.llm.aktiv, "internet_an": self.cfg.internet.aktiv,
                 "lautsprecher_an": self.hardware.kann_sprechen(),
+                "geraete": self.hardware.bereit(), "llm_sieht": self.llm.sieht(),
                 "jetzt": self.jetzt(),
                 "name": self.cfg.name, "name_herkunft": self.cfg.name_herkunft, "verbund_an": self.cfg.verbund.aktiv,
                 "partner": [n for n, p in self.cfg.verbund.partner.items() if p.erlaubt]}
+
+    async def _geist_aufgaben(self, ctx, params):
+        return self.prioritaeten.liste()
+
+    async def _geist_aufgabe_ordnen(self, ctx, params):
+        """Ein Skript (der Geist) verschiebt eine Aufgabe. Was der Mensch geordnet hat, nur, während er da ist – also in seinem Auftrag."""
+        key, wie = str(params.get("key") or ""), {}
+        a = self.prioritaeten.finde(key)
+        if a and a["gesetzt"] == "mensch" and not self.approvals.anwesend():
+            raise RpcError(protocol.CONTROLLER_ERROR, "Diese Aufgabe hat dein Mensch selbst eingeordnet")
+        if params.get("zuerst") is True:
+            wie["zuerst"] = True
+        elif params.get("gewicht") is not None:
+            wie["gewicht"] = params["gewicht"]
+        if isinstance(params.get("pausiert"), bool):
+            wie["pausiert"] = params["pausiert"]
+        try:
+            return self.prioritaeten.setzen(key, von="mensch" if self.approvals.anwesend() else ctx.script or "skript",
+                                            grund=str(params.get("grund") or ""), **wie)
+        except PrioritaetFehler as exc:
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
 
     async def _schule_abgeben(self, ctx, params):
         """Facharbeit abgeben (Skript, in der Regel der Geist) – geprüft wird über die Abrufe DIESES Skripts."""
@@ -1422,10 +1474,25 @@ class Controller:
         sofort = vorrang and params.get("sofort") is True       # er wartet jetzt: Hintergrundarbeit tritt zurück
         denken = params.get("denken") if isinstance(params.get("denken"), bool) else None
         kennung = (ctx.conn, ctx.request_id)
-        lauf = asyncio.ensure_future(self.llm.chat(
-            params.get("messages"), params.get("tools"), params.get("max_tokens"), on_delta if stream else None,
-            vorrang=vorrang, wer=ctx.script, denken=denken, sofort=sofort, genau=params.get("genau") is True, skript=True,
-            anteil=self.werkstatt.llm_anteil(ctx.script)))
+        aufgabe, zweck, warten = params.get("aufgabe"), params.get("zweck"), params.get("warten_s")
+        name = str(ctx.script or "").split("@")[0]
+        rang = self.prioritaeten.rang(name, aufgabe, zweck, entwickelt=self.store.herkunft().get(name, {}).get("art") == "selbst")
+        rang += self.werkstatt.rang_zuschlag(name)
+        a = self.prioritaeten.finde(aufgabe) if isinstance(aufgabe, str) else None
+        warten = WARTEN_S if isinstance(warten, bool) or not isinstance(warten, (int, float)) else max(0.0, min(WARTEN_S, float(warten)))
+        if "@probe" in str(ctx.script or ""):                    # Probeläufe haben selbst eine knappe Frist
+            warten = min(warten, PROBE_WARTEN_S)
+
+        async def aufrufen():
+            while True:
+                try:
+                    return await self.llm.chat(
+                        params.get("messages"), params.get("tools"), params.get("max_tokens"), on_delta if stream else None,
+                        vorrang=vorrang, wer=ctx.script, denken=denken, sofort=sofort, genau=params.get("genau") is True, skript=True,
+                        warten_s=warten, rang=rang, was=a["text"][:60] if a else "")
+                except LLMAbgeloest:                             # Einstellung geändert, während er wartete: beim neuen Dienst anstellen
+                    continue
+        lauf = asyncio.ensure_future(aufrufen())
         self._llm_laufend[kennung] = lauf
         try:
             result = await lauf
@@ -1436,7 +1503,7 @@ class Controller:
         except ValueError as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
         except RateLimitExceeded as exc:
-            raise _err(exc, protocol.RATE_LIMITED) from exc
+            raise RpcError(protocol.RATE_LIMITED, str(exc), {"frei_in_s": exc.frei_in_s, "fenster": exc.fenster}) from exc
         except LLMError as exc:
             raise _err(exc, protocol.UPSTREAM_ERROR) from exc
         finally:
@@ -1444,6 +1511,7 @@ class Controller:
             self._llm_abgebrochen.discard(kennung)
         u = result["usage"]
         self.audit.llm_usage(ctx.script, u["input_tokens"], u["output_tokens"])
+        self.werkstatt.gewartet(name, result.get("gewartet_s") or 0.0)
         return result
 
     async def _llm_abbrechen(self, ctx: CallContext, params):
@@ -1495,6 +1563,7 @@ class Controller:
             "geist.entwicklung_pruefen": self._a_entwicklung_pruefen,
             "geist.innensicht": self._a_innensicht,
             "geist.erziehung": self._a_erziehung,
+            "geist.vertretung": self._a_vertretung, "geist.vertretung_setzen": self._a_vertretung_setzen,
             "schule.liste": self._a_schule_liste,
             "schule.setzen": self._a_schule_setzen,
             "schule.entfernen": self._a_schule_entfernen,
@@ -1506,6 +1575,9 @@ class Controller:
             "dashboard.daten": self._a_dashboard,
             "oberflaeche.anordnung_setzen": self._a_anordnung_setzen,
             "geist.ziel": self._a_geist_ziel,
+            "aufgaben.liste": self._a_aufgaben,
+            "aufgaben.setzen": self._a_aufgabe_setzen,
+            "aufgaben.streichen": self._a_aufgabe_streichen,
             "geist.aufraeumen": self._a_geist_cleanup,
             "geist.vorgaben": self._a_vorgaben,
             "geist.vorgabe_setzen": self._a_vorgabe_setzen,
@@ -1637,11 +1709,11 @@ class Controller:
             return "Das System ist pausiert"
         if not self.llm.cfg.aktiv:
             return "Das LLM ist abgeschaltet"
-        if self.erziehung.laeuft or self.schule.laeuft:
+        if self.erziehung.laeuft or self.schule.laeuft or self.vertretung.laeuft:
             return "Der Geist wird gerade unterrichtet oder geprüft"
         if self.approvals.anwesend():
             return "Ein Mensch ist da – er hat Vorrang"
-        return None if self.erziehung.budget_frei() else "Das LLM-Kontingent dieser Stunde ist zur Hälfte verbraucht"
+        return None if self.erziehung.budget_frei() else "Das LLM-Kontingent ist für längere Zeit verbraucht"
 
     async def _a_vb_messung(self, ctx, params):
         """Ziel 2: Stand je Kriterium und die letzten Prüffragen."""
@@ -2134,6 +2206,9 @@ class Controller:
                 "indikatoren_verlauf": g("selbst:indikatoren_verlauf", []),
                 "entwicklung": self._entwicklung_anzeige(), "moeglichkeiten": g("selbst:moeglichkeiten"),
                 "innensicht": self._innensicht_anzeige(), "erziehung": self.erziehung.anzeige(10),
+                "vertretung": self.vertretung.anzeige(10),
+                "schlaf": {"stand": g("selbst:schlaf"), "verlauf": liste("selbst:schlaf_verlauf")[-14:],
+                           "traeume": [t for _, t in self.store.mem_eintraege(SHARED, "traum:", 12) if isinstance(t, dict)]},
                 "zahlen": self._gedaechtnis_zahlen(keys)}
 
     def _entwicklung_anzeige(self) -> dict | None:
@@ -2184,6 +2259,32 @@ class Controller:
             self.erziehung.von_hand(alt)
             await asyncio.sleep(0)
         return self.erziehung.anzeige(int((params or {}).get("n") or 20))
+
+    async def _a_vertretung(self, ctx, params):
+        """Vertretung des Menschen: Stand, Fragen an dich, Gespräche; ``starten``/``wiederholen`` beginnt jetzt eines (im Hintergrund)."""
+        p = params or {}
+        if p.get("starten") or p.get("wiederholen"):
+            if (grund := self.vertretung.grund_gegen_sitzung(von_hand=True)):
+                raise RpcError(protocol.CONTROLLER_ERROR, grund)
+            try:
+                self.vertretung.von_hand(str(p["wiederholen"]) if p.get("wiederholen") else None)
+            except VertretungFehler as exc:
+                raise RpcError(protocol.INVALID_PARAMS, str(exc)) from exc
+            await asyncio.sleep(0)
+        return self.vertretung.anzeige(int(p.get("n") or 20))
+
+    async def _a_vertretung_setzen(self, ctx, params):
+        """Nur der Mensch: ``frage`` + ``text`` beantwortet eine offene Frage (geht als seine Nachricht an den Geist; leerer Text
+        verwirft sie), ``sitzung`` + ``ts`` + ``so`` berichtigt eine Nachricht der Vertretung (leer: passte zu mir)."""
+        try:
+            if params.get("frage"):
+                r = await self.vertretung.frage_beantworten(str(params["frage"]), params.get("text"))
+                if r["text"]:
+                    await self._a_events_publish(ctx, {"topic": "dialog.eingabe", "data": {"text": r["text"], "von": "mensch"}})
+                return {"gesendet": bool(r["text"])}
+            return self.vertretung.berichtigen(str(params.get("sitzung") or ""), params.get("ts"), params.get("so"))
+        except VertretungFehler as exc:
+            raise RpcError(protocol.INVALID_PARAMS, str(exc)) from exc
 
     async def _a_schule_liste(self, ctx, params):
         """Lernaufträge mit Prüfungen (Fragen, Musterlösungen, Antworten, Urteile) und Stand der Prüfungen."""
@@ -2270,7 +2371,7 @@ class Controller:
                 "aufmerksamkeit": g("selbst:aufmerksamkeit"), "metakognition": g("selbst:metakognition"),
                 "vorhersage": g("selbst:vorhersage"), "zahlen": self._gedaechtnis_zahlen(self.store.mem_keys(SHARED)),
                 "uebersicht": uebersicht.daten(self.store, vorgaben_liste=self.vorgaben.liste(),
-                                               freigaben=len(self.approvals.pending()),
+                                               freigaben=len(self.approvals.pending()), fragen=len(self.vertretung.offene_fragen()),
                                                schulauftraege=len(self.schule.auftraege(nur_aktiv=True)))}
 
     async def _a_anordnung_setzen(self, ctx, params):
@@ -2332,8 +2433,43 @@ class Controller:
         self.store.mem_set(SHARED, key, {"text": text[:1000], "kategorie": str(params.get("kategorie") or "vorgabe"),
                                          "status": "offen", "erstellt": time.time(), "quelle": "mensch",
                                          "ergebnis": None})
-        await self.events.publish("ziel.neu", {"key": key, "text": text}, von="admin")
+        if params.get("zuerst") is True:
+            self.prioritaeten.setzen(key, zuerst=True)
+        await self._aufgabe_melden(key)
         return {"key": key}
+
+    async def _aufgabe_melden(self, key: str):
+        """Der Geist soll sich die Aufgabe gleich ansehen – es sei denn, sie ruht oder wartet auf etwas."""
+        a = self.prioritaeten.finde(key)
+        ziel = (a.get("ziel") or (a["key"] if a["art"] == "ziel" else None)) if a else None
+        if ziel and not a["pausiert"] and not (a["wartet"] and a["wartet"]["bis"] > time.time()):
+            await self.events.publish("ziel.neu", {"key": ziel, "text": a["text"], "gewicht": a["gewicht"]}, von="admin")
+
+    async def _a_aufgaben(self, ctx, params):
+        """Prioritätenliste und was gerade vor dem LLM-Kontingent wartet."""
+        st = self.llm.status()
+        return {"aufgaben": self.prioritaeten.liste(), "jetzt": time.time(),
+                "llm": {k: st.get(k) for k in ("schlange", "sperre", "eingeschaltet", "gewartet")}}
+
+    async def _a_aufgabe_setzen(self, ctx, params):
+        wie = {k: params[k] for k in ("gewicht", "vor", "nach", "pausiert") if params.get(k) is not None}
+        wie.update({k: True for k in ("zuerst", "automatisch") if params.get(k) is True})
+        if not wie:
+            raise RpcError(protocol.INVALID_PARAMS, "nichts zu ändern (zuerst, vor, nach, gewicht, automatisch oder pausiert)")
+        key = str(params.get("key") or "")
+        try:
+            r = self.prioritaeten.setzen(key, von="mensch", grund=str(params.get("grund") or ""), **wie)
+        except PrioritaetFehler as exc:
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
+        if wie.get("zuerst") or wie.get("pausiert") is False:
+            await self._aufgabe_melden(key)
+        return r
+
+    async def _a_aufgabe_streichen(self, ctx, params):
+        try:
+            return self.prioritaeten.streichen(str(params.get("key") or ""))
+        except PrioritaetFehler as exc:
+            raise _err(exc, protocol.INVALID_PARAMS) from exc
 
     async def _a_vorgaben(self, ctx, params):
         return self.vorgaben.liste(str(params.get("suche") or "")[:200])
@@ -2702,6 +2838,7 @@ class Controller:
             self.llm = LLMService(new_llm, new_fb)
             self.llm.limiter._events = old_llm.limiter._events  # Verbrauch bleibt erhalten
             self.llm.nutzung = old_llm.nutzung                   # laufende Aufrufe bleiben sichtbar und gezählt
+            old_llm.abgeloest = True                             # wer noch wartet, stellt sich beim neuen an
 
             async def spaeter_schliessen():
                 try:
@@ -2711,7 +2848,7 @@ class Controller:
             self._tasks.append(asyncio.create_task(spaeter_schliessen(), name="alten-llm-dienst-schliessen"))
         self.cfg.llm = new_llm
         self.cfg.llm_fallback = new_fb
-        self.internet.llm = self.erziehung.llm = self.schule.llm = self.verbundpruefung.llm = self.llm   # nie den alten Dienst behalten
+        self.internet.llm = self.erziehung.llm = self.vertretung.llm = self.schule.llm = self.verbundpruefung.llm = self.llm   # nie den alten Dienst behalten
         listen_neu = list(new_inet.blocklisten) != list(self.cfg.internet.blocklisten)
         eingeschaltet = new_inet.aktiv and not self.cfg.internet.aktiv
         self.cfg.internet = new_inet

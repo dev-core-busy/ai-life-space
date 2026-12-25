@@ -1,6 +1,6 @@
 einstiegspunkt: main.py
 ziel: Bibliothek geprüfter Fähigkeiten (Python-Funktionen) aufbauen und ausführen
-messwert: Fähigkeiten, deren Test besteht (je 1), plus 0,01 je aussagekräftiger Prüfung (höchstens 20 je Fähigkeit)
+messwert: Fähigkeiten, deren Test besteht (je 1), plus 0,01 je aussagekräftiger Prüfung (ab der 21. je 0,001, höchstens 200 je Fähigkeit)
 autostart: true
 neustart: immer
 test: test.py

@@ -94,6 +94,9 @@ STUFEN: tuple[Stufe, ...] = (
 )
 
 
+MIT_VERTRETUNG = ("bezug", "perspektive", "fuersorge")      # Stufen, die sich vorläufig auch mit der Vertretung zeigen
+
+
 def _zahl(v) -> float | None:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
@@ -102,13 +105,13 @@ def _obj(v) -> dict:
     return v if isinstance(v, dict) else {}
 
 
-def dialog_proben_sammeln(alt: list, kalibrierung: dict) -> list[dict]:
+def dialog_proben_sammeln(alt: list, kalibrierung: dict, quelle: str = "dialog") -> list[dict]:
     """Gewissheit vor einer Antwort und die Reaktion des Menschen – aus dem Fenster der Kalibrierung (100 Proben,
     meist Selbstprüfungen) über die Zeit gesammelt, damit genug Gesprächsproben zusammenkommen."""
     proben = [p for p in (alt if isinstance(alt, list) else []) if isinstance(p, dict)]
     bekannt = {(p.get("t"), p.get("k"), p.get("ok")) for p in proben}
     for p in _obj(kalibrierung).get("proben") or []:
-        if not isinstance(p, dict) or p.get("q") != "dialog":
+        if not isinstance(p, dict) or p.get("q") != quelle:
             continue
         k, ok, t = _zahl(p.get("k")), p.get("ok"), _zahl(p.get("t"))
         if k is None or ok not in (0, 1) or t is None or (t, k, ok) in bekannt:
@@ -197,12 +200,14 @@ def bewerten(daten: dict) -> list[dict]:
 
 class Entwicklung:
     def __init__(self, store: Store, publish: Callable, llm_bereit: Callable[[], bool],
-                 ist_pausiert: Callable[[], bool], oberstufe_stand: Callable[[], dict] | None = None):
+                 ist_pausiert: Callable[[], bool], oberstufe_stand: Callable[[], dict] | None = None,
+                 vertretung_treu: Callable[[], bool] = lambda: False):
         self.store, self.publish = store, publish
         self.llm_bereit, self.ist_pausiert = llm_bereit, ist_pausiert
         self._warten = GeistAntwort("pruefstand")
         self.fehler = ""
         self.oberstufe_stand = oberstufe_stand or (lambda: {})
+        self.vertretung_treu = vertretung_treu
 
     # -- Daten ---------------------------------------------------------------
     def _get(self, key: str, standard=None):
@@ -218,6 +223,8 @@ class Entwicklung:
         return {"vorhersage": self._get("selbst:vorhersage", {}), "gesichter": gesichter,
                 "dialog_proben": dialog_proben_sammeln(_obj(zustand.get("intern")).get("dialog_proben"),
                                                        self._get("metrik:metakognition", {})),
+                "vertretung_proben": dialog_proben_sammeln(_obj(zustand.get("intern")).get("vertretung_proben"),
+                                                           self._get("metrik:metakognition", {}), "dialog:vertretung"),
                 "erinnerungen": _obj(zustand.get("intern")).get("erinnerungen") or [],
                 "koennen": self._get("selbst:koennen", []) if isinstance(self._get("selbst:koennen", []), list) else [],
                 "ziele": [z for z in ziele if isinstance(z, dict)],
@@ -229,19 +236,32 @@ class Entwicklung:
         alt = self.zustand()
         daten = self.daten(alt)
         stufen = bewerten(daten)
+        # Was nur an meinem Menschen gemessen wird und an seiner Zeit hängt, zeigt sich vorläufig auch mit seiner Vertretung –
+        # getrennt ausgewiesen, und nur, solange sie ihn nachweislich trifft (Treue über der Grundrate).
+        ersatz = {s["kennung"]: s for s in bewerten({**daten, "dialog_proben": daten["vertretung_proben"], "ziele": [
+            {**z, "quelle": "mensch"} for z in daten["ziele"] if z.get("quelle") in ("mensch", "vertretung")]})}
+        treu = self.vertretung_treu()
+        for s in stufen:
+            if s["kennung"] in MIT_VERTRETUNG and not s["bestanden"] and (daten["vertretung_proben"] or s["kennung"] == "fuersorge"):
+                s["vertretung"] = {"stand": ersatz[s["kennung"]]["stand"], "vorlaeufig": bool(treu and ersatz[s["kennung"]]["bestanden"])}
+        vorlaeufig = 0
+        for s in stufen:
+            if not (s["bestanden"] or _obj(s.get("vertretung")).get("vorlaeufig")):
+                break
+            vorlaeufig += 1
         erreicht = 0
         for s in stufen:                         # Stufe = durchgehend bestandene Stufen von unten
             if not s["bestanden"]:
                 break
             erreicht += 1
         offen = next((s for s in stufen if not s["bestanden"]), None)
-        intern = {**_obj(alt.get("intern")), "dialog_proben": daten["dialog_proben"]}
+        intern = {**_obj(alt.get("intern")), "dialog_proben": daten["dialog_proben"], "vertretung_proben": daten["vertretung_proben"]}
         verlauf = [v for v in (alt.get("verlauf") if isinstance(alt.get("verlauf"), list) else []) if isinstance(v, dict)]
         bestanden = [s["kennung"] for s in stufen if s["bestanden"]]
         if not verlauf or verlauf[-1].get("bestanden") != bestanden:
             verlauf = (verlauf + [{"zeit": time.time(), "bestanden": bestanden}])[-100:]
         neu = {"zeit": time.time(), "stufe": erreicht, "stufe_name": STUFEN[erreicht - 1].name if erreicht else None,
-               "von": len(STUFEN), "stufen": stufen, "naechste": offen, "verlauf": verlauf, "intern": intern,
+               "stufe_vorlaeufig": vorlaeufig, "von": len(STUFEN), "stufen": stufen, "naechste": offen, "verlauf": verlauf, "intern": intern,
                "einladung_zeit": alt.get("einladung_zeit")}
         if {k: v for k, v in neu.items() if k != "zeit"} != {k: v for k, v in alt.items() if k != "zeit"}:
             self.store.mem_set(SHARED, SCHLUESSEL, neu)    # nur bei Änderung – jeder Schreibvorgang ändert den Lernstand

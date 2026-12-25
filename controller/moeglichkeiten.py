@@ -66,12 +66,17 @@ def _verfuegbar(hw: dict, verbund_aktiv: bool) -> dict[str, bool]:
 
 
 def erstellen(hw: dict, skripte: list[dict], pakete: list[str], *, verbund_aktiv: bool = False,
-              innensicht: dict | None = None) -> dict:
+              innensicht: dict | None = None, llm_sieht: bool | None = None) -> dict:
     """Inventar aus dem Zustand des Controllers. ``skripte``: Einträge aus ``_scripts_view``."""
     frei = _verfuegbar(hw, verbund_aktiv)
     frei["wiedererkennen"] = frei["bildanalyse"] and any(
         isinstance(s, dict) and s.get("name") == "anwesenheit" and s.get("running") for s in skripte)
     angebot = [{"kennung": k, "was": was, "wie": wie, "verfuegbar": frei.get(k, True)} for k, was, wie in ANGEBOT]
+    if llm_sieht is False:                 # live: Das Modell kann keine Bilder – jedes Ziel mit bild_ansehen scheiterte erst beim Versuch
+        for a in angebot:
+            if a["kennung"] == "llm":
+                a.update(was="Denken und Sprache über das eine aktive LLM. Bilder kann dieses Modell NICHT ansehen",
+                         wie="lifespace.llm.chat(...); für Kamerabilder stattdessen lifespace.vision.analysieren()")
     if innensicht and innensicht.get("aktiv"):
         angebot.append({"kennung": "innensicht", "verfuegbar": bool(innensicht.get("bereit")),
                         "was": "Innensicht-Kern: kleines eigenes Sprachmodell, dessen Aktivierungen gemessen werden "

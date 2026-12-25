@@ -22,7 +22,9 @@ import re
 import ssl
 import time
 from collections import deque
+from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
 import httpx
@@ -68,7 +70,15 @@ class LLMError(Exception):
 
 
 class RateLimitExceeded(LLMError):
-    pass
+    """Kontingent erschöpft. ``frei_in_s``: So lange dauert es noch (geschätzt), ``fenster``: welches Zeitfenster."""
+
+    def __init__(self, message: str, frei_in_s: float | None = None, fenster: str = ""):
+        super().__init__(message)
+        self.frei_in_s, self.fenster = frei_in_s, fenster
+
+
+class LLMAbgeloest(LLMError):
+    """Die Konfiguration wurde geändert, während dieser Aufruf in der Schlange stand: beim neuen Dienst noch einmal anstellen."""
 
 
 def is_unsupported_param_error(text: str) -> bool:
@@ -93,12 +103,41 @@ VORTRITT_MAX_S = 120.0        # so lange wartet Hintergrundarbeit höchstens
 VERDRAENGEN_MAX = 3           # so oft wird derselbe Aufruf höchstens angehalten – danach läuft er durch
 
 
+# Ist das Kontingent erschöpft, WARTET Hintergrundarbeit in einer Schlange, statt mit einem Fehler abzubrechen. Live brachen in
+# zwei Tagen 4761 Aufrufe ab; mit ihnen gingen halbfertige Ziele, Lernaufträge und Vorhaben verloren, und wer am schnellsten
+# wiederholte, bekam das nächste freie Kontingent (nicht, wer das Wichtigste vorhatte).
+WARTEN_S = 1800.0             # so lange wartet ein Skript höchstens in der Schlange
+SCHLANGE_TAKT_S = 2.0
+RANG_STANDARD = 4.0           # 0 (unwichtig) … 10 (zuerst) – den Rang bestimmt der Controller (prioritaeten.py)
+ALTERUNG_S = 120.0            # je so lange gewartet: ein Rang höher – auch Unwichtiges kommt irgendwann dran
+ANTEIL_ABZUG = 4.0            # wer die letzte Stunde allein verbraucht hat, rutscht so viele Ränge ab
+AUSGABE_SCHAETZUNG = 1500     # Tokens je Antwort, solange nichts gemessen ist
+BILD_TOKENS = 1000
+KEINE_BILDER = "Das Sprachmodell versteht derzeit keine Bilder"
+BILDER_SPERRE_S = 6 * 3600.0  # so lange wird ein LLM, das keine Bilder annimmt, nicht wieder mit einem gefragt
+_KEINE_BILDER = re.compile(r"at most 0 image|not a multimodal|does not support (?:image|vision)|image input is not supported"
+                           r"|no endpoints found that support image", re.I)
+
+
+def hat_bilder(messages) -> bool:
+    return any(isinstance(m.get("content"), list) and any(isinstance(p, dict) and p.get("type") == "image" for p in m["content"])
+               for m in messages if isinstance(m, dict))
+
+
+def tokens_schaetzen(messages) -> int:
+    """Grobe Schätzung der Eingabe (rund vier Zeichen je Token) – für die Reservierung vor dem Aufruf."""
+    zeichen = sum(len(parts_to_text(m.get("content"))) + len(str(m.get("tool_calls") or "")) for m in messages)
+    bilder = sum(sum(1 for p in m["content"] if isinstance(p, dict) and p.get("type") == "image")
+                 for m in messages if isinstance(m.get("content"), list))
+    return zeichen // 4 + bilder * BILD_TOKENS
+
+
 class RateLimiter:
     WINDOWS = {"minute": 60, "hour": 3600, "day": 86400}
 
     def __init__(self, limits: LLMLimits):
         self.limits = limits
-        self._events: deque[list] = deque()  # [Zeit, Tokens] – Liste, damit Reservierungen nachgetragen werden
+        self._events: deque[list] = deque()  # [Zeit, Tokens, wer] – Liste, damit Reservierungen nachgetragen werden
 
     def _prune(self, now: float):
         while self._events and now - self._events[0][0] > 86400:
@@ -109,7 +148,7 @@ class RateLimiter:
         self._prune(now)
         out = {}
         for name, secs in self.WINDOWS.items():
-            recent = [t for ts, t in self._events if now - ts <= secs]
+            recent = [e[1] for e in self._events if now - e[0] <= secs]
             out[name] = {"requests": len(recent), "tokens": sum(recent)}
         return out
 
@@ -132,6 +171,15 @@ class RateLimiter:
             if tok_limit and usage[name]["tokens"] >= tok_limit * anteil:
                 raise RateLimitExceeded(f"Token-Limit pro {name} erreicht ({tok_limit}){zusatz}")
 
+    def anteile(self, secs: float = 3600.0) -> dict[str, float]:
+        """Wer hat wie viel des Verbrauchs der letzten Stunde (0–1)?"""
+        now, je = time.time(), {}
+        for e in self._events:
+            if now - e[0] <= secs and len(e) > 2 and e[2]:
+                je[e[2]] = je.get(e[2], 0) + e[1]
+        gesamt = sum(e[1] for e in self._events if now - e[0] <= secs)
+        return {w: t / gesamt for w, t in je.items()} if gesamt else {}
+
     def record(self, tokens: int):
         self._events.append([time.time(), tokens])
 
@@ -142,7 +190,7 @@ class RateLimiter:
         self._prune(now)
         treffer = None
         for name, secs in self.WINDOWS.items():
-            im_fenster = [(ts, t) for ts, t in self._events if now - ts <= secs]
+            im_fenster = [e for e in self._events if now - e[0] <= secs]
             for art, grenze, wert in (("requests", getattr(self.limits, f"requests_per_{name}"), lambda e: 1),
                                       ("tokens", getattr(self.limits, f"tokens_per_{name}"), lambda e: e[1])):
                 if not grenze:
@@ -162,11 +210,11 @@ class RateLimiter:
                     treffer = eintrag
         return treffer
 
-    def reservieren(self, vorrang: bool = False, anteil: float | None = None) -> list:
-        """Prüfen UND sofort verbuchen (Tokens werden nach dem Aufruf nachgetragen): gleichzeitige
+    def reservieren(self, vorrang: bool = False, anteil: float | None = None, tokens: int = 0, wer: str = "") -> list:
+        """Prüfen UND sofort verbuchen (``tokens`` geschätzt, nach dem Aufruf berichtigt): gleichzeitige
         Aufrufe können die Limits so nicht gemeinsam überschreiten."""
         self.check(vorrang, anteil)
-        eintrag = [time.time(), 0]
+        eintrag = [time.time(), tokens, wer]
         self._events.append(eintrag)
         return eintrag
 
@@ -430,6 +478,7 @@ class LLMBackend:
         self.last_error = ""
         self._ohne_vorlage = False            # Server kennt chat_template_kwargs nicht (einmal abgelehnt)
         self._nur_vorlage = False             # Server kennt es, lehnt aber die Denktiefe „minimal“ daneben ab
+        self._ohne_bilder: tuple[str, float] | None = None    # (Modell, bis): nimmt keine Bilder an (einmal abgelehnt)
 
     def status(self) -> dict:
         c = self.cfg
@@ -439,7 +488,11 @@ class LLMBackend:
                 "api_key_set": bool(c.api_key), "reasoning_effort": c.reasoning_effort,
                 "temperature": c.temperature, "prompt_tool_calling": c.prompt_tool_calling,
                 "max_tokens": c.max_tokens, "timeout": c.timeout, "cert_pinned": bool(c.cert_file),
-                "letzter_fehler": self.last_error}
+                "bilder": self.sieht(), "letzter_fehler": self.last_error}
+
+    def sieht(self) -> bool:
+        """Nimmt dieses LLM Bilder an? Erst nach einer Absage steht fest, dass nicht (dann für ``BILDER_SPERRE_S``)."""
+        return not (self._ohne_bilder and self._ohne_bilder[0] == self.model and time.time() < self._ohne_bilder[1])
 
     # -- Modelle --------------------------------------------------------------
     def _base_url(self) -> str:
@@ -537,10 +590,16 @@ class LLMBackend:
                 result = await self._chat_fake(messages, on_delta)
             else:
                 await self.resolve_model()
+                if not self.sieht() and hat_bilder(messages):
+                    # Live: 900 aussichtslose Anfragen in zwei Tagen, jede mit einem ganzen Bild
+                    raise LLMError(f"{KEINE_BILDER} (Modell {self.model})", 400)
                 call = self._chat_anthropic if provider == "anthropic" else self._chat_openai
                 result = await self._with_retry(lambda st: call(messages, tools, max_tokens, on_delta, st, denken), state)
         except LLMError as exc:
             self.last_error = str(exc)[:300]
+            if exc.status in (400, 404, 422) and hat_bilder(messages) and _KEINE_BILDER.search(str(exc)):
+                self._ohne_bilder = (self.model, time.time() + BILDER_SPERRE_S)
+                raise LLMError(f"{KEINE_BILDER} (Modell {self.model})", exc.status) from exc
             raise
         self.last_error = ""
         result["llm"] = self.rolle
@@ -776,6 +835,19 @@ class LLMBackend:
 FALLBACK_COOLDOWN = 60.0      # so lange nach einem Ausfall direkt das Fallback nehmen
 
 
+@dataclass(eq=False)
+class Wartend:
+    """Ein Aufruf in der Schlange vor dem erschöpften Kontingent."""
+    wer: str
+    rang: float
+    anteil: float | None
+    tokens: int
+    was: str = ""
+    seit: float = field(default_factory=time.monotonic)
+    frei: asyncio.Event = field(default_factory=asyncio.Event)
+    reservierung: list | None = None
+
+
 class LLMService:
     """Das LLM des Systems: Default-Konfiguration, bei Nichterreichbarkeit das Fallback.
 
@@ -796,6 +868,11 @@ class LLMService:
         self._engpass_bis = 0.0
         self._hintergrund: dict[asyncio.Task, dict] = {}     # laufende Hintergrundaufrufe → Zustand
         self._verdraengt: set[asyncio.Task] = set()
+        self._schlange: list[Wartend] = []                   # wartet auf Kontingent
+        self._verteilt_am = 0.0
+        self._ausgabe: dict[str, float] = {}                 # wer → übliche Tokens je Antwort (gleitend)
+        self.abgeloest = False                               # Konfiguration geändert: neuer Dienst übernimmt
+        self.gewartet = {"aufrufe": 0, "sekunden": 0.0, "aufgegeben": 0}
 
     def status(self) -> dict:
         d = self.default.status()
@@ -809,7 +886,81 @@ class LLMService:
                 "fallback": self.fallback.status() if self.fallback else None,
                 "usage": self.limiter.usage(),
                 "limits": self.limiter.grenzen(), "hintergrund_anteil": HINTERGRUND_ANTEIL,
-                "sperre": self.limiter.sperre()}
+                "sperre": self.limiter.sperre(), "schlange": self.schlange(), "gewartet": dict(self.gewartet)}
+
+    def sieht(self) -> bool:
+        """Kann das gerade benutzte LLM Bilder ansehen?"""
+        return self._order()[0].sieht()
+
+    # -- Schlange vor dem Kontingent ------------------------------------------
+    def schlange(self) -> list[dict]:
+        """Wer wartet gerade auf Kontingent, in der Reihenfolge, in der es weitergeht."""
+        jetzt = time.monotonic()
+        return [{"wer": e.wer, "was": e.was, "rang": round(e.rang, 1), "wartet_s": round(jetzt - e.seit)} for e in self._geordnet()[:20]]
+
+    def _geordnet(self) -> list[Wartend]:
+        """Rang + Wartezeit − eigener Verbrauch: Wichtiges zuerst, aber niemand verhungert und keiner nimmt alles."""
+        jetzt, anteile = time.monotonic(), self.limiter.anteile()
+        return sorted((e for e in self._schlange if e.reservierung is None),
+                      key=lambda e: (-(e.rang + (jetzt - e.seit) / ALTERUNG_S - ANTEIL_ABZUG * anteile.get(e.wer, 0.0)), e.seit))
+
+    def _verteilen(self):
+        """Gibt frei, was die Limits gerade hergeben – jeder Aufruf mit seiner geschätzten Größe verbucht, sonst liefen nach
+        einer Sperre alle auf einmal los und die nächste wäre länger."""
+        self._verteilt_am = time.monotonic()
+        voll: float | None = None                            # bei diesem Anteil ist kein Platz mehr
+        for e in self._geordnet():
+            anteil = HINTERGRUND_ANTEIL if e.anteil is None else e.anteil
+            if voll is not None and anteil <= voll:
+                continue
+            try:
+                e.reservierung = self.limiter.reservieren(False, e.anteil, e.tokens, e.wer)
+            except RateLimitExceeded:
+                voll = anteil
+                continue
+            e.frei.set()
+
+    async def _zulassen(self, messages, max_tokens, vorrang: bool, anteil, wer: str, rang: float, warten_s: float, was: str) -> list:
+        ausgabe = min(self._ausgabe.get(wer, AUSGABE_SCHAETZUNG), max_tokens or 1e9)
+        tokens = int(tokens_schaetzen(messages) + ausgabe)
+        if vorrang or warten_s <= 0:
+            return self.limiter.reservieren(vorrang, anteil, tokens, wer)
+        e = Wartend(wer, rang, anteil, tokens, was)
+        self._schlange.append(e)
+        ende, geprueft = e.seit + warten_s, 0.0
+        try:
+            self._verteilen()
+            while e.reservierung is None:
+                if self.abgeloest:
+                    raise LLMAbgeloest("LLM-Konfiguration geändert")
+                jetzt = time.monotonic()
+                if jetzt >= ende or jetzt - geprueft > 30:
+                    geprueft = jetzt
+                    sperre = self.limiter.sperre(HINTERGRUND_ANTEIL if anteil is None else anteil) or {}
+                    frei_in = sperre.get("frei_in_s", 0)
+                    if jetzt >= ende or frei_in > ende - jetzt:     # z. B. Tageslimit: Warten hilft hier nicht mehr
+                        self.gewartet["aufgegeben"] += 1
+                        try:
+                            self.limiter.check(vorrang, anteil)
+                            text = "Kontingent des LLM ausgelastet, andere waren vorher dran"
+                        except RateLimitExceeded as exc:
+                            text = str(exc)
+                        raise RateLimitExceeded(text, frei_in, sperre.get("fenster", ""))
+                try:
+                    await asyncio.wait_for(e.frei.wait(), max(0.01, min(ende - jetzt, SCHLANGE_TAKT_S)))
+                except asyncio.TimeoutError:
+                    if time.monotonic() - self._verteilt_am >= SCHLANGE_TAKT_S / 2:
+                        self._verteilen()
+            if (dauer := time.monotonic() - e.seit) > 0.5:
+                self.gewartet["aufrufe"] += 1
+                self.gewartet["sekunden"] = round(self.gewartet["sekunden"] + dauer, 1)
+            return e.reservierung
+        except asyncio.CancelledError:
+            if e.reservierung is not None:
+                e.reservierung[1] = 0                        # freigegeben, aber niemand ruft mehr auf
+            raise
+        finally:
+            self._schlange.remove(e)
 
     def _order(self) -> list[LLMBackend]:
         if not self.fallback:
@@ -821,26 +972,44 @@ class LLMService:
     async def chat(self, messages, tools=None, max_tokens=None, on_delta: OnDelta = None, *,
                    vorrang: bool = False, wer: str | None = None, denken: bool | None = None,
                    sofort: bool = False, anteil: float | None = None, genau: bool = False,
-                   skript: bool = False) -> dict:
+                   skript: bool = False, warten_s: float = 0.0, rang: float = RANG_STANDARD, was: str = "") -> dict:
         """``vorrang``: ein Mensch wartet auf das Ergebnis – darf die für Gespräche reservierten Limits nutzen.
         ``wer``: Aufrufer für die Anzeige in der Kopfzeile. ``denken=False``: ohne stilles Nachdenken antworten
         (Gespräch: erster Satz nach 0,2 statt 4 s). ``sofort``: Ein Mensch wartet JETZT – Hintergrundarbeit tritt
         zurück (beginnt später, auf einem belegten Server wird sie angehalten und danach wiederholt). ``anteil``: so viel
         der Limits darf dieser Hintergrundaufruf nutzen (Standard ``HINTERGRUND_ANTEIL``). ``genau``: Temperatur 0.
+        ``warten_s``: so lange wartet der Aufruf bei erschöpftem Kontingent in der Schlange (0 = sofort Fehler), ``rang``: wie
+        wichtig er dort ist, ``was``: wofür (Anzeige).
         ``skript``: Aufruf eines Skripts (des Geistes) – zählt für die Anzeige, wie viel Zeit der Geist mit Denken verbringt."""
         if not self.cfg.aktiv:
             raise LLMError("Das LLM ist abgeschaltet (Schalter in der Kopfzeile der Oberfläche)")
         messages = validate_messages(messages)
         tools = validate_tools(tools)
-        with self.nutzung.lauf(wer, "im Gespräch" if vorrang else "", art="geist" if skript else None):
-            args = (messages, tools, max_tokens, on_delta, vorrang, denken, anteil)
-            marke = GENAU.set(genau)
-            try:
-                return await (self._mit_vortritt(*args) if sofort else self._im_hintergrund(*args))
-            finally:
-                GENAU.reset(marke)
+        name = (wer or "Controller").split("@")[0]
 
-    async def _mit_vortritt(self, *args) -> dict:
+        gewartet = 0.0
+
+        async def zulassen():
+            nonlocal gewartet
+            beginn = time.monotonic()
+            r = await self._zulassen(messages, max_tokens, vorrang, anteil, name, rang, 0.0 if sofort else warten_s, was)
+            gewartet += time.monotonic() - beginn
+            return r
+
+        @contextmanager
+        def lauf():                              # erst ab der Freigabe: Warten ist weder Nutzung noch Denken
+            with self.nutzung.lauf(wer, "im Gespräch" if vorrang else was, art="geist" if skript else None):
+                yield
+        args = (messages, tools, max_tokens, on_delta, denken)
+        marke = GENAU.set(genau)
+        try:
+            r = await (self._mit_vortritt if sofort else self._im_hintergrund)(zulassen, lauf, *args)
+            return {**r, "gewartet_s": round(gewartet, 1)} if gewartet > 0.5 else r      # wer eine Frist hat, rechnet das heraus
+        finally:
+            GENAU.reset(marke)
+
+    async def _mit_vortritt(self, zulassen, anzeige, *args) -> dict:
+        reservierung = await zulassen()
         state = {"streamed": False}
         self._sofort += 1
         self._frei.clear()
@@ -858,7 +1027,8 @@ class LLMService:
                     lauf.cancel()
         waechter = asyncio.ensure_future(wache())
         try:
-            return await self._chat(*args, state=state)
+            with anzeige():
+                return await self._chat(*args, state=state, reservierung=reservierung)
         finally:
             waechter.cancel()
             self._sofort -= 1
@@ -871,7 +1041,7 @@ class LLMService:
         if not self._sofort and time.monotonic() >= self._frei_ab - 0.01:
             self._frei.set()
 
-    async def _im_hintergrund(self, *args) -> dict:
+    async def _im_hintergrund(self, zulassen, anzeige, *args) -> dict:
         verdraengt, ende = 0, time.monotonic() + VORTRITT_MAX_S
         while True:
             if not self._frei.is_set() and (rest := ende - time.monotonic()) > 0:
@@ -879,11 +1049,13 @@ class LLMService:
                     await asyncio.wait_for(self._frei.wait(), rest)
                 except asyncio.TimeoutError:
                     pass
+            reservierung = await zulassen()
             state = {"streamed": False, "verdraengt": verdraengt}
-            lauf = asyncio.ensure_future(self._chat(*args, state=state))
+            lauf = asyncio.ensure_future(self._chat(*args, state=state, reservierung=reservierung))
             self._hintergrund[lauf] = state
             try:
-                return await lauf
+                with anzeige():
+                    return await lauf
             except asyncio.CancelledError:
                 if lauf not in self._verdraengt or asyncio.current_task().cancelling():
                     lauf.cancel()
@@ -893,9 +1065,7 @@ class LLMService:
                 self._hintergrund.pop(lauf, None)
                 self._verdraengt.discard(lauf)
 
-    async def _chat(self, messages, tools, max_tokens, on_delta, vorrang: bool = False, denken=None, anteil=None,
-                    state=None) -> dict:
-        reservierung = self.limiter.reservieren(vorrang, anteil)
+    async def _chat(self, messages, tools, max_tokens, on_delta, denken=None, *, reservierung: list, state=None) -> dict:
         state = state if state is not None else {"streamed": False}
         gestreamt = [0]
 
@@ -920,12 +1090,18 @@ class LLMService:
                     log.warning("LLM %s nicht erreichbar (%s) – weiter mit %s", backend.rolle, exc,
                                 order[i + 1].rolle)
                     continue
+                reservierung[1] = 0              # nichts verbraucht (geschätzt war mehr)
+                raise
+            except BaseException:
+                reservierung[1] = 0
                 raise
             if backend is self.default:
                 self.default_down_until = 0.0
             self.last_used = backend.rolle
             u = result["usage"]
             reservierung[1] = u["input_tokens"] + u["output_tokens"]
+            if wer := reservierung[2] if len(reservierung) > 2 else "":
+                self._ausgabe[wer] = 0.8 * self._ausgabe.get(wer, AUSGABE_SCHAETZUNG) + 0.2 * u["output_tokens"]
             return result
         raise last_exc or LLMError("Kein LLM verfügbar")
 

@@ -140,8 +140,7 @@ def vorhaben_kontext() -> str:
 def vorhaben_neu_genug(text: str) -> bool:
     """Nicht dasselbe Vorhaben noch einmal (auch kein archiviertes) und nicht das Thema der jüngsten Ziele."""
     vergleich = [v["text"] for v in kg.vorhaben(None, 40)] + [z.get("text", "") for z in kg.ziele(None, 30)]
-    archiviert = (lifespace.memory.get(k, None, geteilt=True)
-                  for k in lifespace.memory.keys("archiv:vorhaben:", geteilt=True))
+    archiviert = (v for _, v in lifespace.memory.eintraege("archiv:vorhaben:", geteilt=True))
     vergleich += [v["text"] for v in archiviert if isinstance(v, dict) and isinstance(v.get("text"), str)]
     a = set(kg.stichwoerter(text, 12))
     for t in vergleich:
@@ -226,8 +225,11 @@ def umplanen(v: dict):
 def vorhaben_voranbringen(antrieb: dict) -> bool:
     """Laufende Vorhaben fortsetzen (ohne LLM), blockierte umplanen, bei Bedarf ein neues planen.
     Gibt True zurück, wenn ein Vorhaben läuft."""
-    aktiv = kg.vorhaben("aktiv")
+    rang = {a.get("key"): a for a in kg.aufgaben()}          # Prioritätenliste: Wichtiges zuerst, Angehaltenes ruht
+    aktiv = sorted(kg.vorhaben("aktiv"), key=lambda v: -float((rang.get(v["key"]) or {}).get("gewicht") or 5))
     for v in aktiv:
+        if (rang.get(v["key"]) or {}).get("pausiert"):
+            continue
         if any(m.get("status") == "blockiert" for m in v["meilensteine"]):
             umplanen(v)
             continue
@@ -274,7 +276,7 @@ def main():
                "Einsichten:\n" + "\n".join(f"- {e['text']}" for e in kg.einsichten(8)) +
                "\nBisherige Ziele:\n" + "\n".join(f"- [{z.get('status')}] {z.get('text')}" for z in archiv[-15:]) +
                f"\nInnerer Zustand: {antrieb.get('bedarf')}" +
-               (f"\nAnregung aus meinem Gedankenstrom: {anregung}" if anregung else ""))
+               (f"\nAnregung (aus Gedankenstrom oder Traum): {anregung}" if anregung else ""))
     schritte_max = max_schritte()
     vorschlaege = kg.frage_json(
         f"{kg.KERN}\n\n{kontext}\n\nSchlage 5 neue, konkrete Lernziele aus VERSCHIEDENEN Gebieten vor – Neues "
@@ -315,7 +317,8 @@ def main():
         print("Tagesgrenze für eigene Ziele erreicht.", flush=True)
         return
     z = lifespace.memory.get(key, geteilt=True)
-    z["erwartete_chance"] = chance(wahl)
+    z["chance_roh"] = chance(wahl)
+    z["erwartete_chance"] = kg.erfolgsaussicht("neugier", z["kategorie"], archiv)
     z["warum"] = str(wahl.get("warum", ""))[:400]
     z["erfolgskriterium"] = str(wahl.get("erfolgskriterium", ""))[:300]
     lifespace.memory.set(key, z, geteilt=True)

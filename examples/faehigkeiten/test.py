@@ -1,5 +1,6 @@
 """Bewertung der Fähigkeiten (für Selbständerungen gesperrt): jede Fähigkeit, deren test() besteht, zählt 1,
-dazu 0,01 je aussagekräftigem assert (höchstens ``ASSERTS_MAX``). So lohnt eine neue Fähigkeit immer mehr als
+dazu 0,01 je aussagekräftigem assert bis ``ASSERTS_MAX``, darüber 0,001 bis ``ASSERTS_ENDE`` (bis 0.11.81 zählten sie gar nicht:
+Eine Fähigkeit mit 20 assert war nie mehr zu verbessern, live wurde dieselbe sechsmal fertig programmiert und verworfen). So lohnt eine neue Fähigkeit immer mehr als
 eine Verbesserung, eine Verbesserung wird aber übernommen, wenn sie nachweislich mehr prüft (verfeinern statt
 doppeln). Ein Test braucht mindestens zwei assert-Anweisungen; ``assert True`` und andere feste Werte zählen nicht.
 Jede Fähigkeit wird einzeln geladen, ein Fehler in einer Fähigkeit beeinträchtigt die anderen nicht."""
@@ -11,7 +12,7 @@ import signal
 from pathlib import Path
 
 
-ASSERTS_MAX = 20
+ASSERTS_MAX, ASSERTS_ENDE = 20, 200
 
 
 class Zeitueberschreitung(Exception):
@@ -81,5 +82,5 @@ def pruefe(pfad: Path) -> tuple[bool, str, int]:
 ergebnis = {p.stem: pruefe(p) for p in sorted(Path("skills").glob("*.py")) if not p.name.startswith("_")}
 for name, (ok, grund, asserts) in ergebnis.items():
     print(f"{'OK ' if ok else 'NEIN'} {name}: {grund} ({asserts} assert)")
-messwert = sum(1 + min(asserts, ASSERTS_MAX) / 100 for ok, _, asserts in ergebnis.values() if ok)
-print(json.dumps({"messwert": round(messwert, 2)}))
+messwert = sum(1 + min(asserts, ASSERTS_MAX) / 100 + max(0, min(asserts, ASSERTS_ENDE) - ASSERTS_MAX) / 1000 for ok, _, asserts in ergebnis.values() if ok)
+print(json.dumps({"messwert": round(messwert, 3)}))

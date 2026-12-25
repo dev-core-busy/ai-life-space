@@ -370,7 +370,7 @@ class InternetProxy:
         # Denkende Modelle brauchen vor der Antwort oft 2000–3000 Tokens (wie kognition.antwort)
         for _ in range(2):
             r = await self.llm.chat([{"role": "user", "content": prompt}], max_tokens=8000,
-                                    wer="Internet-Bewertung")
+                                    wer="Internet-Bewertung", warten_s=300.0, rang=8.0)
             text = r["content"]
             if text.strip() or r.get("stop_reason") != "length":
                 break

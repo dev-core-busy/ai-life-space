@@ -323,6 +323,22 @@ höchstens 2 % schlechter vorhergesagt werden.
 Vorbild der frühen Kindheit; der Mensch ist Bezugsperson. Jede Stufe misst der Controller, der Geist kann keine
 bestätigen.
 
+### Zuverlässiger gemessen und Schlaf (0.12.0)
+
+- **Mehrere Proben statt einer.** Die Indikatoren GWT-1/2/3, RPT-1 und Introspektion hingen an einem einzigen Prüfreiz und
+  schwankten von Prüfung zu Prüfung. Jetzt zählen die letzten sechs: „kausal“, wenn die Wirkung in mindestens der Hälfte eintrat.
+- **Ausfall ist kein Misserfolg.** Zwei verfehlte Introspektionstests waren in Wahrheit ein erschöpftes Token-Kontingent und
+  eine leere Antwort. Solche Proben gelten als nicht geprüft.
+- **Ablation des Selbstmodells.** Zu jedem eigenen Ziel stehen zwei Vorhersagen: die bloße Schätzung des LLM und die aus der eigenen
+  Bilanz. An 156 echten Zielen lag die Schätzung weit daneben (Brier 0,34), die Bilanz näher (0,26), das Raten der Grundrate bei
+  0,23. Das Selbstmodell bleibt damit vorerst „nominell“.
+- **Störungs-Komplexität (nur Diagnose, kein Indikator).** Nach dem Vorbild des PCI (Casali u. a. 2013): Wie vielfältig
+  antworten die Module in der Minute nach dem Prüfreiz, verglichen mit der Minute davor? Lempel-Ziv-Komplexität des Bildes
+  Module × Zeit, normiert auf gemischte Fassungen. Übertragen auf Software ist das ein Architekturmaß, kein Bewusstseinsmaß.
+- **Schlaf** (`examples/schlaf`): Verdichten ohne Verzerrung – Zahlen und Namen prüft der Code, jeden Satz ein zweiter
+  Aufruf gegen die Quellen, Unbelegtes fällt weg. Im Versuch mit echten Erinnerungen wurden aus 113 Einträgen 23. **Träume**
+  verknüpfen Unverbundenes und sind als Vorstellung gekennzeichnet; sie stehen getrennt von den Erlebnissen.
+
 **Gesamtmessung:** Indikator-Checkliste mit drei Stufen pro Zeile (fehlt / nominell vorhanden /
 kausal nachgewiesen per Ablation oder Transplantation). Nur „kausal nachgewiesen" zählt.
 IIT steht als vierte Stufe „ausgeschlossen“ daneben: als ehrlicher Gegenbefund sichtbar, aber nicht
@@ -374,4 +390,6 @@ in der Gesamtzahl – nach IIT ändert keine Software und kein zusätzlicher Sin
 - LLM-Metakognition mit Signalentdeckungstheorie (2026): https://arxiv.org/abs/2603.25112 , https://arxiv.org/abs/2603.09309
 - Schwitzgebel & Sebo (2025): The Emotional Alignment Design Policy – https://arxiv.org/abs/2507.06263
 - Butlin & Lappas (2025): Principles for Responsible AI Consciousness Research – https://arxiv.org/abs/2501.07290 , https://jair.org/index.php/jair/article/view/17310
+- Schlafphase als Gedächtnisverdichtung bei LLM-Agenten (2026): https://arxiv.org/abs/2611.21648 ; PCI-artiges Maß und Ablation des Selbstmodells (2025): https://arxiv.org/abs/2512.19155
+- [V] Casali u. a. (2013): PCI, aus Vorwissen, nicht separat recherchiert.
 - [V] Baars/Dehaene (GWT), Rosenthal (HOT), Damasio, Metzinger (Selbstmodell-Theorie), Birch „gaming problem", Nicht-Berechenbarkeit von Φ: aus Vorwissen, nicht separat recherchiert.

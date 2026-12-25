@@ -259,8 +259,7 @@ class Abfrage:
 # ------------------------------------------------------------------ Gedächtnis
 def laden() -> dict[str, dict]:
     out = {}
-    for k in lifespace.memory.keys("gesicht:", geteilt=True):
-        p = lifespace.memory.get(k, None, geteilt=True)
+    for k, p in lifespace.memory.eintraege("gesicht:", geteilt=True):
         if isinstance(p, dict) and isinstance(p.get("merkmale"), list):
             out[k.split(":", 1)[1]] = p
     return out

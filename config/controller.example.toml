@@ -184,6 +184,8 @@ eigene_ziele_pro_tag = 10   # selbst gesetzte Ziele je Tag (Schutz vor Rückkopp
 erzieher = false            # KI-Erzieher übt mit dem Geist, wenn kein Mensch da ist (tagsüber, aktives LLM)
 erzieher_sitzungen_pro_tag = 2
 erzieher_wechsel = 5        # Nachrichten des Erziehers je Sitzung
+vertretung = false          # KI-Vertretung spricht für den Menschen mit dem Geist, gebildet nach seinen echten Nachrichten
+vertretung_pro_tag = 4
 
 [freigabe]
 # Human-in-the-Loop: kritische Aktionen warten auf "Erlauben" in der Oberfläche.

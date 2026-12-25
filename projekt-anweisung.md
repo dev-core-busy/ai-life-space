@@ -286,6 +286,8 @@ Moderne, reaktionsschnelle Web-GUI (FastAPI-Backend mit WebSockets + cleanes Web
   (Grundlage: `docs/selbstlernende-systeme.md`)
 * **0.10:** Dauerbetrieb und bewusstseins-orientierte Architektur: Umsetzung und kausale Prüfung der
   Indikator-Eigenschaften wissenschaftlicher Bewusstseinstheorien (Grundlage: `docs/bewusstsein-indikatoren.md`)
+* **0.12:** Eigenständig ohne ständige Betreuung: Prioritätenliste und Warteschlange statt Abbruch bei Token-Mangel, Vertretung des
+  Menschen, Schlaf und Träume, geringerer Token-Verbrauch
 
 ### Todo
 * **Messungen zu den Leitzielen (Abschnitt 1) nachrüsten**, in der dortigen Reihenfolge – alles, was als „fehlt“ markiert ist.

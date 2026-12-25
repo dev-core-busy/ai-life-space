@@ -50,6 +50,16 @@ from .vision import Vision, VisionConfig
 from .worker import Worker, WorkerFehler
 
 log = logging.getLogger(__name__)
+MELDEN_S = 3600.0
+_gemeldet: dict[tuple[str, str], float] = {}
+
+
+def _melden(geraet: str, text: str):
+    """Dieselbe Störung höchstens stündlich ins Log – „Kein Browser als Kamera verbunden“ stand dort live zu Hunderten."""
+    jetzt = time.monotonic()
+    if jetzt - _gemeldet.get((geraet, text), -MELDEN_S) >= MELDEN_S:
+        _gemeldet[(geraet, text)] = jetzt
+        log.error("%s: %s", geraet, text)
 
 RATE = 16000                       # Mikrofon/STT: PCM s16le, mono, 16 kHz
 CHUNK_MS = 100
@@ -868,7 +878,7 @@ class Mikrofon:
                     break
         except HardwareError as exc:
             self.fehler = str(exc)
-            log.error("Mikrofon: %s", exc)
+            _melden("Mikrofon", str(exc))
         finally:
             self.im_satz = False
             if self.quelle_laufend == "browser":
@@ -1007,7 +1017,7 @@ class Kamera:
                 await self._run_ffmpeg()
         except HardwareError as exc:
             self.fehler = str(exc)
-            log.error("Kamera: %s", exc)
+            _melden("Kamera", str(exc))
         finally:
             if self.quelle_laufend == "browser":
                 await self.browser.setze_bedarf("kamera", False)
@@ -1225,7 +1235,7 @@ class Lautsprecher:
                 if not item.done.done():
                     item.done.set_result(True)
             except Exception as exc:  # noqa: BLE001
-                log.error("Lautsprecher: %s", exc)
+                _melden("Lautsprecher", str(exc))
                 if not item.done.done():
                     item.done.set_exception(HardwareError(f"Wiedergabe fehlgeschlagen: {exc}"))
                     item.done.exception()        # wartet niemand darauf, reicht die Meldung im Protokoll
@@ -1744,6 +1754,11 @@ class HardwareHub:
         return bool(self.cfg.tts.aktiv and _lautsprecher_an(self.cfg.lautsprecher, self.browser)
                     and (_aktive_quelle(self.cfg.lautsprecher, "lautsprecher", self.browser)
                          or self.browser.vermisst("lautsprecher")))
+
+    def bereit(self) -> dict[str, bool]:
+        """Welche Geräte ein Skript jetzt wirklich benutzen könnte."""
+        return {n: bool(_eingeschaltet(c, n, self.browser) and _aktive_quelle(c, n, self.browser))
+                for n, c in (("mikrofon", self.cfg.mikrofon), ("kamera", self.cfg.kamera), ("lautsprecher", self.cfg.lautsprecher))}
 
     def status(self) -> dict:
         hoert = bool(_eingeschaltet(self.cfg.mikrofon, "mikrofon", self.browser) and _aktive_quelle(self.cfg.mikrofon, "mikrofon", self.browser))

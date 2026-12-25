@@ -38,8 +38,28 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
 | `LIFESPACE_AUTOUPDATE` | `1` | Selbstaktualisierung von GitHub (HTTPS, nur signierte Commits); `0` = aus |
 
 
-## Stand 0.11
+## Stand 0.12
 
+- **Nichts geht mehr an Token-Mangel verloren (0.12.0):** Ist das LLM-Kontingent erschöpft, warten Aufrufe in einer
+  Schlange, statt zu scheitern; das Wichtigste kommt zuerst dran, Wartendes rückt mit der Zeit auf. Reicht das nicht, ruht die
+  Aufgabe (Feld `wartet`), ohne einen Versuch zu verbrauchen, und geht von selbst weiter – Ziele, Vorhaben, Lernaufträge,
+  Unterricht, Schulprüfungen, Schlaf. Früher nur an einer Störung Gescheitertes wird einmal nachgeholt.
+- **Aufgaben nach Priorität (0.12.0):** Geist → Aufgaben zeigt alles, was der Geist zu erledigen hat, in einer Liste. Am Griff
+  ziehen ordnet um, dazu „Zuerst“, „Anhalten“, „Streichen“. Dieselbe Reihenfolge gilt, wenn Tokens knapp sind. Auch im
+  Gespräch: „Mach zuerst …“.
+- **Vertretung (0.12.0):** Wer selten Zeit hat, schaltet unter Konfiguration → System → Geist die Vertretung ein. Der
+  Controller bildet sie nach den wirklichen Nachrichten des Menschen; sie beantwortet Hilfe-Bitten und Fragen des Geistes,
+  führt Gespräche und gibt Rückmeldung. Sie gibt sich als Vertretung zu erkennen, entscheidet keine Freigaben und legt keine
+  Vorgaben fest. Was nur der Mensch wissen kann, sammelt sie unter „Fragen an dich“. Einmal am Tag wird an zurückgehaltenen
+  Nachrichten gemessen, ob sie den Menschen besser trifft als bloßes Raten; erst dann gelten Entwicklungsstufen mit ihr als
+  vorläufig erreicht.
+- **Schlaf und Träume (0.12.0):** Nachts fasst `schlaf` verwandte Erinnerungen zu einer zusammen. Jeder Satz muss durch die
+  Quellen belegt sein, die Quellen bleiben im Archiv. Danach verknüpft er weit auseinanderliegende Erinnerungen zu Träumen:
+  gekennzeichnete Vorstellungen, die keine Erinnerung verändern; höchstens eine Idee je Nacht wird zur Anregung.
+- **Sparsamer (0.12.0):** Zielschritte tragen das volle Selbstbild nur zu Beginn einer Runde und nennen statt aller nur die
+  passenden Fähigkeiten, dafür mit Aufruf. Beim Programmieren werden überholte Fassungen einer Datei nicht weiter mitgeschickt,
+  und was die Übernahme verlangt, prüft schon die Werkstatt. Häufige Lesezugriffe stehen im Audit-Log je Minute
+  zusammengefasst, Aufrufe werden 14 Tage aufgehoben, Skript-Logs über 20 MB gekürzt.
 - **Weboberfläche** (http://127.0.0.1:8080/, Bereiche als Klapp-Container, Hell/Dunkel): Skripte mit Untermenü (starten/beenden mit
   Live-Status und Ausgabe, Filter „selbst entwickelt“; Selbstoptimierung mit Historie, Messwerten, Rücknahme), Dialog mit dem Geist, Geist (Untermenü je Bereich),
   Versionierung (Commit, Historie, Diff, Rollback), Logs mit Untermenü (Ereignisse, Gedächtnis, Audit-Log, Freigaben-Verlauf),

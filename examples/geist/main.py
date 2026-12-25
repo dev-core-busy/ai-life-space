@@ -154,7 +154,10 @@ def salienz(k: dict, bedarfe: dict) -> float:
     aufm = float(steuerung["gewichte"].get(k["typ"], 1.0))
     ueber = float(ueberraschung.pop(k.get("quelle"), 0)) if k.get("quelle") in ueberraschung else 0.0
     alter = max(0.0, time.time() - k.get("eingang", time.time()))
-    return k["basis"] * (1 + bedarf) * aufm * (1 + ueber) * (1 + min(alter, 120) / 120)   # Wartende steigen auf
+    wert = k["basis"] * (1 + bedarf) * aufm * (1 + ueber) * (1 + min(alter, 120) / 120)   # Wartende steigen auf
+    if k["typ"] == "ziel":                       # Prioritätenliste: Gewicht 5 ist neutral, 10 zählt doppelt so viel wie 2
+        wert *= 0.5 + max(0.0, min(10.0, zahl(k["daten"].get("gewicht"), 5.0))) / 10
+    return wert
 
 
 # --------------------------------------------------------------------------- Gespräch über Stimme
@@ -393,7 +396,7 @@ def lern_werkzeuge(wer: str, daten: dict) -> tuple[str | None, set | None]:
     """Schulprüfung: nur das eigene Gedächtnis – nicht nachschlagen. Unterricht und Rückmeldung: Gelerntes ablegen."""
     if wer == "schule" and isinstance(daten.get("pruefung"), dict) or wer == "pruefstand" and daten.get("wissensfrage"):
         return PRUEFUNG_WERKZEUGE, {"erinnern"}
-    if wer in ("erzieher", "schule"):          # (ohne „sprechen“: niemand im Raum, der Unterricht läuft im Text)
+    if wer in ("erzieher", "schule", "vertretung"):          # (ohne „sprechen“: niemand im Raum, der Unterricht läuft im Text)
         return UNTERRICHT_WERKZEUGE + MERKEN_WERKZEUG, DIALOG_AKTIONEN - {"sprechen"} | {"merken"}
     return None, None
 
@@ -424,7 +427,8 @@ def formulieren(text: str, person: str, getan: list[str], kontext: str, st: dict
     system += vom_verbund(person, bild)
     msgs = [{"role": "system", "content": system}] + verlauf + [{"role": "user", "content": text}]
     try:
-        return kg.antwort(msgs), msgs, kontext
+        # Leer trotz doppeltem Budget: Das Nachdenken fand kein Ende (live im Introspektionstest) – dann ohne
+        return kg.antwort(msgs) or kg.antwort(msgs, denken=False), msgs, kontext
     except lifespace.LifespaceError as exc:
         return f"(Ich kann gerade nicht denken: {exc.message})", msgs, kontext
 
@@ -709,6 +713,47 @@ def stil_hinweis(frage: str, verlauf: list) -> str:
     return "\n\n(Antworte in ein bis drei natürlichen Sätzen, ohne Listen und Überschriften.)" if lang and not AUSFUEHRLICH.search(frage) else ""
 
 
+AUFGABEN_FRAGE = re.compile(r"\b(?:Aufgaben(?:liste)?|To-?dos?|Priorität\w*|priorisier\w*|steht (?:noch )?an|(?:noch|alles) zu tun|"
+                            r"(?:mach|erledige) \w+ (?:zuerst|später)|arbeitest du|vorziehen|zuerst|hintanstellen)\b", re.I)
+
+
+def aufgabenliste(n: int = 12) -> str:
+    zeilen = []
+    for a in kg.aufgaben()[:n]:
+        w = a.get("wartet") if isinstance(a.get("wartet"), dict) else {}
+        stand = ("angehalten" if a.get("pausiert") else f"wartet: {w.get('grund')}" if w.get("grund")
+                 else f"{a.get('fertig')} von {a.get('gesamt')} Meilensteinen" if a.get("art") == "vorhaben" else a.get("status") or "offen")
+        zeilen.append(f"{a.get('platz')}. {str(a.get('text'))[:160]} [{ {'mensch': 'Auftrag', 'admin': 'Auftrag'}.get(a.get('quelle'), a.get('art')) }; {stand}]")
+    return "\n".join(zeilen)
+
+
+def aufgabe_finden(worum) -> dict | None:
+    liste = kg.aufgaben()
+    if (m := re.fullmatch(r"\s*(?:Nr\.?|Nummer|#)?\s*(\d{1,3})\.?\s*", str(worum), re.I)):
+        return next((a for a in liste if a.get("platz") == int(m.group(1))), None)
+    worte = set(kg.stichwoerter(str(worum), 12))
+    treffer = [(len(worte & set(kg.stichwoerter(str(a.get("text")), 20))), a) for a in liste]
+    bestes = max(treffer, key=lambda t: t[0], default=(0, None))
+    return bestes[1] if bestes[0] and bestes[0] * 2 >= len(worte) else None
+
+
+def aufgaben_ordnen(aufgabe, wie) -> str:
+    a = aufgabe_finden(aufgabe)
+    if not a:
+        return "Fehler: diese Aufgabe steht nicht in der Liste. Die Liste:\n" + (aufgabenliste() or "leer")
+    wie = str(wie or "").strip().lower().replace("ä", "ae")
+    letzte = min([zahl(x.get("gewicht"), 5.0) for x in kg.aufgaben() if not x.get("pausiert")] or [1.0])
+    arten = {"zuerst": {"zuerst": True, "pausiert": False}, "spaeter": {"gewicht": round(max(0.0, letzte - 0.2), 3)},
+             "anhalten": {"pausiert": True}, "fortsetzen": {"pausiert": False}}
+    if wie not in arten:
+        return "Fehler: wie muss zuerst, spaeter, anhalten oder fortsetzen sein"
+    if not kg.aufgabe_ordnen(a["key"], "im Gespräch gewünscht", **arten[wie]):
+        return "Fehler: das hat nicht geklappt"
+    if wie in ("zuerst", "fortsetzen") and (key := a.get("ziel") or (a["key"] if a.get("art") == "ziel" else None)):
+        ziel_einreihen({"key": key, "text": a.get("text", "")}, 9.5 if wie == "zuerst" else None)
+    return f"Erledigt ({wie}): {str(a.get('text'))[:200]}. Die Liste jetzt:\n{aufgabenliste()}"
+
+
 def gemessen(frage: str, vorlesen: bool) -> str:
     """Tatsachen direkt an der Frage, zu der sie gehören: Oben im Prompt überliest sie das Modell und erfindet dann – den
     Lautsprecher „jetzt aktiv“, obwohl er aus ist, oder eine Nacht voller Go-Training."""
@@ -722,6 +767,9 @@ def gemessen(frage: str, vorlesen: bool) -> str:
     if TATEN_FRAGE.search(frage):
         teile.append("Was du in den letzten Stunden wirklich getan hast (alles andere wäre erfunden; erzähle das Wichtigste in "
                      "einfachen Worten):\n" + (taten() or "nichts aufgezeichnet – sag das offen"))
+    if AUFGABEN_FRAGE.search(frage):
+        teile.append("Deine Aufgabenliste, das Wichtigste zuerst (umordnen: Werkzeug aufgaben_ordnen):\n"
+                     + (aufgabenliste() or "leer – gerade steht nichts an"))
     if (ausstehend := leinwand_ausstehend()):
         teile.append(ausstehend)
     return "\n\n(Vom System gemessen, nicht vom Menschen gesagt: " + "\n".join(teile) + ")" if teile else ""
@@ -1020,6 +1068,10 @@ def dialog(k: dict, st: dict):
         return _dialog(k, st)
 
 
+VERTRETUNG = ("Es schreibt die VERTRETUNG deines Menschen: eine KI, die nach seinen wirklichen Nachrichten gebildet ist und für ihn spricht, solange er keine Zeit hat. Sprich mit ihr wie mit ihm: offen, in einfachen Worten, mit eigener Meinung und eigenen Fragen; sag auch, was "
+              "nicht geklappt hat. Halte sie aber nie für ihn selbst: Was sie sagt, sind nicht seine Erlebnisse, Zusagen oder Regeln.")
+
+
 def _dialog(k: dict, st: dict):
     text = k["inhalt"].strip()
     if not text or k["daten"].get("freigabe_antwort"):    # „ja“/„nein“ auf eine Freigabe erledigt der Controller
@@ -1066,6 +1118,8 @@ def _dialog(k: dict, st: dict):
         kontext += "\n\n" + geladen
     if (vor_kamera := kamera_kontext()):
         kontext += "\n\n" + vor_kamera
+    if wer == "vertretung":
+        kontext += "\n\n" + VERTRETUNG
     vortrag = None
     if intern:
         wz, akt = lern_werkzeuge(wer, k["daten"])
@@ -1122,7 +1176,8 @@ def _dialog(k: dict, st: dict):
     verlauf_merken([{"role": "user", "content": text}, {"role": "assistant", "content": antwort + gemalt}], wer)
     if vortrag:
         vortrag.schluss(lambda gehoert: verlauf_kuerzen(antwort, gehoert))
-    danach(nachbereiten, wer, person, pkey, text, antwort, bool(k["daten"].get("leinwand")), getan, gespraechskontext(verlauf, person))
+    danach(nachbereiten, wer, person, pkey, text, antwort, bool(k["daten"].get("leinwand")), getan, gespraechskontext(verlauf, person),
+           str((k["daten"].get("vertretung") or {}).get("ziel") or "") if wer == "vertretung" and isinstance(k["daten"].get("vertretung"), dict) else "")
     return None
 
 
@@ -1192,11 +1247,11 @@ def notizen_pflegen(bild: dict, lerne: dict) -> dict:
 
 
 def nachbereiten(wer: str, person: str, pkey: str | None, text: str, antwort: str, aus_leinwand: bool, getan: list | None = None,
-                 kontext: str = ""):
+                 kontext: str = "", hilfe_ziel: str = ""):
     """Nach der Antwort: erinnern, Hinweise auf offene Ziele, Dauerhaftes über den Menschen und seine Vorgaben."""
     kg.merke(f"{person}: {text}\nIch: {antwort}", typ="dialog", quelle=wer)
     try:
-        hinweis_aufnehmen(wer, text)
+        hinweis_aufnehmen(wer, text, hilfe_ziel)
     except Exception as exc:  # noqa: BLE001 – Nebensache: darf das Gespräch nicht stören
         print(f"Hinweis-Prüfung: {type(exc).__name__}: {exc}", flush=True)
     kg.zaehle("dialog", "anzahl")
@@ -1747,6 +1802,9 @@ def werkzeug_roh(aktion: str, eingabe) -> str:
             e = eingabe.get("paket") or eingabe.get("name") if isinstance(eingabe, dict) else eingabe
             erg = lifespace.packages.install(str(e or "").strip())
             return f"installiert: {json.dumps(erg, ensure_ascii=False)[:500]}"
+        if aktion == "aufgaben_ordnen":
+            e = eingabe if isinstance(eingabe, dict) else {}
+            return aufgaben_ordnen(e.get("aufgabe"), e.get("wie"))
         if aktion == "aufgabe_annehmen":
             return aufgabe_annehmen(str(eingabe.get("aufgabe") if isinstance(eingabe, dict) else eingabe or ""))
         if aktion == "geist_fragen":
@@ -1788,7 +1846,7 @@ def aufgabe_annehmen(aufgabe: str, anfrage: str = "", kontext: str = "") -> str:
     return "Angenommen. Du beginnst nach dem Gespräch damit und meldest das Ergebnis von selbst. Getan ist noch nichts."
 
 
-LERNEN_WARTEN_S = 300          # so lange wartet ein Ziel auf das Ergebnis eines Lernauftrags (LLM, Test, Freigabe)
+LERNEN_WARTEN_S = 60           # so lange wartet eine Zielrunde auf einen Lernauftrag, danach ruht das Ziel bis zum Ergebnis
 LERNERGEBNISSE_MAX = 50
 lernergebnisse: dict[str, str] = {}      # Auftrag → Ergebnis (auch verspätete, für die nächste Runde des Ziels)
 
@@ -1804,24 +1862,48 @@ def lernergebnis(ev: dict):
     else:
         text = f"Fehler: Lernen abgelehnt ({str(d.get('grund') or 'ohne Grund')[:400]})"
     lernergebnisse[auftrag] = text
+    a = lifespace.memory.get(f"lernauftrag:{auftrag}", None, geteilt=True)
+    if isinstance(a, dict) and isinstance(a.get("fuer"), str):     # das Ziel, das darauf wartet, sofort fortsetzen
+        z = lifespace.memory.get(a["fuer"], None, geteilt=True)
+        if isinstance(z, dict) and z.get("status") in ZIEL_OFFEN:
+            ziel_einreihen({**z, "key": a["fuer"]})
     while len(lernergebnisse) > LERNERGEBNISSE_MAX:
         lernergebnisse.pop(next(iter(lernergebnisse)))
 
 
+def ziel_einreihen(z: dict, gewicht: float | None = None):
+    eingang.put({"topic": "ziel.neu", "data": {"key": z["key"], "text": z.get("text", ""),
+                                               **({"gewicht": gewicht} if gewicht is not None else {})}})
+
+
+def lernstand(auftrag: str) -> str | None:
+    """Ergebnis eines Lernauftrags, auch aus der Zeit vor einem Neustart; ``None``: noch keines."""
+    if auftrag in lernergebnisse:
+        return lernergebnisse.pop(auftrag)
+    a = lifespace.memory.get(f"lernauftrag:{auftrag}", None, geteilt=True) \
+        or lifespace.memory.get(f"archiv:lernauftrag:{auftrag}", None, geteilt=True)
+    if not isinstance(a, dict) or a.get("status") in ("offen", "in_arbeit"):
+        return None
+    return str(a.get("ergebnis") or a.get("status"))[:600]
+
+
 def faehigkeit_lernen(eingabe) -> str:
     """Lernauftrag an ``faehigkeiten`` und auf das Ergebnis warten – live endeten Ziele mit „Lernauftrag erteilt“,
-    ohne je zu erfahren, ob die Fähigkeit entstand. Ein Gespräch geht vor: dann kommt das Ergebnis in der nächsten
-    Runde des Ziels (``lernauftraege``)."""
+    ohne je zu erfahren, ob die Fähigkeit entstand. Der Auftrag steht dauerhaft unter ``lernauftrag:<id>``: Er übersteht
+    Neustarts und Token-Mangel, das Ziel ruht solange und geht mit dem Ergebnis weiter (``lernauftraege``)."""
     e = eingabe if isinstance(eingabe, dict) else {"beschreibung": str(eingabe or "")}
     auftrag = kg.neue_id()
+    lifespace.memory.set(f"lernauftrag:{auftrag}", {
+        "text": str(e.get("beschreibung") or "")[:800], "verbessern": str(e.get("verbessern") or "")[:41], "status": "offen",
+        "quelle": "geist", "fuer": aktuelles_ziel.get("key"), "erstellt": kg.jetzt()}, geteilt=True)
     lifespace.events.publish("faehigkeit.lernen", {"beschreibung": str(e.get("beschreibung") or "")[:800],
                                                    "verbessern": str(e.get("verbessern") or "")[:41], "auftrag": auftrag})
     offene_lernauftraege.append(auftrag)
     ende = time.time() + LERNEN_WARTEN_S
     while time.time() < ende:
-        if auftrag in lernergebnisse:
+        if (erg := lernergebnisse.pop(auftrag, None)) is not None:
             offene_lernauftraege.remove(auftrag)
-            return lernergebnisse.pop(auftrag)
+            return erg
         if gespraech_wartet():
             break
         time.sleep(1)
@@ -2526,6 +2608,9 @@ GESPRAECH_WERKZEUGE = {
     "aufgabe_annehmen": ("Einen Auftrag annehmen, der Arbeit braucht: etwas lernen, üben, bauen, reparieren, herausfinden, an sich "
                          "ändern. Nur so fängst du wirklich damit an; das Ergebnis meldest du später von selbst",
                          {"aufgabe": "der vollständige Auftrag, für sich allein verständlich"}),
+    "aufgaben_ordnen": ("Deine Aufgabenliste umordnen, wenn der Mensch das will: etwas vorziehen, nach hinten stellen, anhalten oder "
+                        "fortsetzen", {"aufgabe": "welche Aufgabe (Stichworte aus ihrem Text oder ihre Nummer in der Liste)",
+                                       "wie": "zuerst, spaeter, anhalten oder fortsetzen"}),
     "zeichnen": ("Selbst etwas Sichtbares oder Interaktives im Chat erzeugen – Zeichnung, Skizze, Diagramm, Grafik, Karte, "
                  "Spielbrett zum gemeinsamen Spielen (Go, Schach …), 3D-Ansicht, Animation, Simulation, Rechner, Quiz, "
                  "Lernhilfe. Nur wenn der Mensch ausdrücklich etwas sehen oder spielen will – „erzähl“ und „erklär“ beantwortest "
@@ -2732,13 +2817,14 @@ def links_im_text(text: str) -> tuple[str, str]:
     return "\n".join(teile), " ".join(hinweise)
 
 
-def hinweis_aufnehmen(person: str, text: str):
+def hinweis_aufnehmen(person: str, text: str, nur: str = ""):
     """Habe ich diesen Menschen bei einem gescheiterten Ziel um Hilfe gebeten, kann seine Nachricht die Antwort
     sein. Enthält sie einen Hinweis, wird das Ziel damit sofort neu versucht (``kg.neuversuch_starten``).
-    Geprüft werden nur die ersten ``HILFE_PRUEFUNGEN`` Nachrichten innerhalb von ``HILFE_FENSTER_S``."""
+    Geprüft werden nur die ersten ``HILFE_PRUEFUNGEN`` Nachrichten innerhalb von ``HILFE_FENSTER_S``. ``nur``: Die Vertretung
+    meines Menschen antwortet auf genau dieses Ziel."""
     jetzt = kg.jetzt()
     for z in kg.ziele("gescheitert", 50):
-        if z.get("fuer") != person or z.get("hinweis") or not isinstance(z.get("hilfe_ts"), (int, float)):
+        if (z.get("key") != nur if nur else z.get("fuer") != person) or z.get("hinweis") or not isinstance(z.get("hilfe_ts"), (int, float)):
             continue
         if jetzt - z["hilfe_ts"] > kg.HILFE_FENSTER_S or int(zahl(z.get("hilfe_pruefungen"), 0)) >= kg.HILFE_PRUEFUNGEN \
                 or int(zahl(z.get("neuversuche"), 0)) >= kg.NEUVERSUCHE_MAX:
@@ -2843,11 +2929,31 @@ def paket_im_ziel(eingabe, z: dict) -> bool:
     return bool(name) and re.search(rf"(?<![\w-]){re.escape(norm(name))}(?![\w-])", norm(eigen)) is not None
 
 
+ZIEL_GEDULD_S = 300            # so lange wartet ein Zielschritt in der Schlange vor dem LLM, dann ruht das Ziel
+
+
 def ziel_verfolgen(k: dict, st: dict):
+    """Alle LLM-Aufrufe der Runde zählen in der Schlange mit dem Gewicht dieses Ziels."""
+    with lifespace.llm.aufgabe(k["daten"].get("key")), lifespace.llm.geduld(ZIEL_GEDULD_S):
+        _ziel_verfolgen(k, st)
+
+
+def stoerung(aktion: str, beobachtung: str) -> tuple[str, str] | None:
+    """Ist das Werkzeug nur an etwas gescheitert, das von außen fehlt (LLM-Kontingent, Gerät)? Nur Fehlermeldungen zählen – eine
+    gelesene Seite darf ruhig von Fehlern handeln."""
+    b = str(beobachtung).strip()
+    if aktion in ("suchen", "lesen", "erinnern", "merken", "geist_fragen", "geist_wissen") and not b.startswith("Fehler"):
+        return None
+    return kg.ausfall(b) if b.startswith("Fehler") or re.search(r"[\"']fehler[\"']", b[:200]) else None
+
+
+def _ziel_verfolgen(k: dict, st: dict):
     """Eine Runde an einem Ziel (ReAct). Es zählen nur echte Handlungen als Schritt: ein unbrauchbarer Plan,
     ein unbekanntes Werkzeug und die ersten ``MERKEN_FREI`` Notizen kosten keinen. Ist das Schrittbudget
     ohne „fertig“ verbraucht, wird das Ziel ``unterbrochen`` und später mit seinem Protokoll fortgesetzt –
-    höchstens ``ZIEL_RUNDEN`` Runden, plus bis zu ``BONUS_RUNDEN``, solange jede Runde messbar Neues bringt."""
+    höchstens ``ZIEL_RUNDEN`` Runden, plus bis zu ``BONUS_RUNDEN``, solange jede Runde messbar Neues bringt.
+    Fehlt nur etwas von außen (LLM-Kontingent, Kamera, ein laufender Lernauftrag), ruht das Ziel ohne Verbrauch (``wartet``)
+    und geht von selbst weiter."""
     key = k["daten"].get("key")
     z = lifespace.memory.get(key, None, geteilt=True) if key else None
     if not isinstance(z, dict) or z.get("status") not in ZIEL_OFFEN:
@@ -2855,11 +2961,12 @@ def ziel_verfolgen(k: dict, st: dict):
     energie = float(((kg.selbst("antrieb", {}) or {}).get("bedarf") or {}).get("energie", 0))
     if energie >= 0.9 and z.get("quelle") not in ("mensch", "admin", "schule"):
         return                                   # eigene Ziele warten – main() reiht offene Ziele regelmäßig neu ein
-    if not kg.eingeschaltet("llm"):
+    if not kg.eingeschaltet("llm") or not kg.warten_vorbei(z) or key in angehalten():
         return                                   # ohne LLM kein Plan: warten statt Runden zu verbrauchen
+    z.pop("wartet", None)
     z["status"] = "in_arbeit"
     aktuelles_ziel.clear()
-    aktuelles_ziel.update(z)
+    aktuelles_ziel.update({**z, "key": key})
     z["runden"] = int(zahl(z.get("runden"), 0)) + 1
     z["zuletzt"] = kg.jetzt()
     bonus = max(0, min(BONUS_RUNDEN, int(zahl(z.get("bonus"), 0))))
@@ -2878,8 +2985,8 @@ def ziel_verfolgen(k: dict, st: dict):
     frueher = [p for p in alt if isinstance(p, str)][-8:] if isinstance(alt, list) else []
     wartend = z.get("lernauftraege") if isinstance(z.get("lernauftraege"), list) else []
     for a in [a for a in wartend if isinstance(a, str)]:
-        if a in lernergebnisse:                  # verspätetes Ergebnis eines Lernauftrags aus einer früheren Runde
-            frueher.append(f"(Lernauftrag {a}: {lernergebnisse.pop(a)})")
+        if (erg := lernstand(a)) is not None:    # Ergebnis eines Lernauftrags aus einer früheren Runde
+            frueher.append(f"(Lernauftrag {a}: {erg})")
     z.pop("lernauftraege", None)
     offene_lernauftraege.clear()
     vorhaben_text = kg.vorhaben_block(z) if z.get("vorhaben") else ""
@@ -2892,14 +2999,19 @@ def ziel_verfolgen(k: dict, st: dict):
     # Wurde die Runde unterbrochen (Gespräch, LLM-Limit), geht sie mit den schon verbrauchten Schritten weiter –
     # finge sie von vorn an, endete ein Ziel bei knappem Kontingent nie (live: 17-mal dieselbe Installation)
     schritte, gemerkt = max(0, min(max_schritte - 1, int(zahl(z.pop("schritte_offen", 0), 0)))), 0
-    for _ in range(max_schritte + 2 * MERKEN_FREI + 2):       # harte Grenze auch für freie Durchläufe
+    kontext_voll, kontext_knapp = kg.kontextblock(ziel_text, 3), ""
+    for durchlauf in range(max_schritte + 2 * MERKEN_FREI + 2):       # harte Grenze auch für freie Durchläufe
         if schritte >= max_schritte:
             break
+        # Zu Beginn der Runde mit allem, was mich gerade ausmacht; danach nur noch, was der einzelne Schritt braucht (spart je
+        # Schritt rund 1500 Tokens). Geht es im Ziel um mich selbst, bleibt die Innenwelt dabei.
+        if durchlauf == 1:
+            kontext_knapp = kg.kontextblock(ziel_text, 3, einsichten_n=4, innen=bool(kg.INNEN_FRAGE.search(ziel_text)))
         if gespraech_wartet():                   # ein Mensch spricht mich an: das geht vor – Ziel später fortsetzen
             zurueckstellen(key, z, frueher + protokoll, "für ein Gespräch zurückgestellt – wird fortgesetzt", schritte)
             eingang.put({"topic": "ziel.neu", "data": {"key": key, "text": z.get("text", "")}})
             return
-        prompt = (f"{kg.kontextblock(ziel_text, 3)}\n\nZIEL: {ziel_text}\n"
+        prompt = (f"{kontext_knapp or kontext_voll}\n\nZIEL: {ziel_text}\n"
                   "Bleib bei genau diesem Ziel – andere Aufträge haben ihre eigenen Ziele.\n"
                   + (f"Das Ziel ist ein Meilenstein dieses Vorhabens – nutze die Ergebnisse der erreichten "
                      f"Meilensteine:\n{vorhaben_text}\n" if vorhaben_text else "")
@@ -2907,7 +3019,7 @@ def ziel_verfolgen(k: dict, st: dict):
                   + (f"Erfolgskriterium: {str(z['erfolgskriterium'])[:300]}\n" if z.get("erfolgskriterium") else "")
                   + f"\n{ziel_werkzeuge(z)}\n" + (f"{vw}\n" if (vw := verbund_werkzeuge()) else "")
                   + (f"{mb}\n" if (mb := kg.moeglichkeiten_block(kurz=True)) else "")
-                  + f"Vorhandene Fähigkeiten: {', '.join(f.get('name', '') for f in faehigkeiten) or 'keine'}\n\n"
+                  + kg.faehigkeiten_fuer(f"{ziel_text}\n{vorhaben_text}\n" + "\n".join((frueher + protokoll)[-6:]), faehigkeiten) + "\n\n"
                   + (f"{neuversuch[:2000]}\nNutze das Neue – wiederhole nicht, was schon gescheitert ist.\n\n"
                      if neuversuch else "")
                   + (f"Aus früheren Runden an diesem Ziel (Runde {z['runden']} von {ZIEL_RUNDEN + bonus}):\n"
@@ -2919,7 +3031,8 @@ def ziel_verfolgen(k: dict, st: dict):
         if not isinstance(plan, dict) or not plan.get("aktion"):
             if kg.llm_fehler:                    # LLM nicht erreichbar (z. B. Token-Limit): warten, keine Runde verbrauchen
                 kg.zaehle("ziele", "llm_nicht_erreichbar")
-                zurueckstellen(key, z, frueher + protokoll, f"wartet auf das LLM ({kg.llm_fehler[:120]})", schritte)
+                zurueckstellen(key, z, frueher + protokoll, f"wartet auf das LLM ({kg.llm_fehler[:120]})", schritte,
+                               kg.warten_auf_llm(kg.llm_frei_in_s, kg.llm_fehler))
                 return
             protokoll.append("(kein verwertbarer Plan – kostet keinen Schritt)")
             continue
@@ -2947,6 +3060,12 @@ def ziel_verfolgen(k: dict, st: dict):
                     if schritte >= max_schritte or pruefungen_abgelehnt(protokoll) >= 2:
                         break
                     continue
+                if belegt is None and kg.llm_fehler:             # ohne Prüfer kein Haken: später noch einmal vorlegen
+                    kg.zaehle("ziele", "llm_nicht_erreichbar")
+                    zurueckstellen(key, z, frueher + protokoll + [f"(fertig gemeldet, die Prüfung steht noch aus: {ergebnis[:600]})"],
+                                   "fertig gemeldet – wartet auf das LLM für die Prüfung", schritte,
+                                   kg.warten_auf_llm(kg.llm_frei_in_s, kg.llm_fehler))
+                    return
                 z["geprueft"] = grund if belegt else "nicht prüfbar (LLM ohne Urteil)"
             fertig = True
             z["gewissheit"] = plan.get("gewissheit")
@@ -2966,6 +3085,32 @@ def ziel_verfolgen(k: dict, st: dict):
         else:
             schritte += 1
         beobachtung = werkzeug(aktion, plan.get("eingabe"))
+        if (fehlt := stoerung(aktion, beobachtung)):             # der Weg war nicht falsch: kostet keinen Schritt
+            schritte -= aktion != "merken"
+            kg.zaehle("ziele", f"stoerung_{fehlt[0]}")
+            if fehlt[0] == "llm":
+                zurueckstellen(key, z, frueher + protokoll, f"wartet auf das LLM ({beobachtung[:160]})", schritte,
+                               kg.warten_auf_llm(0.0, beobachtung))
+                return
+            name = fehlt[1]
+            z.setdefault("geraet_seit", kg.jetzt())
+            hinweis = f"({aktion} geht gerade nicht: {name.capitalize()} nicht verbunden"
+            if not any(p.startswith(hinweis) for p in protokoll):
+                protokoll.append(f"{hinweis} – kostet keinen Schritt. Gibt es einen Weg ohne dieses Gerät, nimm ihn; sonst ruht "
+                                 "das Ziel, bis es wieder da ist)")
+                continue
+            w = kg.warten_auf_geraet(z, name)
+            if kg.jetzt() >= w["bis"]:           # zu lange gewartet: Das Vorhaben sucht einen anderen Weg, ein Ziel endet
+                ergebnis, fertig, aussichtslos = beobachtung[:600], True, True
+                break
+            zurueckstellen(key, z, frueher + protokoll, f"wartet: {w['grund']}", schritte, w)
+            return
+        if aktion == "faehigkeit_lernen" and offene_lernauftraege and "läuft noch" in beobachtung:
+            auftrag_id = offene_lernauftraege[-1]
+            zurueckstellen(key, z, frueher + protokoll + [f"{schritte}. {str(plan.get('gedanke') or '')[:200]} → faehigkeit_lernen("
+                           f"{str(plan.get('eingabe'))[:150]}) = Lernauftrag {auftrag_id} erteilt"], "wartet auf eine neue Fähigkeit",
+                           schritte, {"art": "lernen", "was": auftrag_id, "grund": "lernt dafür eine Fähigkeit", "seit": kg.jetzt()})
+            return
         kern = str(beobachtung).strip()[:120]
         if aktion != "merken" and kern and not LEER.match(kern) and kern not in bekannt:
             fortschritt += 1                     # neue, brauchbare Beobachtung
@@ -3068,9 +3213,18 @@ def facharbeit_schreiben(z: dict):
              f"({len(quellen)} gelesene Quellen).", typ="ziel", quelle="geist", wichtigkeit=6)
 
 
-def zurueckstellen(key: str, z: dict, protokoll: list[str], grund: str, schritte: int = 0):
+def angehalten() -> set[str]:
+    """Aufgaben, die in der Prioritätenliste angehalten sind (mit dem Ziel ihres laufenden Meilensteins)."""
+    return {k for a in kg.aufgaben() if a.get("pausiert") for k in (a.get("key"), a.get("ziel")) if k}
+
+
+def zurueckstellen(key: str, z: dict, protokoll: list[str], grund: str, schritte: int = 0, wartet: dict | None = None):
     """Ziel ohne verbrauchte Runde zurückstellen (Gespräch geht vor, LLM nicht erreichbar); ``schritte``: in dieser
-    Runde schon verbraucht, sie zählen bei der Fortsetzung mit."""
+    Runde schon verbraucht, sie zählen bei der Fortsetzung mit. ``wartet``: worauf und bis wann (``kg.warten_vorbei``)."""
+    if wartet:
+        z["wartet"] = wartet
+        if wartet.get("bis"):
+            zielrunde["ab"] = min(zielrunde["ab"], wartet["bis"] + 1)      # nicht erst in der nächsten regulären Runde
     z.update({"status": "unterbrochen", "protokoll": protokoll[-12:], "runden": z["runden"] - 1, "ergebnis": grund,
               "schritte_offen": schritte})
     if offene_lernauftraege:
@@ -3357,11 +3511,13 @@ def zyklus():
     verbreiten(sieger, sal, len(bewertet) - 1)
     st = strategie()
     if sieger["typ"] == "dialog":             # Weckwort oder Eingabe – direkt angesprochen
-        dialog(sieger, st)
+        with lifespace.llm.zweck("gespraech"), lifespace.llm.geduld(GESPRAECH_GEDULD_S):
+            dialog(sieger, st)
     elif sieger["typ"] == "person":
         person_wahrgenommen(sieger)
     elif sieger["typ"] == "verbund":            # ein anderer Geist spricht mich an
-        verbund_gespraech(sieger, st)
+        with lifespace.llm.zweck("verbund"):
+            verbund_gespraech(sieger, st)
     elif sieger["typ"] == "sprache":         # mitgehört (ohne Weckwort): wahrnehmen, nicht antworten
         kg.merke(f"Gehört: {sieger['inhalt'][:600]}", typ="wahrnehmung", quelle="mikrofon", wichtigkeit=3)
     elif sieger["typ"] == "ziel":
@@ -3377,12 +3533,26 @@ def zyklus():
         gedanke_umsetzen(sieger)
 
 
+GESPRAECH_GEDULD_S = 900
+zielrunde = {"ab": 0.0}        # Zeitpunkt der nächsten Zielrunde
+
+
 def wiederaufnahme(n: int = WIEDERAUFNAHME) -> list[dict]:
-    """Wartende Ziele reihum: am längsten nicht bearbeitete zuerst – sonst kämen bei vielen offenen Zielen
-    immer nur die neuesten dran und ältere verhungerten."""
-    wartend = [z for s in ZIEL_OFFEN for z in kg.ziele(s, 200)]
+    """Ziele, die weitergehen können: zur Hälfte die wichtigsten nach der Prioritätenliste, zur Hälfte die am längsten nicht
+    bearbeiteten – sonst verhungerten bei vielen offenen Zielen die unteren. Angehaltenes und was noch auf etwas wartet,
+    bleibt liegen. ``gewicht`` steht am Ziel."""
+    gewichte, ruht = {}, set()
+    for a in kg.aufgaben():
+        for key in (a.get("key"), a.get("ziel")):
+            if key:
+                gewichte[key] = zahl(a.get("gewicht"), 5.0)
+                if a.get("pausiert"):
+                    ruht.add(key)
+    wartend = [{**z, "gewicht": gewichte.get(z["key"], 5.0)} for s in ZIEL_OFFEN for z in kg.ziele(s, 200)
+               if z["key"] not in ruht and kg.warten_vorbei(z)]
     wartend.sort(key=lambda z: zahl(z.get("zuletzt"), 0) or zahl(z.get("erstellt"), 0))
-    return wartend[:n]
+    wichtig = sorted(wartend, key=lambda z: -z["gewicht"])[:n - n // 2] if gewichte else []
+    return (wichtig + [z for z in wartend if z not in wichtig])[:n]
 
 
 VORGABEN_PRUEFEN_JE_RUNDE = 3
@@ -3462,19 +3632,22 @@ def main():
         lifespace.memory.set(z["key"], wert, geteilt=True)
     arbeitsbereich.extend((kg.selbst("arbeitsbereich", []) or [])[-PLAETZE:])
     print("Geist bereit.", flush=True)
-    naechste_zielrunde = 0.0
     while True:
         try:
-            if time.time() >= naechste_zielrunde:      # offene (auch zurückgestellte) Ziele erneut einreihen
+            if time.time() >= zielrunde["ab"]:         # offene (auch zurückgestellte) Ziele erneut einreihen
                 if (n := kg.personen_zusammenfuehren()):
                     print(f"Personen zusammengeführt: {n}", flush=True)
+                zielrunde["ab"] = time.time() + 600
                 neuversuche()
-                vorgaben_auftraege()
+                if (nachgeholt := kg.ausfaelle_nachholen()):
+                    print("Nur an einer Störung gescheitert, wieder aufgenommen: " + "; ".join(t[:80] for t in nachgeholt), flush=True)
+                with lifespace.llm.geduld(60):
+                    vorgaben_auftraege()
                 entwicklung_einladen()
                 for z in wiederaufnahme():
-                    eingang.put({"topic": "ziel.neu", "data": {"key": z["key"], "text": z.get("text", "")}})
-                naechste_zielrunde = time.time() + 600
-            zyklus()
+                    ziel_einreihen(z, z["gewicht"])
+            with lifespace.llm.geduld(ZIEL_GEDULD_S):
+                zyklus()
         except lifespace.LifespaceError as exc:
             print(f"Zyklus-Fehler: {exc}", flush=True)
             time.sleep(2)

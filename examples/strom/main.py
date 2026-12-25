@@ -44,6 +44,10 @@ def anlass_im_leerlauf() -> str:
         z = kg.ziele("offen", 5) + kg.ziele("unterbrochen", 5) + kg.ziele("in_arbeit", 5)
         if z:
             return f"Mein Ziel: {random.choice(z)['text']}"
+    if wahl < 0.9:
+        traeume = [t for _, t in lifespace.memory.eintraege("traum:", 10, geteilt=True) if isinstance(t, dict) and t.get("text")]
+        if traeume:
+            return f"Ein Traum geht mir nach (Vorstellung, nichts Erlebtes): {str(random.choice(traeume)['text'])[:300]}"
     return "Was erlebe ich gerade, und was möchte ich als Nächstes verstehen?"
 
 

@@ -54,8 +54,45 @@ def mit_vorrang(f):
     return huelle
 
 
-def _params(messages, tools, max_tokens, stream, denken=None, genau=False):
+@contextlib.contextmanager
+def _merken(**felder):
+    alt = {k: getattr(_lokal, k, None) for k in felder}
+    for k, v in felder.items():
+        setattr(_lokal, k, v)
+    try:
+        yield
+    finally:
+        for k, v in alt.items():
+            setattr(_lokal, k, v)
+
+
+def aufgabe(key: str | None):
+    """``with llm.aufgabe("ziel:…"):`` – diese LLM-Aufrufe (in diesem Thread) dienen einer Aufgabe der Prioritätenliste. Ist das
+    Kontingent erschöpft, warten sie in der Reihenfolge dieser Liste."""
+    return _merken(aufgabe=key)
+
+
+def zweck(name: str):
+    """``with llm.zweck("gespraech"):`` – worauf jemand wartet: ``gespraech`` (Erzieher, Schule, Vertretung …), ``verbund``."""
+    return _merken(zweck=name)
+
+
+def geduld(sekunden: float):
+    """So lange warten LLM-Aufrufe in diesem Block höchstens auf freies Kontingent (Standard: der Controller, 30 Minuten). Danach
+    ``LifespaceError`` mit ``RATE_LIMITED``; ``data["frei_in_s"]`` sagt, wann es sich wieder lohnt."""
+    return _merken(geduld=float(sekunden))
+
+
+def _params(messages, tools, max_tokens, stream, denken=None, genau=False, timeout=None):
     params: dict = {"messages": messages, "stream": stream}
+    geduld_s = getattr(_lokal, "geduld", None)
+    if timeout is not None:                      # wer selbst nur kurz wartet, darf nicht ewig in der Schlange stehen
+        geduld_s = min(timeout / 2, geduld_s if geduld_s is not None else timeout / 2)
+    if geduld_s is not None:
+        params["warten_s"] = geduld_s
+    for feld in ("aufgabe", "zweck"):
+        if getattr(_lokal, feld, None):
+            params[feld] = getattr(_lokal, feld)
     if getattr(_lokal, "an", False):
         params["vorrang"] = True
         if _lokal.an == "sofort":
@@ -77,9 +114,9 @@ def chat(messages: list[dict], tools: list[dict] | None = None,
     """Schickt eine Unterhaltung an das LLM und liefert die vollständige Antwort.
 
     ``denken=False``: Das Modell antwortet sofort, ohne vorher still nachzudenken – viel schneller und sparsamer,
-    für schwierige Aufgaben aber schlechter. ``None`` = Einstellung des Controllers. ``genau``: Temperatur 0 – für
+    für schwierige Aufgaben aber schlechter. Ist das Kontingent erschöpft, wartet der Aufruf, bis er an der Reihe ist (``geduld``). ``None`` = Einstellung des Controllers. ``genau``: Temperatur 0 – für
     Urteile und Zuordnungen, die bei gleichem Text gleich ausfallen sollen."""
-    return default_client().call("llm.chat", _params(messages, tools, max_tokens, False, denken, genau), timeout)
+    return default_client().call("llm.chat", _params(messages, tools, max_tokens, False, denken, genau, timeout), timeout)
 
 
 def ask(prompt: str, timeout: float | None = None) -> str:

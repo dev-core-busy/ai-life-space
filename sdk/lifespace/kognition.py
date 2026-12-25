@@ -81,7 +81,8 @@ def json_aus(text: str, standard=None):
     if not text:
         return standard
     text = re.sub(r"```(?:json)?", "", text)
-    fassungen = list(dict.fromkeys((text.strip(), *(m.sub(r"„\1“", text).strip() for m in GERADE_SCHLIESSEND))))
+    fassungen = list(dict.fromkeys((text.strip(), *(m.sub(r"„\1“", text).strip() for m in GERADE_SCHLIESSEND),
+                                    OHNE_ANFANG.sub(r'\1"\2', text).strip())))
     for f in fassungen:                     # die ganze Antwort ist JSON: nie ein Bruchstück aus ihrem Inneren nehmen
         try:
             if isinstance(wert := json.loads(f, strict=False), (dict, list)):
@@ -98,6 +99,10 @@ def json_aus(text: str, standard=None):
 # „Fehler!" – das Modell öffnet deutsch und schließt mit einem geraden Zeichen; das beendet die JSON-Zeichenkette mitten
 # im Satz und macht die ganze Antwort unlesbar. Erst überall ersetzen, dann nur dort, wo danach kein JSON weitergeht.
 GERADE_SCHLIESSEND = (re.compile(r'„([^"“”„\\\n]*)"'), re.compile(r'„([^"“”„\\\n]*)"(?!\s*[,:}\]])'))
+
+
+# {"grund": Die WAV-Datei …"} – das öffnende Anführungszeichen fehlt (live bei Prüfurteilen: Das Urteil ging verloren)
+OHNE_ANFANG = re.compile(r'("[^"\n]{1,60}"\s*:\s*)(?!(?:true|false|null|NaN|Infinity)\b)([A-Za-zÄÖÜäöüß„(])')
 
 
 def _letztes_json(text: str) -> tuple[object, bool]:
@@ -169,6 +174,12 @@ class _Modul(types.ModuleType):
         _faden.llm_fehler = text
 
 
+    @property
+    def llm_frei_in_s(self) -> float:
+        """Wann es sich nach einem Fehler wegen des Kontingents wieder lohnt (Sekunden; 0 = unbekannt)."""
+        return getattr(_faden, "llm_frei_in_s", 0.0)
+
+
 sys.modules[__name__].__class__ = _Modul
 
 
@@ -182,8 +193,11 @@ def frage_json(prompt: str, standard=None, system: str | None = None, max_tokens
     except Exception as exc:  # noqa: BLE001 – ein Denkfehler darf kein Skript beenden
         print(f"[kognition] LLM-Fehler: {exc}", flush=True)
         _faden.llm_fehler = str(exc)[:300] or type(exc).__name__
+        daten = getattr(exc, "data", None)
+        frei = daten.get("frei_in_s") if isinstance(daten, dict) else None
+        _faden.llm_frei_in_s = float(frei) if isinstance(frei, (int, float)) else 0.0
         return standard
-    _faden.llm_fehler = ""
+    _faden.llm_fehler, _faden.llm_frei_in_s = "", 0.0
     ergebnis = json_aus(text, None)
     if ergebnis is None:
         print(f"[kognition] keine JSON-Antwort: {text[:200]!r}", flush=True)
@@ -312,10 +326,8 @@ def erinnere(anfrage: str, k: int = 6, praefix: str = "ep:", gewichte: dict | No
 
 
 def letzte_episoden(n: int = 20, seit: float = 0.0) -> list[dict]:
-    keys = [k for k in memory.keys("ep:", geteilt=True)][-n * 3:]
     out = []
-    for k in keys:
-        e = memory.get(k, geteilt=True)
+    for k, e in memory.eintraege("ep:", n * 3, geteilt=True):
         if isinstance(e, dict) and e.get("erstellt", 0) >= seit:
             out.append({"key": k, **e})
     return out[-n:]
@@ -329,8 +341,7 @@ def vorgaben() -> list[dict]:
     """Aktive Vorgaben des Menschen (dauerhafte Verhaltensanweisungen), älteste zuerst."""
     out = []
     try:
-        for k in memory.keys("vorgabe:", geteilt=True):
-            v = memory.get(k, None, geteilt=True)
+        for k, v in memory.eintraege("vorgabe:", geteilt=True):
             if isinstance(v, dict) and v.get("aktiv") is not False and isinstance(v.get("text"), str) and v["text"].strip():
                 erstellt = v.get("erstellt") if isinstance(v.get("erstellt"), (int, float)) else 0
                 out.append({"id": k[len("vorgabe:"):], "text": v["text"].strip()[:500], "erstellt": erstellt})
@@ -547,8 +558,7 @@ def vorgabe_melden(text: str, nachricht: str, ersetzt: str = "") -> dict | None:
 
 def einsichten(n: int = 12) -> list[dict]:
     out = []
-    for k in memory.keys("einsicht:", geteilt=True):
-        e = memory.get(k, geteilt=True)
+    for k, e in memory.eintraege("einsicht:", geteilt=True):
         if isinstance(e, dict) and e.get("stimmen", 1) > 0:
             out.append({"key": k, **e})
     out.sort(key=lambda e: (-e.get("stimmen", 1), -e.get("geaendert", 0)))
@@ -558,8 +568,7 @@ def einsichten(n: int = 12) -> list[dict]:
 def einsichten_begrenzen(maximal: int = EINSICHTEN_MAX) -> int:
     """Höchstens ``maximal`` aktive Einsichten; die schwächsten (Stimmen, Alter) werden archiviert."""
     alle = []
-    for k in memory.keys("einsicht:", geteilt=True):
-        e = memory.get(k, geteilt=True)
+    for k, e in memory.eintraege("einsicht:", geteilt=True):
         if isinstance(e, dict):
             alle.append((e.get("stimmen", 1), e.get("geaendert", 0), k))
     alle.sort(reverse=True)
@@ -613,8 +622,9 @@ def archiviere(key: str):
 # person:stimme (Sprache ohne Gesicht) – sein Wissen über ihn war zerstückelt, und auf ARIS landete eine Notiz des
 # Geistes über SICH SELBST unter person:mensch. Der Prüfstand wurde wie eine Person geführt („erwartet strikte
 # Einhaltung …“). Jetzt: Sammelnamen zeigen auf die bekannte Person, Prüfstand & Co. sind keine Personen.
-# Gesprächspartner, die kein Mensch sind: Prüfstand (Tests) und KI-Erzieher (0.11.40) – zählen nie als „mein Mensch“
-INTERNE_PARTNER = frozenset({"pruefstand", "erzieher", "schule"})
+# Gesprächspartner, die kein Mensch sind: Prüfstand (Tests), KI-Erzieher (0.11.40) und die
+# Vertretung meines Menschen (0.12.0) – zählen nie als „mein Mensch“
+INTERNE_PARTNER = frozenset({"pruefstand", "erzieher", "schule", "vertretung"})
 KEINE_PERSONEN = INTERNE_PARTNER | {"geist", "controller"}
 
 
@@ -630,8 +640,7 @@ def facharbeit_abgeben(fid: str, text: str) -> dict | None:
 def lernauftraege() -> list[dict]:
     """Aktive Lernaufträge meines Menschen (Schwerpunkte, Sonderaufgaben) – schreibt nur der Controller (0.11.41)."""
     out = []
-    for k in memory.keys("schule:", geteilt=True):
-        a = memory.get(k, None, geteilt=True)
+    for _, a in memory.eintraege("schule:", geteilt=True):
         if isinstance(a, dict) and a.get("aktiv", True) and isinstance(a.get("text"), str):
             out.append(a)
     return out
@@ -641,8 +650,7 @@ SAMMELNAMEN = frozenset({"mensch", "admin", "stimme", "nutzer", "benutzer", "use
 def bekannte_namen() -> dict[str, float]:
     """Namen der erkannten Gesichter → wie oft gesehen (Felder fremdbeschreibbar)."""
     namen: dict[str, float] = {}
-    for key in memory.keys("gesicht:", geteilt=True):
-        g = memory.get(key, None, geteilt=True)
+    for _, g in memory.eintraege("gesicht:", geteilt=True):
         if isinstance(g, dict) and isinstance(g.get("name"), str) and g["name"].strip():
             try:
                 gesehen = float(g.get("gesehen") or 0)
@@ -785,6 +793,18 @@ def einsicht_uebernehmen(text: str, partner: str) -> str | None:
     return key
 
 
+def erfolgsaussicht(quelle: str, kategorie: str = "", bisher: list[dict] | None = None) -> float:
+    """Wie wahrscheinlich gelingt mir so ein Ziel – aus meiner Bilanz, nicht aus dem Bauch: die eigene Quote je Herkunft und
+    Kategorie, bei wenigen Fällen zur allgemeineren hin gemildert. An 156 echten Zielen nachgerechnet lag die bloße Schätzung des
+    LLM weit daneben (Brier 0,34 bei 0,23 fürs Raten der Grundrate), die Bilanz deutlich näher (0,26)."""
+    fertig = [z for z in (ziele(None, 500) if bisher is None else bisher) if z.get("status") in ("erreicht", "gescheitert")]
+    p = 0.5
+    for gruppe in (fertig, [z for z in fertig if z.get("quelle") == quelle],
+                   [z for z in fertig if z.get("quelle") == quelle and z.get("kategorie") == kategorie]):
+        p = (sum(z["status"] == "erreicht" for z in gruppe) + 4 * p) / (len(gruppe) + 4)
+    return round(p, 3)
+
+
 def ziel_anlegen(text: str, kategorie: str = "allgemein", quelle: str = "") -> str | None:
     """Legt ein Ziel an. Selbst gesetzte Ziele (nicht vom Menschen) nur bis zur Tagesgrenze
     (Einstellung, vom Controller durchgesetzt) – Schutz vor Rückkopplungsschleifen."""
@@ -800,12 +820,139 @@ def ziel_anlegen(text: str, kategorie: str = "allgemein", quelle: str = "") -> s
 
 def ziele(status: str | None = None, n: int = 50) -> list[dict]:
     out = []
-    for k in memory.keys("ziel:", geteilt=True):
-        z = memory.get(k, geteilt=True)
+    for k, z in memory.eintraege("ziel:", geteilt=True):
         if isinstance(z, dict) and (status is None or z.get("status") == status):
             out.append({"key": k, **z})
     out.sort(key=lambda z: z.get("erstellt", 0))
     return out[-n:]
+
+
+def aufgaben() -> list[dict]:
+    """Die Prioritätenliste: offene Ziele, Vorhaben und Lernaufträge, Wichtigstes zuerst (``key``, ``ziel``, ``gewicht``,
+    ``pausiert``, ``wartet``, ``gesetzt``). Leer, wenn sie nicht zu haben ist."""
+    try:
+        return default_client().call("geist.aufgaben", {})
+    except Exception as exc:  # noqa: BLE001 – ohne Liste in der gewohnten Reihenfolge weiterarbeiten
+        print(f"[kognition] Prioritätenliste nicht lesbar: {exc}", flush=True)
+        return []
+
+
+def aufgabe_ordnen(key: str, grund: str = "", **wie) -> dict | None:
+    """Eine Aufgabe in der Prioritätenliste verschieben (``zuerst=True``, ``gewicht=0–10``, ``pausiert=True|False``). Was der
+    Mensch selbst geordnet hat, ändert der Controller nur, während er da ist."""
+    try:
+        return default_client().call("geist.aufgabe_ordnen", {"key": key, "grund": grund, **wie})
+    except Exception as exc:  # noqa: BLE001
+        print(f"[kognition] Aufgabe nicht verschoben: {exc}", flush=True)
+        return None
+
+
+# --------------------------------------------------------------------------- Warten statt scheitern
+# Woran ein Ziel gerade NICHT weiterkommt, ohne dass sein Weg falsch wäre. Live galten solche Ziele als gescheitert, ihre
+# Vorhaben als „zu oft umgeplant“: 8 von 9 wurden aufgegeben, obwohl nur das Kontingent leer oder kein Browser verbunden war.
+_AUSFALL = (
+    ("llm", re.compile(r"(?:Token|Request)-Limit pro |Kontingent des LLM|LLM nicht erreichbar|LLM-Verbindungsfehler|LLM nicht verfügbar"
+                       r"|Das LLM ist abgeschaltet|LLM-Fehler 5\d\d")),
+    ("geraet", re.compile(r"Kein Browser als (?P<geraet>Mikrofon|Kamera|Lautsprecher) verbunden"
+                          r"|(?P<geraet2>Mikrofon|Kamera|Lautsprecher) ist (?:abgeschaltet|nicht aktiviert|ausgeschaltet)")),
+)
+WARTEN_GERAET_MAX_S = 7 * 86400          # so lange wartet ein Ziel höchstens auf ein Gerät
+WARTEN_MEILENSTEIN_S = 24 * 3600         # ein Vorhaben sucht vorher einen Weg ohne es
+WARTEN_LLM_S = (60, 3600)                # frühestens bzw. spätestens nach so vielen Sekunden wieder versuchen
+
+
+def warten_auf_llm(frei_in_s: float = 0.0, grund: str = "") -> dict:
+    """``wartet`` für ein Ziel, dem nur das LLM fehlt: bis wann es ruht."""
+    dauer = max(WARTEN_LLM_S[0], min(WARTEN_LLM_S[1], frei_in_s or 300))
+    return {"art": "llm", "grund": grund[:200] or "LLM-Kontingent erschöpft", "seit": jetzt(), "bis": jetzt() + dauer}
+
+
+def warten_auf_geraet(z: dict, name: str) -> dict:
+    """``wartet`` für ein Ziel, dem ein Gerät fehlt. Ein Meilenstein ruht höchstens einen Tag, dann sucht das Vorhaben einen
+    anderen Weg."""
+    seit = z.get("geraet_seit") if isinstance(z.get("geraet_seit"), (int, float)) else jetzt()
+    return {"art": "geraet", "was": name, "grund": f"{name.capitalize()} nicht verbunden", "seit": seit,
+            "bis": seit + (WARTEN_MEILENSTEIN_S if z.get("vorhaben") else WARTEN_GERAET_MAX_S)}
+
+
+def ausfall(text: str) -> tuple[str, str] | None:
+    """(Art, was fehlt), wenn ein Ergebnis nur von einer Störung von außen erzählt: ``llm`` oder ``geraet``."""
+    for art, muster in _AUSFALL:
+        if m := muster.search(str(text or "")):
+            d = m.groupdict()
+            return art, (d.get("geraet") or d.get("geraet2") or "").lower()
+    return None
+
+
+def geraet_bereit(name: str) -> bool:
+    try:
+        return bool((default_client().call("geist.grenzen").get("geraete") or {}).get(name))
+    except Exception:  # noqa: BLE001 – unbekannt: lieber versuchen
+        return True
+
+
+def warten_vorbei(z: dict) -> bool:
+    """Kann ein Ziel, das auf etwas wartet (``wartet``), jetzt weitergehen?"""
+    w = z.get("wartet")
+    if not isinstance(w, dict) or not w.get("art"):
+        return True
+    zeit = lambda k: w.get(k) if isinstance(w.get(k), (int, float)) else 0      # noqa: E731 – fremdbeschreibbar
+    if w["art"] == "geraet":
+        return geraet_bereit(str(w.get("was") or "")) or jetzt() >= (zeit("bis") or zeit("seit") + WARTEN_GERAET_MAX_S)
+    if w["art"] == "lernen":
+        a = memory.get(f"lernauftrag:{w.get('was')}", None, geteilt=True)
+        return not isinstance(a, dict) or a.get("status") not in ("offen", "in_arbeit")
+    return jetzt() >= zeit("bis")
+
+
+NACHHOLEN_FENSTER_S = 14 * 86400
+NACHHOLEN_PRO_TAG = 10
+
+
+def ausfaelle_nachholen() -> list[str]:
+    """Was nur an einer Störung gescheitert ist, noch einmal aufnehmen – jedes Ziel und jedes Vorhaben genau einmal, am Tag
+    höchstens ``NACHHOLEN_PRO_TAG``. Rückgabe: wieder aufgenommene Texte."""
+    def erlaubt() -> bool:
+        return memory.erhoehen(f"metrik:nachgeholt:{time.strftime('%Y-%m-%d')}", 1, NACHHOLEN_PRO_TAG, geteilt=True) is not None
+    zahl = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0      # noqa: E731
+    out, grenze = [], jetzt() - NACHHOLEN_FENSTER_S
+    for key, z in memory.eintraege("ziel:", geteilt=True):
+        if (isinstance(z, dict) and z.get("status") == "gescheitert" and not z.get("nachgeholt") and not z.get("vorhaben")
+                and not z.get("wiederholt_durch") and zahl(z.get("erledigt")) >= grenze and (a := ausfall(z.get("ergebnis")))):
+            if not erlaubt():
+                return out
+            z.update({"status": "unterbrochen", "nachgeholt": jetzt(), "runden": 0, "bonus": 0, "zuletzt": 0,
+                      "ergebnis": "war nur an einer Störung gescheitert – wird fortgesetzt",
+                      "protokoll": [str(z.get("ergebnis"))[-1500:]]})
+            if a[0] == "geraet":
+                z["wartet"] = {"art": "geraet", "was": a[1], "grund": f"kein {a[1].capitalize()} verbunden", "seit": jetzt()}
+            z.pop("erledigt", None)
+            memory.set(key, z, geteilt=True)
+            out.append(str(z.get("text"))[:200])
+    aktiv = len(vorhaben("aktiv"))
+    for v in reversed(vorhaben("aufgegeben")):
+        ms = v["meilensteine"]
+        if aktiv >= VORHABEN_AKTIV_MAX:
+            break
+        if (v.get("nachgeholt") or v.get("grund") == "von meinem Menschen gestrichen" or zahl(v.get("erledigt")) < grenze
+                or not any(m.get("status") != "erreicht" and (ausfall(m.get("ergebnis")) or ("", ""))[0] == "llm" for m in ms)):
+            continue
+        if not erlaubt():
+            break
+        for m in ms:
+            if m.get("status") != "erreicht":
+                m.update({"status": "offen", "versuche": 0})
+                m.pop("ziel", None)
+        key = v.pop("key")
+        v.update({"status": "aktiv", "umplanungen": 0, "nachgeholt": jetzt(), "geaendert": jetzt()})
+        for feld in ("grund", "erledigt"):
+            v.pop(feld, None)
+        memory.set(key, v, geteilt=True)
+        aktiv += 1
+        out.append(v["text"][:200])
+    if out:
+        zaehle("ziele", "nachgeholt", len(out))
+    return out
 
 
 # --------------------------------------------------------------------------- Hartnäckigkeit
@@ -838,8 +985,7 @@ def ziel_stand() -> dict:
 def vergleichsbasis() -> dict:
     """Heutiger Stand und alle Einsichten – einmal geholt, für viele Ziele verwendbar."""
     einsichten = []
-    for k in memory.keys("einsicht:", geteilt=True):
-        e = memory.get(k, None, geteilt=True)
+    for _, e in memory.eintraege("einsicht:", geteilt=True):
         if isinstance(e, dict) and isinstance(e.get("text"), str) and isinstance(e.get("belege"), list):
             einsichten.append(e)
     return {"stand": ziel_stand(), "einsichten": einsichten}
@@ -932,8 +1078,7 @@ def _vorhaben_gueltig(v) -> bool:
 
 def vorhaben(status: str | None = None, n: int = 50) -> list[dict]:
     out = []
-    for k in memory.keys("vorhaben:", geteilt=True):
-        v = memory.get(k, None, geteilt=True)
+    for k, v in memory.eintraege("vorhaben:", geteilt=True):
         if _vorhaben_gueltig(v) and (status is None or v.get("status") == status):
             out.append({"key": k, **v})
     out.sort(key=lambda v: v.get("erstellt") if isinstance(v.get("erstellt"), (int, float)) else 0)
@@ -995,7 +1140,8 @@ def vorhaben_weiter(key: str) -> str | None:
     if zkey is None:
         return None
     z = memory.get(zkey, {}, geteilt=True) or {}
-    z.update({"vorhaben": key, "meilenstein": i, "erfolgskriterium": m.get("erfolgskriterium", "")})
+    z.update({"vorhaben": key, "meilenstein": i, "erfolgskriterium": m.get("erfolgskriterium", ""),
+              "erwartete_chance": erfolgsaussicht("vorhaben", "vorhaben")})
     memory.set(zkey, z, geteilt=True)
     m.update({"ziel": zkey, "status": "in_arbeit"})
     memory.set(key, v, geteilt=True)
@@ -1233,12 +1379,38 @@ def gerade() -> str:
     return "\n".join(teile)
 
 
-def kontextblock(anfrage: str = "", k: int = 5, gespraech: bool = False) -> str:
+def passende_einsichten(anfrage: str, n: int) -> list[dict]:
+    """Die ``n`` stärksten Einsichten; bei wenig Platz zuerst die, die etwas mit der Anfrage zu tun haben."""
+    alle = einsichten(EINSICHTEN_MAX)
+    if n >= 8 or not anfrage:
+        return alle[:n]
+    worte = set(stichwoerter(anfrage, 30))
+    return sorted(alle, key=lambda e: -len(worte & set(stichwoerter(str(e.get("text")), 30))))[:n]     # stabil: bei Gleichstand die stärkere
+
+
+def faehigkeiten_fuer(anfrage: str, liste: list[dict], n: int = 12) -> str:
+    """Zum Vorhaben passende Fähigkeiten mit Aufruf und Zweck, dazu die Zahl der übrigen. Live standen 166 bloße Namen in jedem
+    einzelnen Schritt – 1400 Tokens, aus denen trotzdem nicht hervorging, was sie tun."""
+    liste = [f for f in liste if isinstance(f, dict) and f.get("name")]
+    if not liste:
+        return "Vorhandene Fähigkeiten: keine"
+    text, worte = anfrage.lower(), set(stichwoerter(anfrage, 40))
+    punkte = {f["name"]: 100 * (str(f["name"]).lower() in text)
+              + len(worte & set(stichwoerter(f"{str(f['name']).replace('_', ' ')} {f.get('beschreibung') or ''}", 20))) for f in liste}
+    gut = sorted((f for f in liste if punkte[f["name"]]), key=lambda f: (-punkte[f["name"]], str(f["name"])))[:n]
+    rest = len(liste) - len(gut)
+    return ("Passende vorhandene Fähigkeiten:\n" + "\n".join(f"- {f['name']}{f.get('aufruf') or ''}: {str(f.get('beschreibung') or '')[:110]}" for f in gut)
+            if gut else "Vorhandene Fähigkeiten: keine passende") + (f"\n({rest} weitere zu anderen Themen)" if rest else "")
+
+
+def kontextblock(anfrage: str = "", k: int = 5, gespraech: bool = False, einsichten_n: int = 8, innen: bool | None = None) -> str:
     """Kernblock für jeden Gesprächsaufruf (MemGPT-Kernblöcke): Werte, Selbstbild, Stimmung,
     relevante Erinnerungen und gelernte Einsichten. ``gespraech``: für eine schnelle Antwort ohne Nachdenken – ohne
     den Wertekern (steht schon im Systemprompt), ohne Einsichten (zu abstrakt, lenken ab), ohne eigene Gedanken und
-    Messwerte (außer er fragt danach) und ohne die „Erinnerung“ an das, was eben erst gesagt wurde und ohnehin im Verlauf steht."""
-    innen = not gespraech or bool(INNEN_FRAGE.search(anfrage))
+    Messwerte (außer er fragt danach) und ohne die „Erinnerung“ an das, was eben erst gesagt wurde und ohnehin im Verlauf steht. ``innen``: Selbstbild und
+    Messwerte erzwingen oder weglassen; ``einsichten_n``: so viele Einsichten, bei weniger als acht die zur Anfrage passenden."""
+    if innen is None:
+        innen = not gespraech or bool(INNEN_FRAGE.search(anfrage))
     teile = [] if gespraech else [KERN]
     if (ib := identitaet_block()):
         teile.append(ib)
@@ -1256,7 +1428,7 @@ def kontextblock(anfrage: str = "", k: int = 5, gespraech: bool = False) -> str:
     iw = innenwelt() if innen else ""
     if iw:
         teile.append("INNENWELT (echte, gemessene Zustände – nur darauf stützen, wenn du über dich sprichst):\n" + iw)
-    ins = [] if gespraech else einsichten(8)
+    ins = [] if gespraech else passende_einsichten(anfrage, einsichten_n)
     if ins:
         teile.append("Gelernte Einsichten:\n" + "\n".join(f"- {e['text']}" for e in ins))
     if anfrage:

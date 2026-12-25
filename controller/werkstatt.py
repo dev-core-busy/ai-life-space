@@ -27,7 +27,6 @@ from pathlib import Path
 from lifespace import protocol
 
 from .ipc import RpcError
-from .llm import HINTERGRUND_ANTEIL
 from .manifest import Manifest, ManifestError, load as manifest_laden
 from .sandbox import SandboxError
 
@@ -36,24 +35,24 @@ log = logging.getLogger(__name__)
 KENNUNG = "@werkstatt:"
 OFFEN_MAX = 4                        # gleichzeitig im ganzen System
 OFFEN_JE_SKRIPT = 2
-LEBENSDAUER_S = 45 * 60
+LEBENSDAUER_S = 80 * 60               # muss länger sein als die längste Wartezeit in der Schlange (llm.WARTEN_S)
 BEFEHLE_MAX = 120
 BEFEHL_S, BEFEHL_MAX_S = 60, 180
 ANFANG, ENDE = 4000, 4000            # so viele Zeichen einer Ausgabe bleiben (wie beim Vorbild: Kopf und Ende)
 DATEI_MAX, DATEIEN_MAX = 256 * 1024, 40
 PROTOKOLL_MAX = 20
-NEBEN_WERKSTATT = 0.5                # so viel der LLM-Limits bleibt den anderen, solange programmiert wird
+WERKSTATT_RANG = 1.5                 # so viel weiter vorn steht ein laufender Programmierauftrag in der Schlange vor dem LLM
 LIMITS = {"ram_mb": 1024, "cpu_s": BEFEHL_MAX_S, "dateigroesse_mb": 50}
 
 # In der Werkstatt echt: Lesen, Denken, Nachschlagen, Pakete. Gedächtnis und der Rest: siehe ``_trocken``.
 ECHT = frozenset({"ping", "whoami", "llm.chat", "llm.abbrechen", "llm.verbrauch", "packages.install", "packages.list",
                   "memory.search", "events.subscribe", "events.unsubscribe", "process.list", "geist.grenzen",
-                  "web.search", "verbund.status", "verbund.gemeinsam"})
+                  "web.search", "geist.aufgaben", "verbund.status", "verbund.gemeinsam"})
 # Wirkt nach außen: nur aufschreiben, mit einer unauffälligen Antwort
 TROCKEN = {"events.publish": {"zugestellt": 0}, "lautsprecher.sagen": {"gesprochen": True, "dauer_s": 0.0},
            "lautsprecher.abspielen": {"dauer_s": 0.0}, "lautsprecher.ausgesprochen": {}, "dialog.teil": {},
            "process.start": {"name": ""}, "process.spawn": {"name": "", "manifest": {}, "gestartet": False},
-           "leinwand.erstellen": {"id": 0}, "leinwand.senden": {"nr": 0}, "geist.vorgabe_melden": {"neu": False}}
+           "leinwand.erstellen": {"id": 0}, "leinwand.senden": {"nr": 0}, "geist.vorgabe_melden": {"neu": False}, "geist.aufgabe_ordnen": {}}
 
 
 class WerkstattFehler(Exception):
@@ -251,12 +250,18 @@ class Werkstatt:
             except OSError:
                 pass
 
-    def llm_anteil(self, skript: str | None) -> float:
-        """Anteil der LLM-Limits, den ``skript`` im Hintergrund nutzen darf. Solange programmiert wird, treten die anderen
-        zurück: Live schöpften Gedankenstrom & Co. ihren Anteil jede Stunde ganz aus – ein Auftrag käme nie durch."""
+    def rang_zuschlag(self, skript: str | None) -> float:
+        """Wer gerade programmiert, hält eine Werkstatt offen und kommt in der Schlange vor dem LLM etwas früher dran. (Bis 0.11.81
+        durften die anderen solange nur die halben Limits nutzen: Bei Daueraufträgen standen Ziele des Menschen still.)"""
         jetzt, name = time.time(), str(skript or "").split("@")[0]
-        offen = {r.skript for r in self.raeume.values() if jetzt - r.seit < LEBENSDAUER_S}
-        return HINTERGRUND_ANTEIL if not offen or name in offen else NEBEN_WERKSTATT
+        return WERKSTATT_RANG if any(r.skript == name and jetzt - r.seit < LEBENSDAUER_S for r in self.raeume.values()) else 0.0
+
+    def gewartet(self, skript: str, sekunden: float):
+        """Warten auf das LLM-Kontingent zählt nicht zur Lebensdauer einer Werkstatt."""
+        if sekunden > 0:
+            for r in self.raeume.values():
+                if r.skript == skript:
+                    r.seit = min(time.time(), r.seit + sekunden)
 
     # -- Trockenlauf ----------------------------------------------------------
     def raum_von(self, skript: str | None) -> Raum | None:
@@ -289,6 +294,16 @@ class Werkstatt:
     async def _gedaechtnis(self, raum: Raum, name: str, f, ctx, params):
         """Geschriebenes gilt nur in dieser Werkstatt; gelesen wird darunter das echte Gedächtnis."""
         bereich, key, neu = bool(params.get("geteilt")), str(params.get("key") or ""), raum.gedaechtnis
+        if name == "memory.eintraege":
+            prefix, letzte = str(params.get("prefix") or ""), params.get("letzte")
+            alle = dict(await f(ctx, {**params, "letzte": None}))
+            for (b, k), (da, w) in neu.items():
+                if b == bereich and k.startswith(prefix):
+                    alle[k] = w
+                    if not da:
+                        alle.pop(k)
+            geordnet = sorted(alle.items())
+            return geordnet if letzte is None else geordnet[max(0, len(geordnet) - max(0, int(letzte))):]
         if name == "memory.keys":
             prefix = str(params.get("prefix") or "")
             alle = set(await f(ctx, params))

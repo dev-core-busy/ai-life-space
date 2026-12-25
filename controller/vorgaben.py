@@ -26,6 +26,7 @@ from collections import deque
 
 from lifespace import kognition
 
+from .llm import WARTEN_S
 from .store import SHARED
 
 log = logging.getLogger(__name__)
@@ -301,7 +302,7 @@ async def bewerten(vs: "Vorgaben", llm, dialog: list[dict], *, erzwingen: bool =
             '"verstoesse": [Nummern], "begruendung": "…"}]}')
         text = ""
         for _ in range(2):                       # denkende Modelle: leere Antwort bei Längenabbruch einmal wiederholen
-            r = await llm.chat([{"role": "user", "content": prompt}], max_tokens=8000, wer="Vorgaben-Prüfung")
+            r = await llm.chat([{"role": "user", "content": prompt}], max_tokens=8000, wer="Vorgaben-Prüfung", warten_s=WARTEN_S, rang=5.0)
             text = str(r.get("content") or "")
             if text.strip() or r.get("stop_reason") != "length":
                 break

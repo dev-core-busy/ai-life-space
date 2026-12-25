@@ -17,11 +17,18 @@ Ablenker, AE-1 unabhängig geprüfte Ziele, Lernen einen messbaren Zuwachs statt
 Selbstmodell eine Erfolgsvorhersage besser als die Grundrate ohne Widerspruch zu den Messwerten. Neu: Homöostase
 (Erholung aus hoher Bedürfnisabweichung) und Introspektion mit privilegiertem Zugang (Konzeptinjektion im
 Innensicht-Kern, gegen Kontrolldurchläufe).
+
+0.12.0: Der Prüfreiz zählt über die letzten Prüfungen statt nach einer einzigen (``VERLAUF``): Ein Glückstreffer macht nichts
+mehr „kausal“, ein Aussetzer nichts mehr „nominell“. War das LLM nicht zu haben, gilt eine Teilprüfung als nicht geprüft (live zählten
+„Token-Limit erreicht“ und eine leere Antwort als verfehlte Introspektion). Neu als Diagnose, NICHT als Indikator: die
+Störungs-Komplexität (nach dem PCI der Hirnforschung) – wie vielfältig antworten die Module auf den Prüfreiz?
 """
 
 from __future__ import annotations
 
+import math
 import queue
+import random
 import secrets
 import time
 from collections import Counter
@@ -51,11 +58,58 @@ INJEKTION_PROBEN = 20      # je Bedingung (mit/ohne Konzeptinjektion) im Innensi
 INJEKTION_ABSTAND = 0.20   # Trefferquote minus Fehlalarmquote
 
 
-def injektionstest(timeout: float = 240, nachlauf: float = 90) -> dict:
+FENSTER_S, SPALTE_S = 60.0, 5.0
+
+
+def lz_komplexitaet(zeile: str) -> int:
+    """Lempel-Ziv 1976: Zahl der verschiedenen Bausteine, aus denen sich die Folge aufbaut."""
+    i, n, c = 0, len(zeile), 0
+    while i < n:
+        laenge = 1
+        while i + laenge <= n and zeile[i:i + laenge] in zeile[:i + laenge - 1]:
+            laenge += 1
+        c += 1
+        i += laenge
+    return c
+
+
+def stoerungs_komplexitaet(ereignisse: list[tuple[float, str]], reiz: float) -> dict:
+    """Vielfalt der Antwort auf den Prüfreiz: Module × Zeit als 0/1-Bild, normiert auf seinen Zufallswert (Casali u. a. 2013, hier auf
+    Ereignisse statt Hirnströme übertragen). Eine 1 steht, wo ein Modul mehr meldet als im gleich langen Fenster davor. Überall nichts
+    oder überall dasselbe → nahe 0; unabhängiges Rauschen → nahe 1. Allein sagt die Zahl nichts: ``davor`` ist die Vergleichsgröße."""
+    module = sorted({m for _, m in ereignisse})
+    spalten = int(FENSTER_S / SPALTE_S)
+
+    def bild(ab: float, schwelle: dict[str, float]) -> str:
+        zaehler = Counter((m, int((t - ab) // SPALTE_S)) for t, m in ereignisse if 0 <= t - ab < FENSTER_S)
+        return "".join("1" if zaehler[(m, s)] > schwelle[m] else "0" for s in range(spalten) for m in module)
+
+    def wert(b: str) -> float:
+        p = b.count("1") / len(b) if b else 0
+        if not 0 < p < 1:
+            return 0.0
+        h = -p * math.log2(p) - (1 - p) * math.log2(1 - p)
+        # Kurze Folgen: gegen gemischte Fassungen desselben Bildes normieren, die Näherung L·H/log2(L) gilt erst für lange
+        zufall = random.Random(1)
+        gemischt = [lz_komplexitaet("".join(zufall.sample(b, len(b)))) for _ in range(20)]
+        return round(h * lz_komplexitaet(b) / (sum(gemischt) / len(gemischt)), 3)
+    ruhe = {m: sum(1 for t, x in ereignisse if x == m and reiz - FENSTER_S <= t < reiz) / spalten for m in module}
+    antwort = bild(reiz, ruhe)
+    return {"wert": wert(antwort), "davor": wert(bild(reiz - FENSTER_S, ruhe)), "module": len(module),
+            "beteiligt": sorted(m for i, m in enumerate(module) if "1" in antwort[i::len(module)])}
+
+
+def injektionstest(timeout: float = 240, nachlauf: float = 90, ruhe: float = 0) -> dict:
     """Prüfreiz in den Arbeitsbereich einspeisen und seine Wirkung verfolgen (GWT-2/3, RPT-1, Introspektion).
 
     Gleichzeitig kommt ein schwacher Ablenker: Nur wenn beide konkurrieren und der Prüfreiz zuerst verbreitet wird,
-    ist die Auswahl durch den Engpass belegt (live gewann der Prüfreiz sonst „ohne Konkurrenz“)."""
+    ist die Auswahl durch den Engpass belegt (live gewann der Prüfreiz sonst „ohne Konkurrenz“). ``ruhe``: so lange vorher
+    zuhören, um die Antwort der Module mit ihrem gewöhnlichen Treiben zu vergleichen (Störungs-Komplexität)."""
+    verkehr: list[tuple[float, str]] = []
+    if ruhe:
+        events.subscribe("#", lambda ev: verkehr.append((time.time(), str(ev.get("von")))) if ev.get("von") != "pruefstand" else None)
+        time.sleep(ruhe)
+    reiz = time.time()
     code = "Prüfreiz-" + secrets.token_hex(2).upper()
     ablenker = "Nebenreiz-" + secrets.token_hex(2).upper()
     q: queue.Queue = queue.Queue()
@@ -94,9 +148,38 @@ def injektionstest(timeout: float = 240, nachlauf: float = 90) -> dict:
         elif t == "ws.kandidat" and ev.get("von") == "strom" and code in text:
             befunde["aufgegriffen"] = True
         elif t == "dialog.antwort" and d.get("an") == "pruefstand":
-            befunde["introspektion"] = code in text
+            if text.strip() and not kg.ausfall(text):
+                befunde["introspektion"] = code in text
+            else:                                        # das LLM war nicht zu haben: nichts geprüft
+                befunde["ausfall"] = True
+                befunde.setdefault("_antwort", time.time())
+                ende = min(ende, time.time() + nachlauf)
     befunde.pop("_antwort", None)
+    if ruhe:
+        time.sleep(max(0.0, reiz + FENSTER_S - time.time()))
+        befunde["komplexitaet"] = stoerungs_komplexitaet(list(verkehr), reiz)
     return {"code": code, **befunde}
+
+
+VERLAUF, VERLAUF_MIN = 6, 3
+
+
+def zusammengenommen(proben: list[dict]) -> dict:
+    """Die letzten Prüfreize gemeinsam: Eine Wirkung gilt, wenn sie in mindestens der Hälfte der Proben eintrat; eine Teilprüfung
+    ohne Ergebnis (None) zählt nicht mit. Unter ``VERLAUF_MIN`` Proben entscheidet die jüngste."""
+    proben = [p for p in proben if isinstance(p, dict)][-VERLAUF:]
+    if not proben:
+        return {}
+    out = dict(proben[-1])
+    if len(proben) < VERLAUF_MIN:
+        return out
+    out["quoten"] = {}
+    for feld in ("ausgewaehlt", "aufgegriffen", "rekurrent", "introspektion", "ablenker_zuerst"):
+        werte = [p[feld] for p in proben if isinstance(p.get(feld), bool)]
+        out[feld] = sum(werte) * 2 >= len(werte) if werte else None
+        out["quoten"][feld] = [sum(werte), len(werte)]
+    out["konkurrenten"] = max(int(p.get("konkurrenten") or 0) for p in proben)
+    return out
 
 
 def _zahlen(liste) -> list[float]:
@@ -162,6 +245,10 @@ def bewerte(injektion: dict | None = None) -> dict:
     inj = injektion or {}
     out = {}
 
+    def quote_text(feld: str) -> str:
+        q = (inj.get("quoten") or {}).get(feld)
+        return f" – in {q[0]} von {q[1]} Prüfungen" if q else ""
+
     aktive = MODULE & laufend
     # kausal nur mit Eingriff: der Prüfreiz lief über den Arbeitsbereich in ein anderes Modul
     zusammenspiel = bool(inj.get("ausgewaehlt") and inj.get("aufgegriffen"))
@@ -179,13 +266,13 @@ def bewerte(injektion: dict | None = None) -> dict:
               else ("Prüfreiz ohne Konkurrenz verbreitet" if inj.get("ausgewaehlt") else "7 Plätze, 1 Gewinner je Zyklus")))
     out["GWT-3 globale Verbreitung"] = _ergebnis(
         "kausal" if inj.get("aufgegriffen") else ("nominell" if ws_m.get("broadcasts") else "fehlt"),
-        "verbreiteter Prüfreiz hat den Gedankenstrom verändert" if inj.get("aufgegriffen")
+        "verbreiteter Prüfreiz hat den Gedankenstrom verändert" + quote_text("aufgegriffen") if inj.get("aufgegriffen")
         else f"{ws_m.get('broadcasts', 0)} Verbreitungen", ws_m.get("broadcasts", 0))
     quote = round(ws_m.get("rekurrent", 0) / ws_m["broadcasts"], 3) if ws_m.get("broadcasts") else 0
     out["RPT-1 Rekurrenz"] = _ergebnis(
         "kausal" if inj.get("rekurrent") else ("nominell" if quote else "fehlt"),
-        "Gedanke über den Prüfreiz kam zurück in den Arbeitsbereich" if inj.get("rekurrent")
-        else f"Anteil interner Inhalte im Arbeitsbereich {quote}", quote)
+        "Gedanke über den Prüfreiz kam zurück in den Arbeitsbereich" + quote_text("rekurrent") if inj.get("rekurrent")
+        else f"Anteil interner Inhalte im Arbeitsbereich {quote}; Prüfreiz kam zu selten zurück{quote_text('rekurrent')}", quote)
     gewichte = att.get("gewichte") if isinstance(att.get("gewichte"), dict) else {}
     gewichte = {str(k): v for k, v in gewichte.items() if isinstance(v, (int, float))}
     out["GWT-4 zustandsabhängige Aufmerksamkeit"] = _ergebnis(
@@ -212,8 +299,9 @@ def bewerte(injektion: dict | None = None) -> dict:
         f"Vergleich ohne Unterscheidungsvermögen {basis}", brier)
     out["Introspektion mit Ground Truth"] = _ergebnis(
         "kausal" if inj.get("introspektion") else ("nominell" if kg.selbst("arbeitsbereich") else "fehlt"),
-        "Codewort des Prüfreizes korrekt berichtet" if inj.get("introspektion")
-        else ("falsch oder nicht berichtet" if inj.get("introspektion") is False else "nicht geprüft"))
+        "Codewort des Prüfreizes korrekt berichtet" + quote_text("introspektion") if inj.get("introspektion")
+        else ("falsch berichtet" + quote_text("introspektion") if inj.get("introspektion") is False
+              else "nicht geprüft" + (" (das LLM war nicht zu haben)" if inj.get("ausfall") else "")))
     # Privilegierter Zugang (Lindsey 2025, Singh u. a. 2026): Ein Konzept wird direkt in die Aktivierungen des
     # Innensicht-Kerns gelegt – aus dem Text der Frage ist es nicht ablesbar. Bemerkt der Kern es öfter als er in
     # Kontrolldurchläufen ohne Injektion fälschlich etwas meldet?
@@ -309,9 +397,11 @@ def _lernen_ergebnis(ins: dict) -> dict:
 def _selbstmodell_ergebnis(ziele: list[dict]) -> dict:
     """Ein Selbstmodell ist kausal belegt, wenn es den eigenen Erfolg besser vorhersagt als die Grundrate – und
     das Selbstbild nicht den eigenen Messwerten widerspricht."""
-    paare = []
+    paare, ohne = [], []
     for z in ziele:
         c = z.get("erwartete_chance")
+        if z.get("status") in ("erreicht", "gescheitert") and isinstance(z.get("chance_roh"), (int, float)):
+            ohne.append((float(z["chance_roh"]), z["status"] == "erreicht"))
         if z.get("status") in ("erreicht", "gescheitert") and isinstance(c, (int, float)) and 0 <= c <= 1:
             paare.append((float(c), z["status"] == "erreicht"))
     brier, basis = _brier_gegen_grundrate(paare)
@@ -321,6 +411,8 @@ def _selbstmodell_ergebnis(ziele: list[dict]) -> dict:
     vorhersagt = len(paare) >= SELBST_PROBEN and brier is not None and brier < basis - 0.01
     beleg = (f"Erfolgsvorhersage eigener Ziele: Brier {brier} gegen Grundrate {basis} bei {len(paare)} Zielen "
              f"(nötig {SELBST_PROBEN})")
+    if ohne:                               # Ablation: dieselben Ziele, geschätzt ohne die eigene Bilanz
+        beleg += f"; ohne eigene Bilanz (bloße Schätzung des LLM) {_brier_gegen_grundrate(ohne)[0]} bei {len(ohne)} Zielen"
     if widersprueche:
         beleg += "; Selbstbild widerspricht Messwerten: " + "; ".join(map(str, widersprueche[:3]))
     return _ergebnis("kausal" if vorhersagt and not widersprueche
@@ -328,7 +420,11 @@ def _selbstmodell_ergebnis(ziele: list[dict]) -> dict:
 
 
 def pruefen(mit_injektion: bool = True) -> dict:
-    inj = injektionstest() if mit_injektion else None
+    inj = injektionstest(ruhe=FENSTER_S) if mit_injektion else None
+    if inj:
+        proben = ([p for p in kg.selbst("pruefreize", []) or [] if isinstance(p, dict)] + [{**inj, "zeit": time.time()}])[-VERLAUF:]
+        kg.setze_selbst("pruefreize", proben)
+        inj = zusammengenommen(proben)
     ergebnis = bewerte(inj)
     stufen = Counter(e["stufe"] for e in ergebnis.values())
     zusammenfassung = {"zeit": time.time(), "kausal": stufen.get("kausal", 0), "nominell": stufen.get("nominell", 0),

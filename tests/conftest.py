@@ -73,9 +73,24 @@ def keine_einbettungsschleife(monkeypatch):
     monkeypatch.setattr("controller.entwicklung.Entwicklung.schleife", ruhe)
     monkeypatch.setattr("controller.erziehung.Erziehung.schleife", ruhe)     # Tests starten Sitzungen gezielt
     monkeypatch.setattr("controller.schule.Schule.schleife", ruhe)
+    monkeypatch.setattr("controller.vertretung.Vertretung.schleife", ruhe)
     monkeypatch.setattr("controller.oberstufe.Oberstufe.schleife", ruhe)
     monkeypatch.setattr("controller.verbundpruefung.Verbundpruefung.schleife", ruhe)
     monkeypatch.setattr("controller.sicherung.Sicherung.schleife", ruhe)
+
+
+@pytest.fixture(autouse=True)
+def sammelabruf_aus_der_attrappe(monkeypatch):
+    """Viele Tests ersetzen ``memory.keys``/``memory.get`` durch ein dict: ``memory.eintraege`` liest dann aus denselben."""
+    from lifespace import memory
+    echt, keys, get = memory.eintraege, memory.keys, memory.get
+
+    def eintraege(prefix, letzte=None, *, geteilt=False):
+        if memory.keys is keys and memory.get is get:
+            return echt(prefix, letzte, geteilt=geteilt)
+        alle = sorted(k for k in memory.keys(prefix, geteilt=geteilt) if k.startswith(prefix))
+        return [(k, memory.get(k, None, geteilt=geteilt)) for k in (alle if letzte is None else alle[max(0, len(alle) - letzte):])]
+    monkeypatch.setattr(memory, "eintraege", eintraege)
 
 
 @pytest.fixture

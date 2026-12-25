@@ -37,8 +37,7 @@ def kennung(strategie: dict) -> str:
 
 def archiv() -> dict[str, dict]:
     out = {}
-    for k in lifespace.memory.keys("evo:strategie:", geteilt=True):
-        e = lifespace.memory.get(k, None, geteilt=True)
+    for k, e in lifespace.memory.eintraege("evo:strategie:", geteilt=True):
         if isinstance(e, dict):
             out[k.rsplit(":", 1)[1]] = e
     return out

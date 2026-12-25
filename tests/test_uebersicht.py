@@ -39,7 +39,7 @@ def test_zaehlt_ziele_vorhaben_vorgaben(tmp_path):
     assert [(v["key"], v["fertig"], v["gesamt"], v["blockiert"]) for v in d["vorhaben"]["aktiv"]] == [("vorhaben:a", 1, 2, 1)]
     assert d["vorhaben"]["aufgegeben_zahl"] == 1 and d["vorhaben"]["aufgegeben"][0]["grund"] == "zu oft umgeplant"
     assert d["vorgaben"] == {"aktiv": 3, "bewertet": 2, "mittel": 65, "schwach": 1}
-    assert d["offen"] == {"freigaben": 2, "unterbrochen": 1, "schule": 1}
+    assert d["offen"] == {"freigaben": 2, "unterbrochen": 1, "schule": 1, "fragen": 0}
 
 
 def test_wiederholen(tmp_path):
