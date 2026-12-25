@@ -773,6 +773,28 @@ class Store:
         rows = self._q("SELECT nr, id, ts, richtung, partner, art, daten FROM verbund WHERE id = ?", (str(vid),))
         return self._verbund_zeile(rows[0]) if rows else None
 
+    def verbund_wartend(self, partner: str) -> list[dict]:
+        """Nachrichten an diesen Partner, die ihn noch nicht erreicht haben – älteste zuerst."""
+        return [self._verbund_zeile(z) for z in self._q(
+            "SELECT nr, id, ts, richtung, partner, art, daten FROM verbund WHERE art='nachricht' AND richtung='aus' "
+            "AND lower(partner) = lower(?) AND json_extract(daten, '$.zustellung') = 'wartet' ORDER BY nr", (partner,))]
+
+    def verbund_zustellung(self, vid: str, stand: str):
+        """Leer = zugestellt, sonst warum nicht."""
+        with self._lock:
+            self._db.execute("UPDATE verbund SET daten = json_set(daten, '$.zustellung', ?) WHERE id = ?", (stand, vid))
+
+    def verbund_letzte(self, partner: str) -> float | None:
+        """Zeitpunkt der jüngsten Nachricht mit diesem Partner, gleich in welcher Richtung."""
+        return self._q("SELECT MAX(ts) FROM verbund WHERE art='nachricht' AND lower(partner) = lower(?)", (partner,))[0][0]
+
+    def verbund_unbeantwortet(self, seit: float) -> list[dict]:
+        """Empfangene, nicht beendete Nachrichten seit ``seit``, auf die keine Antwort hinausging."""
+        return [self._verbund_zeile(z) for z in self._q(
+            "SELECT nr, id, ts, richtung, partner, art, daten FROM verbund WHERE art='nachricht' AND richtung='ein' AND ts >= ? "
+            "AND NOT coalesce(json_extract(daten, '$.ende'), 0) AND id NOT IN (SELECT coalesce(json_extract(daten, '$.antwort_auf'), '') "
+            "FROM verbund WHERE richtung='aus' AND art='nachricht') ORDER BY nr", (seit,))]
+
     def verbund_verlauf(self, partner: str = "", limit: int = 200, faden: str = "") -> list[dict]:
         sql, args = "SELECT nr, id, ts, richtung, partner, art, daten FROM verbund WHERE 1=1", []
         if partner:

@@ -3600,7 +3600,7 @@ async function loadVerbund() {
   if (sel.innerHTML !== optionen) { sel.innerHTML = optionen; sel.value = gewaehlt; }
   $("#vb-partner-stand").innerHTML = !st.aktiv ? '<span class="badge">Verbund aus</span>'
     : (st.partner || []).map(p => `<span class="badge ${!p.erlaubt ? "" : p.erreichbar ? "ok" : p.erreichbar === false ? "err" : ""}"
-        title="${esc(p.fehler || "")}">${esc(p.name)}${!p.erlaubt ? " (gesperrt)" : ""}</span>`).join(" ") || '<span class="muted">keine Partner</span>';
+        title="${esc(p.fehler || "")}">${esc(p.name)}${!p.erlaubt ? " (gesperrt)" : ""}${p.wartend ? ` · ${esc(p.wartend)} ${p.wartend === 1 ? "Nachricht wartet" : "Nachrichten warten"}` : ""}</span>`).join(" ") || '<span class="muted">keine Partner</span>';
   const ich = st.name || "ich";
   // Ein Gespräch = ein Faden: Frage, Antwort, Gegenantwort … Wissensabfragen, die ein Geist dabei stellt, gehören dazu
   // (Feld faden; ältere Einträge ohne: nächste Nachricht desselben Partners in derselben Richtung binnen 10 min).
@@ -3636,7 +3636,7 @@ async function loadVerbund() {
       + `<span class="vb-kopf">${fmtTime(e0.ts)} · ${richtung} · ${n.length} ${n.length === 1 ? "Nachricht" : "Nachrichten"}`
       + ` · <span class="badge ${stand === "läuft" ? "ok" : ""}">${stand}</span></span>`
       + `<span class="vb-thema" title="${esc(vbThema(e0.text))}">${esc(vbThema(e0.text))}</span></summary>`
-      + g.map(e => e.art !== "nachricht" ? abfrage(e) : `<div class="vb-nachricht ${e.richtung === "aus" ? "aus" : ""}"><div class="muted">${wer(e)} · ${fmtTime(e.ts)} · ${esc(e.runde)}/${esc(st.runden_max)}${e.ende ? " · beendet" : ""}</div>${md(String(e.text || ""))}</div>`).join("")
+      + g.map(e => e.art !== "nachricht" ? abfrage(e) : `<div class="vb-nachricht ${e.richtung === "aus" ? "aus" : ""}"><div class="muted">${wer(e)} · ${fmtTime(e.ts)} · ${esc(e.runde)}/${esc(st.runden_max)}${e.ende ? " · beendet" : ""}${e.zustellung === "wartet" ? ` · wartet auf ${esc(e.partner)}` : e.zustellung ? ` · nicht zugestellt (${esc(e.zustellung)})` : ""}</div>${md(String(e.text || ""))}</div>`).join("")
       + "</details>";
   }).join("") || `<div class="muted">${suche ? `Keine Gespräche mit „${esc(suche)}“` : "Noch keine Gespräche mit anderen Geistern."}</div>`;
   $("#vb-treffer").textContent = suche ? `Treffer: ${alle.length} ${alle.length === 1 ? "Gespräch" : "Gespräche"}` : "";

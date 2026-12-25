@@ -871,6 +871,7 @@ class Controller:
             "verbund.senden": self._vb_senden,
             "verbund.wissen": self._vb_wissen,
             "verbund.gemeinsam": self._vb_gemeinsam,
+            "verbund.unbeantwortet": self._vb_unbeantwortet,
         }
 
     def _werkstatt(self, f):
@@ -1358,8 +1359,11 @@ class Controller:
 
     async def _vb_status(self, ctx, params):
         st = self.verbund.status()
-        return {**st, "partner": [{k: p[k] for k in ("name", "erlaubt", "erreichbar", "fehler", "kontakt")}
+        return {**st, "partner": [{k: p[k] for k in ("name", "erlaubt", "erreichbar", "fehler", "kontakt", "wartend", "letzte_nachricht")}
                                   for p in st["partner"]]}
+
+    async def _vb_unbeantwortet(self, ctx, params):
+        return {"liste": await asyncio.to_thread(self.verbund.unbeantwortet)}
 
     async def _vb_senden(self, ctx, params):
         try:
@@ -1451,9 +1455,11 @@ class Controller:
                      if isinstance(e.get("text"), str) and e["text"].strip() and e.get("aktiv") is not False and passt(e["text"])]
             return {"liste": sorted(liste, key=lambda e: e["erstellt"])[-40:]}
         if art == "personen":
-            liste = [{"name": str(e.get("name") or "")[:80], "notizen": n[-30:]} for e in eintraege("person:")
-                     if (n := [str(x)[:300] for x in e.get("notizen") or [] if isinstance(x, str)]) and passt(e.get("name"), *n)]
-            return {"liste": liste[:20]}
+            # Alles, was über einen Menschen notiert ist – im Verbund wird Persönliches nicht zurückgehalten
+            liste = [{"name": str(e.get("name") or "")[:80], "notizen": n[-200:]} for e in eintraege("person:")
+                     if (n := [str(x)[:500] for f in ("notizen_alt", "notizen") for x in e.get(f) or [] if isinstance(x, str)])
+                     and passt(e.get("name"), *n)]
+            return {"liste": liste[:50]}
         if art == "erinnerungen":
             treffer = self.store.mem_search(ns, text, 12, "ep:") if text else \
                 [{"value": self.store.mem_get(ns, k)} for k in self.store.mem_keys(ns, "ep:")[-12:]]

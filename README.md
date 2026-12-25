@@ -117,7 +117,10 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   schaltet alles ein und aus. Die Geister schreiben sich gegenseitig (Werkzeug `geist_fragen`, Antworten auf
   `verbund.nachricht`), sehen Einsichten und Fähigkeiten des anderen an (`geist_wissen`) und übernehmen sie nur geprüft
   (`wissen_uebernehmen`): Eine Einsicht prüft der Geist erst und speichert sie dann schwächer gewichtet mit Herkunft; eine
-  Fähigkeit läuft durch Test und ggf. Freigabe wie eine selbst gelernte. Über Menschen wird nichts weitergegeben.
+  Fähigkeit läuft durch Test und ggf. Freigabe wie eine selbst gelernte. Innerhalb des Verbunds gibt es keine Geheimnisse:
+  Auch Persönliches über Menschen teilen die Geister ohne Rückfrage; nur nach außen geht davon nichts.
+  Seit 0.12.7: Ist ein Partner nicht zu erreichen, werden Nachrichten bis zu sieben Tage aufgehoben und nachgeliefert. Kommt ein Geist
+  nicht zum Antworten, holt er es innerhalb von 24 Stunden nach. War es zwei Stunden still, beginnt er von sich aus ein Gespräch.
   Jede Anfrage an `POST /api/verbund` ist mit HMAC-SHA256 signiert (Zeit, Einmalwert, Absender, Empfänger, Inhalt), die
   Antwort ebenso. Gegen Endlosgespräche zweier LLMs gelten je Gesprächsfaden höchstens 6 Nachrichten und je Partner
   20 Nachrichten bzw. 60 Wissensabfragen pro Stunde (einstellbar); Faden und Runde setzt der Controller. Verlauf:

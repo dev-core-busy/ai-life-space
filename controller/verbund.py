@@ -15,6 +15,9 @@
 * ``abgleich`` (``abgleich.py``): alle zwei Minuten holt jede Seite, was die andere neu weiß – alles, auch Persönliches. Die
   Verbundenen sind eine Einheit; nach außen geht Persönliches nie (``privat.py``). Wissensabfragen beantwortet danach die
   eigene Kopie, auch wenn der Partner gerade aus ist.
+* Ist der Partner nicht zu erreichen, abgeschaltet oder pausiert, geht keine Nachricht verloren: Sie wird aufgehoben
+  (``zustellung``) und beim nächsten Kontakt nachgeliefert (``zustellen``). Was ein Geist von einem anderen noch nicht
+  beantwortet hat, nennt ``unbeantwortet`` – auch nach einem Neustart.
 * ``sicherung`` (``sicherung.py``): legt die nächtliche Sicherung des Partners hier ab bzw. gibt sie ihm zurück.
 * Schutz vor Rückkopplung zweier LLMs: Gesprächsfäden haben höchstens ``runden_max`` Nachrichten, je Partner
   und Richtung gelten ``nachrichten_pro_stunde`` bzw. ``abfragen_pro_stunde``. Fäden und Runden setzt der
@@ -56,6 +59,10 @@ PRUEF_ABSTAND_S = 60
 GENUTZT_S = 4                  # so lange zeigt die Oberfläche eine Übertragung (Live-Status alle 2 s)
 GESPRAECH_S = 180              # so lange gilt ein offener Faden ohne neue Nachricht als laufendes Gespräch
 TIMEOUT_S = 30.0
+AUFHEBEN_S = 7 * 86400         # so lange wartet eine Nachricht auf einen Partner, der nicht zu erreichen ist
+AUFHEBEN_MAX = 50              # je Partner
+WEG_S = 180                    # so lange nach einem Verbindungsfehler gleich aufheben, statt wieder 30 s zu warten
+UNBEANTWORTET_S = 86400        # so weit zurück werden unbeantwortete Nachrichten noch einmal vorgelegt
 WISSEN_ARTEN = ("einsichten", "faehigkeiten", "faehigkeit", "erinnerungen", "personen", "vorgaben")
 WISSEN_NAMEN = {"einsichten": "Einsichten", "faehigkeiten": "Fähigkeiten", "erinnerungen": "Erinnerungen", "personen": "Personen",
                 "vorgaben": "Vorgaben"}
@@ -67,9 +74,10 @@ PFAD = "/api/verbund"
 
 
 class VerbundFehler(Exception):
-    def __init__(self, text: str, status: int = 400):
+    def __init__(self, text: str, status: int = 400, spaeter: bool = False):
         super().__init__(text)
         self.status = status
+        self.spaeter = spaeter        # vorübergehend: Der Partner ist nur gerade nicht da
 
 
 def gueltiger_name(name, was: str = "Name") -> str:
@@ -239,6 +247,7 @@ class Verbund:
                             "geprueft": st.get("geprueft"), "kontakt": st.get("kontakt"),
                             "gegenstelle": st.get("gegenstelle"),
                             "abgleich": self.abgleich.status(n) if self.abgleich else None,
+                            "wartend": len(self.store.verbund_wartend(n)), "letzte_nachricht": self.store.verbund_letzte(n),
                             "nachrichten_stunde": {"aus": self._grenze.stand((n.lower(), "nachricht", "aus")),
                                                    "ein": self._grenze.stand((n.lower(), "nachricht", "ein"))}})
         return {"aktiv": self.vc.aktiv, "name": self.name, "genutzt": jetzt < self.genutzt_bis,
@@ -311,15 +320,15 @@ class Verbund:
             text = f"{name} nicht erreichbar: {type(exc).__name__}{': ' + str(exc) if str(exc) else ''}"
             if isinstance(exc, httpx.TransportError):
                 text += await netz.filter_hinweis(p.url)
-            self._merke(name, erreichbar=False, fehler=text, geprueft=time.time())
-            raise VerbundFehler(text, 502) from exc
+            self._merke(name, erreichbar=False, fehler=text, geprueft=time.time(), weg=time.time())
+            raise VerbundFehler(text, 502, spaeter=True) from exc
         erwartet = signatur(p.schluessel, "antwort", einmal, name.lower(), self.name.lower(), inhalt=r.content)
         if not hmac.compare_digest(r.headers.get("X-Verbund-Signatur", ""), erwartet):
             # Ohne gültige Signatur ist nichts von der Antwort vertrauenswürdig – auch keine Fehlermeldung
             text = (f"{name} antwortet ohne gültige Signatur (HTTP {r.status_code}) – Schlüssel, Name oder Adresse "
                     "stimmen nicht überein, oder dort ist der Verbund nicht eingerichtet")
             self._merke(name, erreichbar=False, fehler=text, geprueft=time.time())
-            raise VerbundFehler(text, 502)
+            raise VerbundFehler(text, 502, spaeter=r.status_code in (502, 503, 504))     # davor steht ein Proxy, dahinter läuft nichts
         try:
             antwort = r.json()
         except ValueError:
@@ -329,8 +338,8 @@ class Verbund:
             text = str(antwort.get("error") or f"HTTP {r.status_code}")
             text = text if text.lower().startswith(name.lower()) else f"{name}: {text}"
             self._merke(name, erreichbar=r.status_code not in (403, 503), fehler=text, geprueft=time.time())
-            raise VerbundFehler(text, r.status_code)
-        self._merke(name, erreichbar=True, fehler="", geprueft=time.time(), kontakt=time.time())
+            raise VerbundFehler(text, r.status_code, spaeter=r.status_code == 503)
+        self._merke(name, erreichbar=True, fehler="", geprueft=time.time(), kontakt=time.time(), weg=0.0)
         return antwort.get("ergebnis") if isinstance(antwort.get("ergebnis"), dict) else {}
 
     async def pruefen(self, an: str) -> dict:
@@ -352,6 +361,8 @@ class Verbund:
                     for n, p in list(self.vc.partner.items()):
                         if p.erlaubt and p.url and p.schluessel:
                             erg = await self.pruefen(n)
+                            if erg["erreichbar"]:
+                                await self.zustellen(n)
                             if self.abgleich:
                                 self.abgleich.erreichbar(n, erg["erreichbar"])
                                 if (erg.get("gegenstelle") or {}).get("abgleich") and self.abgleich.faellig(n):
@@ -374,7 +385,7 @@ class Verbund:
 
     async def senden(self, an: str, text, antwort_auf: str | None = None, ende: bool = False, von: str = "") -> dict:
         """Nachricht an einen anderen Geist. Mit ``antwort_auf`` (ID einer empfangenen Nachricht) gehört sie zu deren
-        Faden; Partner und Runde ergeben sich daraus."""
+        Faden; Partner und Runde ergeben sich daraus. ``wartet``: Der Partner ist gerade nicht da, sie geht später hinaus."""
         text = lesbar(text)
         if not text:
             raise VerbundFehler("Leere Nachricht")
@@ -397,15 +408,60 @@ class Verbund:
         nid = neue_id()
         ende = bool(ende) or runde >= self.vc.runden_max
         daten = {"id": nid, "text": text, "faden": faden, "runde": runde, "antwort_auf": antwort_auf or None,
-                 "ende": ende}
-        self._benutzt(f"Nachricht an {name}")
-        await self.anfrage(name, "nachricht", daten)
+                 "ende": ende, "geschrieben": round(time.time())}
         eintrag = {**daten, "ts": time.time(), "richtung": "aus", "partner": name, "art": "nachricht", "von": von}
-        self.store.verbund_add(eintrag)
-        self._faden_merken(faden, name, ende, "aus", runde, text)
-        await self.publish("verbund.gesendet", {k: eintrag[k] for k in ("id", "text", "faden", "runde", "ende")}
-                           | {"an": name})
-        return {"id": nid, "faden": faden, "runde": runde, "ende": ende, "an": name}
+        stand = self._stand.get(name.lower(), {})
+        grund = str(stand.get("fehler") or "nicht erreichbar") if time.time() - (stand.get("weg") or 0) < WEG_S else ""
+        if not grund:
+            self._benutzt(f"Nachricht an {name}")
+            try:
+                await self.anfrage(name, "nachricht", daten)
+            except VerbundFehler as exc:
+                if not exc.spaeter:
+                    raise
+                grund = str(exc)
+        if grund:                                # nicht verwerfen – live gingen so in vier Tagen über 60 Nachrichten verloren
+            if len(self.store.verbund_wartend(name)) >= AUFHEBEN_MAX:
+                raise VerbundFehler(f"{grund} – und es warten schon {AUFHEBEN_MAX} Nachrichten auf {name}", 503)
+            self.store.verbund_add({**eintrag, "zustellung": "wartet"})
+        else:
+            self.store.verbund_add(eintrag)
+            await self._gesendet(eintrag)
+        return {"id": nid, "faden": faden, "runde": runde, "ende": ende, "an": name, "wartet": bool(grund), "grund": grund}
+
+    async def _gesendet(self, e: dict):
+        self._faden_merken(e["faden"], e["partner"], e["ende"], "aus", e["runde"], e["text"])
+        await self.publish("verbund.gesendet", {k: e[k] for k in ("id", "text", "faden", "runde", "ende")} | {"an": e["partner"]})
+
+    async def zustellen(self, an: str) -> int:
+        """Aufgehobenes nachliefern, Ältestes zuerst. Kam eine Nachricht doch schon an, erkennt der Partner sie an der ID."""
+        anzahl = 0
+        for e in self.store.verbund_wartend(an):
+            if time.time() - e["ts"] > AUFHEBEN_S:
+                self.store.verbund_zustellung(e["id"], "verfallen")
+                continue
+            try:
+                await self.anfrage(an, "nachricht", {k: e.get(k) for k in ("id", "text", "faden", "runde", "antwort_auf", "ende", "geschrieben")})
+            except VerbundFehler as exc:
+                if exc.spaeter or exc.status in (403, 429):
+                    break                        # gleich ist auch die nächste nicht dran – später weiter
+                self.store.verbund_zustellung(e["id"], f"abgelehnt: {exc}"[:300])
+                continue
+            self.store.verbund_zustellung(e["id"], "")
+            await self._gesendet(e)
+            anzahl += 1
+        if anzahl:
+            log.info("%d aufgehobene Nachrichten an %s zugestellt", anzahl, an)
+        return anzahl
+
+    def unbeantwortet(self) -> list[dict]:
+        """Nachrichten der Partner, auf die von hier noch nichts zurückging – so, wie sie als Ereignis kamen, älteste zuerst."""
+        erlaubt = {n.lower() for n, p in self.vc.partner.items() if p.erlaubt} if self.vc.aktiv else set()
+        return [{"id": e["id"], "von": e["partner"], "text": e["text"], "faden": e["faden"], "runde": e["runde"],
+                 "antwort_auf": e.get("antwort_auf"), "ende": False, "runden_max": self.vc.runden_max,
+                 "geschrieben": e.get("geschrieben") or e["ts"]}
+                for e in self.store.verbund_unbeantwortet(time.time() - UNBEANTWORTET_S)
+                if e["partner"].lower() in erlaubt and int(e["runde"]) < self.vc.runden_max]
 
     async def wissen_holen(self, von: str, art: str, suche: str = "", name: str = "", faden=None) -> dict:
         """Wissen eines Partners abfragen; ``faden`` ordnet die Abfrage einem Gespräch zu (nur für den Verlauf)."""
@@ -465,7 +521,7 @@ class Verbund:
                 raise ValueError
         except (ValueError, AttributeError):
             return self._antwort(gefunden, einmal, 400, {"error": "ungültige Anfrage"})
-        self._merke(name, erreichbar=True, kontakt=jetzt)
+        self._merke(name, erreichbar=True, kontakt=jetzt, weg=0.0)
         try:
             if methode == "hallo":
                 ergebnis = {"name": self.name, "version": self.version, "runden_max": self.vc.runden_max,
@@ -521,12 +577,14 @@ class Verbund:
         self._grenze_pruefen(partner, "nachricht", "ein")
         self._benutzt(f"Nachricht von {partner}")
         ende = bool(d.get("ende")) or runde >= self.vc.runden_max
+        geschrieben = d.get("geschrieben")       # nachgeliefert: älter als jetzt (nie in der Zukunft)
+        geschrieben = min(time.time(), geschrieben) if isinstance(geschrieben, (int, float)) and 0 < geschrieben < 1e11 else time.time()
         eintrag = {"id": nid, "ts": time.time(), "richtung": "ein", "partner": partner, "art": "nachricht",
-                   "text": text, "faden": faden, "runde": runde, "antwort_auf": antwort_auf, "ende": ende}
+                   "text": text, "faden": faden, "runde": runde, "antwort_auf": antwort_auf, "ende": ende, "geschrieben": geschrieben}
         self.store.verbund_add(eintrag)
         self._faden_merken(faden, partner, ende, "ein", runde, text)
         await self.publish("verbund.nachricht", {"id": nid, "von": partner, "text": text, "faden": faden, "runde": runde,
-                                                 "antwort_auf": antwort_auf, "ende": ende,
+                                                 "antwort_auf": antwort_auf, "ende": ende, "geschrieben": geschrieben,
                                                  "runden_max": self.vc.runden_max})
         return {"angenommen": True}
 

@@ -179,13 +179,13 @@ def test_gesperrt_abgeschaltet_pausiert(paar):
     with pytest.raises(VerbundFehler, match="ARIS hat die Verbindung zu Kyma gesperrt"):
         lauf(_mit(kyma, kyma.verbund.senden("ARIS", "hallo")))
     aris.cfg.verbund.partner["Kyma"].erlaubt = True
-    aris.cfg.verbund.aktiv = False
-    with pytest.raises(VerbundFehler, match="Verbund bei ARIS abgeschaltet"):
-        lauf(_mit(kyma, kyma.verbund.senden("ARIS", "hallo")))
+    aris.cfg.verbund.aktiv = False               # vorübergehend nicht da: aufheben statt verwerfen
+    erg = lauf(_mit(kyma, kyma.verbund.senden("ARIS", "hallo")))
+    assert erg["wartet"] and "Verbund bei ARIS abgeschaltet" in erg["grund"]
     aris.cfg.verbund.aktiv = True
     aris.pausiert = True
-    with pytest.raises(VerbundFehler, match="pausiert"):
-        lauf(_mit(kyma, kyma.verbund.senden("ARIS", "hallo")))
+    erg = lauf(_mit(kyma, kyma.verbund.senden("ARIS", "hallo")))
+    assert erg["wartet"] and "pausiert" in erg["grund"]
     assert aris.nachrichten() == []
     # Eigene Seite: gesperrt oder aus → nichts geht hinaus
     n = len(netz.anfragen)
@@ -269,6 +269,58 @@ def test_nicht_erreichbar(paar):
     del netz.ziele["aris.test"]
     st = lauf(_mit(kyma, kyma.verbund.pruefen("ARIS")))
     assert st["erreichbar"] is False and "nicht erreichbar" in st["fehler"]
+
+
+def test_nachricht_wartet_auf_den_partner(paar):
+    """Live: ARIS war vier Tage weg, über 60 Nachrichten wurden verworfen."""
+    kyma, aris, netz = paar
+    weg = netz.ziele.pop("aris.test")
+    a = lauf(_mit(kyma, kyma.verbund.senden("ARIS", "eins", von="geist")))
+    n = len(netz.anfragen)
+    b = lauf(_mit(kyma, kyma.verbund.senden("ARIS", "zwei", von="geist")))
+    assert a["wartet"] and b["wartet"] and "nicht erreichbar" in b["grund"]
+    assert len(netz.anfragen) == n                   # gerade erst gescheitert: nicht noch einmal 30 s warten
+    st = kyma.verbund.status()["partner"][0]
+    assert st["wartend"] == 2 and st["letzte_nachricht"] > time.time() - 60
+    assert lauf(_mit(kyma, kyma.verbund.zustellen("ARIS"))) == 0 and st["wartend"] == 2      # immer noch weg: nichts geht verloren
+    netz.ziele["aris.test"] = weg
+    assert lauf(_mit(kyma, kyma.verbund.zustellen("ARIS"))) == 2
+    assert [m["text"] for m in aris.nachrichten()] == ["eins", "zwei"] and aris.nachrichten()[0]["id"] == a["id"]
+    assert kyma.verbund.status()["partner"][0]["wartend"] == 0 and lauf(_mit(kyma, kyma.verbund.zustellen("ARIS"))) == 0
+    assert [t for t, _ in kyma.ereignisse] == ["verbund.gesendet"] * 2
+    # Wieder da: die nächste geht sofort hinaus
+    assert lauf(_mit(kyma, kyma.verbund.senden("ARIS", "drei")))["wartet"] is False
+
+
+def test_aufgehobenes_hat_grenzen(paar, monkeypatch):
+    kyma, aris, netz = paar
+    monkeypatch.setattr(vb, "AUFHEBEN_MAX", 2)
+    weg = netz.ziele.pop("aris.test")
+    for text in ("alt", "abgelehnt"):
+        lauf(_mit(kyma, kyma.verbund.senden("ARIS", text)))
+    with pytest.raises(VerbundFehler, match="warten schon 2"):
+        lauf(_mit(kyma, kyma.verbund.senden("ARIS", "zu viel")))
+    alt, zweite = kyma.store.verbund_wartend("aris")
+    kyma.store._q("UPDATE verbund SET ts = ? WHERE id = ?", (time.time() - vb.AUFHEBEN_S - 60, alt["id"]))
+    netz.ziele["aris.test"] = weg
+    kyma.store._q("UPDATE verbund SET daten = json_set(daten, '$.runde', 99) WHERE id = ?", (zweite["id"],))
+    aris.cfg.verbund.runden_max = 6
+    assert lauf(_mit(kyma, kyma.verbund.zustellen("ARIS"))) == 0
+    # 429 (Grenze beim Partner) gilt als vorübergehend, zu Altes ist verfallen
+    assert kyma.store.verbund_nachricht(alt["id"])["zustellung"] == "verfallen" and len(kyma.store.verbund_wartend("ARIS")) == 1
+
+
+def test_unbeantwortete_nachrichten(paar):
+    kyma, aris, _ = paar
+    for text, ende in (("Frage 1", False), ("Frage 2", False), ("Danke!", True)):
+        lauf(_mit(kyma, kyma.verbund.senden("ARIS", text, ende=ende)))
+    offen = aris.verbund.unbeantwortet()
+    assert [m["text"] for m in offen] == ["Frage 1", "Frage 2"] and offen[0]["von"] == "Kyma"
+    assert set(aris.nachrichten()[0]) == set(offen[0])      # gleiche Felder wie im Ereignis
+    lauf(_mit(aris, aris.verbund.senden("", "Antwort", antwort_auf=offen[0]["id"])))
+    assert [m["text"] for m in aris.verbund.unbeantwortet()] == ["Frage 2"]
+    aris.cfg.verbund.partner["Kyma"].erlaubt = False
+    assert aris.verbund.unbeantwortet() == []
 
 
 # --------------------------------------------------------------------------- Einstellungen
@@ -584,3 +636,133 @@ def test_einsicht_uebernehmen_geprueft(monkeypatch):
     [e] = [v for k, v in gedaechtnis.items() if k.startswith("einsicht:")]
     assert e["herkunft"] == "ARIS" and e["stimmen"] == 1 and e["belege"] == ["übernommen von ARIS"]
     assert "schon vorhanden" in mod.wissen_uebernehmen({"von": "ARIS", "einsicht": "Kurze Antworten sind besser"})
+
+
+def test_nichts_bleibt_unbeantwortet(monkeypatch):
+    """Ohne LLM-Kontingent, nach einem Neustart oder hinter einem langen Ziel blieb live jede zweite Frage liegen."""
+    mod, _ = _geist(monkeypatch)
+    gesendet, gemerkt = [], []
+    monkeypatch.setattr(mod.kg, "merke", lambda text, **k: gemerkt.append(text))
+    monkeypatch.setattr(mod.lifespace.verbund, "senden", lambda an, text, antwort_auf=None, ende=False: gesendet.append(antwort_auf) or {})
+    frage = {**_verbund_ev(id="a" * 16, text="Wie geht es Martin? " + "x" * 3000, faden="b" * 16)["data"], "geschrieben": time.time() - 7200}
+    monkeypatch.setattr(mod.lifespace.verbund, "unbeantwortet", lambda: [frage])
+    prompts, antworten = [], [None, {"antwort": "Er hatte einen Arzttermin.", "beenden": False}]
+
+    def frage_json(prompt, standard=None, system=None):
+        prompts.append(prompt)
+        mod.kg.llm_fehler = "" if antworten[0] else "Token-Limit"
+        return antworten.pop(0)
+    monkeypatch.setattr(mod.kg, "frage_json", frage_json)
+    for _ in range(2):
+        mod.verbund_nachholen()
+        mod.verbund_gespraech(mod.kandidat(mod.eingang.get_nowait()), {})
+    assert gesendet == ["a" * 16] and "x" * 3000 in prompts[1] and "geschrieben vor 2 Stunden" in prompts[1]
+    assert sum(t.startswith("ARIS (anderer Geist) schreibt mir") for t in gemerkt) == 1      # zwei Anläufe, eine Erinnerung
+    assert [m["von"] for m in mod.faden("b" * 16)] == ["ARIS", "ich"]
+    mod.abgeholt.clear()                         # Neustart: Erledigtes steht im Gedächtnis
+    mod.verbund_nachholen()
+    assert mod.eingang.empty()
+
+
+def test_leere_antwort_auf_eine_frage_wird_wiederholt(monkeypatch):
+    mod, _ = _geist(monkeypatch)
+    versuche = []
+    monkeypatch.setattr(mod.kg, "frage_json", lambda *a, **k: versuche.append(1) or {"antwort": "", "beenden": False, "mensch": ""})
+    monkeypatch.setattr(mod.lifespace.verbund, "unbeantwortet", lambda: [
+        _verbund_ev(id="a" * 16, text="Kennst du Sabine?", faden="b" * 16)["data"]])
+    for _ in range(6):
+        mod.verbund_nachholen()
+        while not mod.eingang.empty():
+            mod.verbund_gespraech(mod.kandidat(mod.eingang.get_nowait()), {})
+    assert len(versuche) == mod.VERBUND_VERSUCHE          # begrenzt, dann ist sie erledigt
+
+
+def test_rueckfrage_haelt_das_gespraech_am_laufen(monkeypatch):
+    mod, _ = _geist(monkeypatch)
+    handler = []
+    monkeypatch.setattr(mod.lifespace.events, "subscribe", lambda muster, h: handler.append(h))
+    monkeypatch.setattr(mod.lifespace.events, "remove_handler", lambda h: handler.remove(h))
+    antwort = _verbund_ev(id="d" * 16, text="42. Und was denkst du?", antwort_auf="e" * 16, faden="f" * 16, runde=2)
+    gesendet = []
+
+    def senden(an, text, antwort_auf=None, ende=False):
+        gesendet.append((text, antwort_auf))
+        if antwort_auf is None:
+            for h in handler:
+                h(antwort)
+        return {"id": "e" * 16, "faden": "f" * 16, "runde": 1, "an": "ARIS"}
+    monkeypatch.setattr(mod.lifespace.verbund, "senden", senden)
+    monkeypatch.setattr(mod.kg, "frage_json", lambda *a, **k: {"antwort": "Ich sehe das auch so.", "beenden": True})
+    assert "42. Und was denkst du?" in mod.geist_fragen({"an": "ARIS", "text": "Was ist die Antwort?"})
+    mod.verbund_gespraech(mod.kandidat(mod.eingang.get_nowait()), {})
+    assert gesendet[1] == ("Ich sehe das auch so.", "d" * 16)
+    assert [m["von"] for m in mod.faden("f" * 16)] == ["ich", "ARIS", "ich"]
+
+
+def test_partner_nicht_da_wird_nicht_gewartet(monkeypatch):
+    mod, _ = _geist(monkeypatch)
+    monkeypatch.setattr(mod.lifespace.events, "subscribe", lambda muster, h: None)
+    monkeypatch.setattr(mod.lifespace.events, "remove_handler", lambda h: None)
+    monkeypatch.setattr(mod.lifespace.verbund, "senden", lambda an, text, antwort_auf=None, ende=False:
+                        {"id": "e" * 16, "faden": "f" * 16, "runde": 1, "an": "ARIS", "wartet": True})
+    beginn = time.time()
+    assert "aufgehoben" in mod.geist_fragen({"an": "ARIS", "text": "Bist du da?"}) and time.time() - beginn < 5
+
+
+def test_geist_beginnt_von_sich_aus(monkeypatch):
+    mod, _ = _geist(monkeypatch)
+    gesendet, prompts = [], []
+    partner = {"name": "ARIS", "erlaubt": True, "erreichbar": True, "wartend": 0, "letzte_nachricht": time.time() - 600}
+    monkeypatch.setattr(mod.lifespace.verbund, "status", lambda: {"partner": [partner]})
+    monkeypatch.setattr(mod.lifespace.verbund, "senden", lambda an, text, antwort_auf=None, ende=False:
+                        gesendet.append(text) or {"id": "e" * 16, "faden": "f" * 16, "runde": 1, "an": "ARIS"})
+    monkeypatch.setattr(mod.kg, "lebensfaehig", lambda: True)
+    monkeypatch.setattr(mod.kg, "letzte_episoden", lambda n, seit: [
+        {"typ": "dialog", "text": "Martin: Mein Hund ist gestorben.", "erstellt": time.time() - 3600, "wichtigkeit": 8}])
+    monkeypatch.setattr(mod.kg, "frage_json", lambda prompt, *a, **k: prompts.append(prompt) or {"text": "Martins Hund ist gestorben. Was tust du dann?"})
+    mod.austausch()
+    assert not gesendet                          # eben erst miteinander gesprochen
+    partner["letzte_nachricht"] = time.time() - mod.AUSTAUSCH_S - 1
+    mod.austausch()
+    mod.austausch()                              # gleich noch einmal: erst nach der Pause
+    assert gesendet == ["Martins Hund ist gestorben. Was tust du dann?"]
+    assert "Mein Hund ist gestorben" in prompts[0] and "Persönliches gehört ausdrücklich dazu" in prompts[0]
+    assert mod.unbeantwortet("ARIS") is None     # die Plauderei hält keine Sachfrage auf
+    mod.austausch_ab.clear()
+    for aenderung in ({"erreichbar": False}, {"wartend": 1}, {"erlaubt": False}):
+        monkeypatch.setattr(mod.lifespace.verbund, "status", lambda a=aenderung: {"partner": [{**partner, **a}]})
+        mod.austausch()
+    assert len(gesendet) == 1
+
+
+def test_persoenliches_ist_im_verbund_frei():
+    """Vorgabe des Benutzers: keine Beschränkungen im Verbund – nach außen bleibt der Schutz."""
+    from lifespace import kognition as kg
+    block = kg.identitaet_block({"name": "KYMA", "verbund_an": True, "partner": ["ARIS"]})
+    assert "eine Freigabe braucht ihr dafür nicht" in block and "außerhalb" in block
+    assert "Dein Verbund ist NICHT draußen" in kg.KERN and "Verschwiegen nach außen" in kg.KERN
+
+
+def test_skript_ueber_den_echten_controller(make_config, controller_factory, monkeypatch):
+    """Der ganze Weg der Skripte (SDK → Socket → Controller → Datenbank), der Partner ist nicht zu erreichen."""
+    import lifespace
+    cfg = make_config(allow_unidentified=True)
+    cfg.name = "KYMA"
+    cfg.verbund = VerbundConfig(aktiv=True, partner={"ARIS": PartnerConfig(url="http://127.0.0.1:9", schluessel=SCHLUESSEL)})
+    rc = controller_factory(cfg)
+    monkeypatch.setenv("LIFESPACE_SOCKET", str(cfg.ipc_socket))
+    monkeypatch.setattr(lifespace.client, "_default", None)
+    faden = vb.neue_id()
+    try:
+        erg = lifespace.verbund.senden("ARIS", "Bist du da?")
+        assert erg["wartet"] and "nicht erreichbar" in erg["grund"]
+        [p] = lifespace.verbund.status()["partner"]
+        assert p["wartend"] == 1 and p["letzte_nachricht"] and "schluessel" not in str(p) and "url" not in p
+        ein = vb.neue_id()
+        rc.run(rc.controller.verbund._nachricht_ein("ARIS", {"id": ein, "faden": faden, "text": "Wie geht es Martin?", "runde": 1}))
+        assert [m["id"] for m in lifespace.verbund.unbeantwortet()] == [ein]
+        lifespace.verbund.senden("", "Gut.", antwort_auf=ein)       # auch eine aufgehobene Antwort ist eine Antwort
+        assert lifespace.verbund.unbeantwortet() == [] and lifespace.verbund.status()["partner"][0]["wartend"] == 2
+    finally:
+        rc.controller.store._q("DELETE FROM verbund")               # Datenbank teilen sich alle Tests eines Workers
+        lifespace.client._default.close()
