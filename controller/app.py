@@ -399,8 +399,11 @@ class Controller:
     def _vorzulesen(self, d: dict) -> bool:
         """Nachricht im Dialog an einen Menschen, die noch niemand gesprochen hat, bei eingeschaltetem Lautsprecher:
         einreihen. Der Geist spricht seine Antworten selbst Satz für Satz (``kanal``/``vorgelesen``, ``vorlesen: false``);
-        alles andere – Rückmeldungen, Nachträge, Freigabefragen – liest der Controller vor."""
+        Nachträge, Ergebnisse seiner Aufträge und Fragen an ihn liest der Controller vor. Was der Geist von sich aus
+        meldet (``rueckmeldung`` ohne ``auf``: Vorhaben, Entwicklungsstufen), steht nur geschrieben da."""
         text = str(d.get("text") or "").strip()
+        if d.get("rueckmeldung") and not str(d.get("auf") or "").strip() and d.get("vorlesen") is not True:
+            return False
         if (not text or d.get("an") in kognition.INTERNE_PARTNER or d.get("kanal") == "sprache" or d.get("vorgelesen")
                 or d.get("vorlesen") is False or not self.hardware.kann_sprechen()):
             return False
@@ -957,7 +960,22 @@ class Controller:
         except (HardwareError, ValueError) as exc:
             raise self._hw(exc) from exc
 
+    # Den Lautsprecher hat allein das Gespräch mit dem Menschen (Benutzer, 25.12.: drei selbst entwickelte Skripte sprachen
+    # nach JEDER Antwort Analysen und Kennzahlen – auch nach jeder Beschwerde darüber). Ein Prompt hält das nicht auf.
+    SPRECHER = frozenset({"geist"})
+
+    def _stumm(self, ctx) -> dict | None:
+        """Skripte außer dem Geist (auch Probeläufe) bleiben stumm: kein Fehler, damit ihr Ablauf weitergeht, aber ein
+        ehrliches Ergebnis."""
+        if ctx.script is None or ctx.script in self.SPRECHER:
+            return None
+        return {"gesprochen": False, "stumm": True, "dauer_s": 0.0,
+                "grund": "Der Lautsprecher gehört dem Gespräch mit dem Menschen – Skripte sind stumm. Ergebnisse ins "
+                         "Gedächtnis schreiben oder dem Geist als Ereignis melden."}
+
     async def _hw_play(self, ctx, params):
+        if (stumm := self._stumm(ctx)):
+            return stumm
         self._mark(ctx, "Lautsprecher")
         try:
             audio = base64.b64decode(params.get("audio_base64") or "", validate=True)
@@ -974,6 +992,8 @@ class Controller:
         """Text sprechen. Der Dialog ist das Gespräch zwischen Mensch und Geist: Was ein Skript von sich aus laut sagt,
         steht dort NIE (Benutzer, 22.12.), sondern geht als Ereignis ``lautsprecher.ansage`` hinaus – sobald es zu
         hören ist (Logs, Gesprächsverlauf des Geistes). ``dialog: false``: Teil einer Antwort im Dialog, kein Ereignis."""
+        if (stumm := self._stumm(ctx)):
+            return stumm
         self._mark(ctx, "Lautsprecher")
         text = str(params.get("text") or "").strip()
         if not text:

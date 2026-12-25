@@ -4,6 +4,9 @@
     lifespace.lautsprecher.abspielen(wav_bytes, prioritaet=1, warten=False)
     lifespace.lautsprecher.sagen("Hallo!")                        # Sprachausgabe (TTS) des Controllers
 
+Zu hören ist nur der Geist im Gespräch mit dem Menschen. Andere Skripte, Fähigkeiten und Probeläufe sind stumm und
+bekommen ``{"stumm": True, "grund": …}`` zurück.
+
 Kleinere ``prioritaet`` wird zuerst gespielt (Standard 5). ``lautstaerke`` ist ein Faktor auf
 die eingestellte Lautstärke; die Obergrenze legt der Controller fest.
 """

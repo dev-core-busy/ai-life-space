@@ -48,7 +48,7 @@ MIN_ALTER_S = 24 * 3600            # Schonfrist nach Anlage, Beobachtungsbeginn 
 VORLAGE_WIEDERHOLEN_S = 24 * 3600
 VERBESSERUNGEN_MAX = 3
 PRUEFEN_S = 3600
-WIRKENDE_METHODEN = ("lautsprecher.", "leinwand.", "verbund.senden", "process.spawn")
+WIRKENDE_METHODEN = ("leinwand.", "verbund.senden", "process.spawn")
 CODE_ZEICHEN = 20000
 LOG_ZEILEN = 60
 

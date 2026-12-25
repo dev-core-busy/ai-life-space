@@ -23,6 +23,7 @@ import time
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -287,8 +288,8 @@ def ctl(make_config, controller_factory, monkeypatch):
         lifespace.client._default.close()
 
 
-def test_sdk_sagen_und_vision_melden_klare_fehler(ctl):
-    ctl()
+def test_sdk_sagen_und_vision_melden_klare_fehler(ctl, monkeypatch):
+    monkeypatch.setattr(ctl().controller, "_stumm", lambda ctx: None)       # der Test spricht als Geist
     with pytest.raises(LifespaceError, match="Lautsprecher ist nicht aktiviert"):
         lifespace.lautsprecher.sagen("Hallo")
     with pytest.raises(LifespaceError, match="Bildanalyse ist nicht aktiviert"):
@@ -300,6 +301,7 @@ def test_ansagen_stehen_nicht_im_dialog(ctl, monkeypatch):
     """Benutzer, 22.12.: Der Dialog ist das Gespräch zwischen Mensch und Geist – Lautsprecher-Ansagen gehören nicht hinein."""
     rc = ctl(lautsprecher=LautsprecherConfig(aktiv=True, quelle="sim"), tts=TTSConfig(aktiv=True))
     c = rc.controller
+    monkeypatch.setattr(c, "_stumm", lambda ctx: None)                      # der Test spricht als Geist
 
     async def erzeugen(text):
         for _ in saetze(sprechtext(text)):
@@ -342,23 +344,51 @@ def test_dialog_wird_bei_lautsprecher_vorgelesen(ctl, monkeypatch):
 
     def senden(**d):
         rc.run(c.events.publish("dialog.antwort", {"an": "mensch", "anteil_geist": None, **d}, von="geist"))
-    senden(text="Ich habe ein Vorhaben abgeschlossen.", rueckmeldung=True)
+    senden(text="Ich habe ein Vorhaben abgeschlossen.", rueckmeldung=True)      # von sich aus: nur zu lesen
+    senden(text="Dein Auftrag ist erledigt.", rueckmeldung=True, auf="Erledige das bitte")
+    senden(text="Nachtrag zu deiner Frage.", rueckmeldung=True, vorlesen=True)
     senden(text="Selbst Satz für Satz gesprochen.", vorlesen=False)
     senden(text="Schon zu hören gewesen.", vorgelesen=True)
     senden(text="Gesprochene Antwort.", kanal="sprache")
     senden(text="Prüfantwort", an="pruefstand")
     for _ in range(50):
-        if gesagt:
+        if len(gesagt) >= 2:
             break
         time.sleep(0.05)
     time.sleep(0.1)
-    assert gesagt == ["Ich habe ein Vorhaben abgeschlossen."]
-    assert gezeigt("Ich habe ein Vorhaben abgeschlossen.")[0]["vorgelesen"] is True
+    zu_hoeren = ["Dein Auftrag ist erledigt.", "Nachtrag zu deiner Frage."]
+    assert gesagt == zu_hoeren
+    assert gezeigt("Dein Auftrag ist erledigt.")[0]["vorgelesen"] is True
+    assert "vorgelesen" not in gezeigt("Ich habe ein Vorhaben abgeschlossen.")[0]
     assert "vorgelesen" not in gezeigt("Selbst Satz für Satz gesprochen.")[0]
     c.cfg.hardware.lautsprecher.aktiv = False                  # Lautsprecher aus: nur geschrieben
     senden(text="Nur zu lesen.")
     time.sleep(0.1)
-    assert gesagt == ["Ich habe ein Vorhaben abgeschlossen."] and "vorgelesen" not in gezeigt("Nur zu lesen.")[0]
+    assert gesagt == zu_hoeren and "vorgelesen" not in gezeigt("Nur zu lesen.")[0]
+
+
+def test_skripte_sind_stumm(ctl, monkeypatch):
+    """Benutzer, 25.12.: Selbst entwickelte Skripte sprachen nach jeder Antwort Analysen – auch nach jeder Beschwerde."""
+    rc = ctl(lautsprecher=LautsprecherConfig(aktiv=True, quelle="sim"), tts=TTSConfig(aktiv=True))
+    c = rc.controller
+    zu_hoeren = []
+
+    async def sagen(text, script, *a, **kw):
+        zu_hoeren.append(script)
+        return {"gesprochen": True}
+
+    async def play(audio, script, *a, **kw):
+        zu_hoeren.append(script)
+        return {"dauer_s": 1.0}
+    monkeypatch.setattr(c.hardware, "sagen", sagen)
+    monkeypatch.setattr(c.hardware.lautsprecher, "play", play)
+    for name in ("analyse", "faehigkeiten", "faehigkeiten@probe", "geist@probe"):
+        ctx = SimpleNamespace(script=name)
+        erg = rc.run(c._hw_sagen(ctx, {"text": "Kennzahl 0,28"}))
+        assert erg["stumm"] and not erg["gesprochen"] and erg["grund"]
+        assert rc.run(c._hw_play(ctx, {"audio_base64": "UklGRg=="}))["stumm"]
+    assert not zu_hoeren
+    assert rc.run(c._hw_sagen(SimpleNamespace(script="geist"), {"text": "Ja."}))["gesprochen"] and zu_hoeren == ["geist"]
 
 
 def test_personen_verwalten_und_anwesenheit_zaehlt_fuer_freigaben(ctl):

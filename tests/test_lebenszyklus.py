@@ -31,9 +31,10 @@ def test_befunde():
     for _ in range(3000):
         lz.aufruf("schleife", "events.subscribe", "ok")
     assert lz.befund("schleife", lz.start, time.time(), time.time()).startswith("unruhig")
-    lz.aufruf("redner", "lautsprecher.sagen", "ok")
-    lz.aufruf("redner@probe", "lautsprecher.sagen", "ok")                     # Probeläufe zählen nicht
-    assert set(lz.wirkung_neu) == {"redner"}
+    lz.aufruf("maler", "leinwand.erstellen", "ok")
+    lz.aufruf("maler@probe", "leinwand.erstellen", "ok")                      # Probeläufe zählen nicht
+    lz.aufruf("redner", "lautsprecher.sagen", "ok")                           # Skripte sind stumm: keine Wirkung
+    assert set(lz.wirkung_neu) == {"maler"}
 
 
 # --------------------------------------------------------------------------- mit Controller

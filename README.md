@@ -193,10 +193,13 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   als die Sprechblase, wird sie als Ganzes verkleinert statt zu scrollen; würde sie dafür zu klein (Handy, lange Texte), bleibt
   sie lesbar groß und der Dialog scrollt. Der Geist liefert nur vollständige Dokumente aus: Reicht das Token-Budget nicht,
   schreibt er es noch einmal ohne stilles Nachdenken, sonst meldet er den Fehlschlag.
+- **Der Lautsprecher gehört dem Gespräch (0.12.2):** Zu hören ist nur noch der Geist: seine Antworten, Ergebnisse deiner
+  Aufträge und Fragen an dich. Alle anderen Skripte, Fähigkeiten und Probeläufe sind stumm, das setzt der Controller durch.
+  Was der Geist von sich aus meldet (Vorhaben, Entwicklungsstufen, gespeicherte Vorgaben), steht nur geschrieben im Dialog.
 - **Der Dialog ist nur das Gespräch (0.11.77):** Was Skripte von sich aus über den Lautsprecher sagen, steht nicht mehr im
   Dialog (Ereignis `lautsprecher.ansage`, zu sehen unter Logs); alte Ansagen entfernt der Controller beim Start. Ist der
-  Lautsprecher an, wird jede Nachricht an den Menschen im Dialog auch gesprochen – Antworten des Geistes wie bisher Satz für
-  Satz, Rückmeldungen, Nachträge und Freigabefragen liest der Controller vor. Selbst gesetzte Ziele und der Unterricht ohne
+  Lautsprecher an, werden Nachrichten an den Menschen im Dialog auch gesprochen (seit 0.12.2 nur, was er gefragt hat) – Antworten
+  des Geistes wie bisher Satz für Satz, Ergebnisse, Nachträge und Freigabefragen liest der Controller vor. Selbst gesetzte Ziele und der Unterricht ohne
   Menschen sprechen gar nicht mehr; laut sagen dürfen nur Aufträge des Menschen.
 - **Volle Breite und eigene Anordnung (0.11.76):** Der Knopf ⤢ im Menü schaltet alle Seiten auf volle Fensterbreite (ohne Rand
   links und rechts). Kacheln, Container und Diagramme des Dashboards lassen sich am Griff oben in der Mitte verschieben (Maus,

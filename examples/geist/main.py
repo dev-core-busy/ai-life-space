@@ -1336,7 +1336,7 @@ def vorgabe_uebernehmen(lerne: dict, person: str, text: str):
         antwort_senden({"text": f"📌 Als feste Vorgabe gespeichert: „{erg.get('text', vorgabe)}“"
                                 + (" (ersetzt eine frühere)" if erg.get("ersetzt") else "")
                                 + " – zu sehen unter Geist → Vorgaben.",
-                        "an": person, "auf": text, "anteil_geist": None, "rueckmeldung": True})
+                        "an": person, "auf": text, "anteil_geist": None, "rueckmeldung": True, "vorlesen": False})
         kg.zaehle("dialog", "vorgabe")
 
 
@@ -1604,7 +1604,7 @@ def verbund_gespraech(k: dict, st: dict):
     if frage:                                    # verspätete Antwort auf eine Frage im Auftrag des Menschen
         lifespace.events.publish("dialog.antwort", {
             "text": f"Nachtrag: {partner} hat auf meine Frage „{frage['frage'][:200]}“ geantwortet:\n\n{text[:2500]}",
-            "an": frage["fuer"], "auf": "", "anteil_geist": None, "rueckmeldung": True})
+            "an": frage["fuer"], "auf": "", "anteil_geist": None, "rueckmeldung": True, "vorlesen": True})
     runde, maximal = int(zahl(d.get("runde"), 1)), int(zahl(d.get("runden_max"), 6))
     if d.get("ende") or runde >= maximal:
         eingang_merken()
