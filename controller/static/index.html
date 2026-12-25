@@ -2520,7 +2520,7 @@ function zeichneDashboard(d) {
   $("#d-zustand").innerHTML = [
     kachel("Aufmerksamkeit", fk(att.fokus), `erwartet als Nächstes: ${fk(att.erwartet)}`,
            "Worauf sich das System gerade richtet und was es selbst als nächsten Fokus vorhersagt (Aufmerksamkeitsschema)."),
-    kachel("Gewissheit", proz(mk.gewissheit), `Inhalt gilt als: ${esc(mk.realitaet || "–")}`,
+    kachel("Sicherheit der letzten Aussage", proz(mk.gewissheit), `Inhalt gilt als: ${esc(mk.realitaet || "–")}`,
            "Wie sicher sich das System bei seiner letzten Aussage ist – kalibriert aus Erfahrung (höher = sicherer). „Inhalt gilt als“: ob das Aktuelle Wahrnehmung, Vorstellung oder Schlussfolgerung ist (Realitätsprüfung)."),
     kachel("Überraschung", zahl(vh.ueberraschung_mittel), trend || "noch kein Trend",
            "Wie unerwartet Ereignisse im Mittel sind (niedriger = Welt besser verstanden). Sinkt sie, lernt das Weltmodell."),
@@ -2530,7 +2530,7 @@ function zeichneDashboard(d) {
            "Gespeicherte Erlebnisse (Episoden), daraus verdichtete Einsichten, Ziele und bekannte Personen."),
   ].join("");
   const bedarf = an.bedarf || {};
-  const NAMEN = {kontakt: "Kontakt", kompetenz: "Kompetenz", wachstum: "Wachstum", neugier: "Neugier", gewissheit: "Gewissheit", energie: "Energie-Verbrauch", ruhe: "Ruhe"};
+  const NAMEN = {kontakt: "Kontakt", kompetenz: "Kompetenz", wachstum: "Wachstum", neugier: "Neugier", gewissheit: "Klarheit", energie: "Energie-Verbrauch", ruhe: "Ruhe"};
   const BEDARF_HILFE = {kontakt: "Wunsch nach Austausch – wächst ohne Gespräch mit einem Menschen; Austausch im Verbund senkt ihn nur bis zur Hälfte.", kompetenz: "Wunsch, Ziele zu erreichen – wächst bei Misserfolgen.",
     wachstum: "Wunsch nach neuem Können – wächst, solange kein Meilenstein eines Vorhabens erreicht wird.",
     neugier: "Wunsch nach Neuem – wächst bei Eintönigkeit.", gewissheit: "Wunsch nach Klarheit – wächst bei Unsicherheit und Überraschung.",
