@@ -196,6 +196,9 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   als die Sprechblase, wird sie als Ganzes verkleinert statt zu scrollen; würde sie dafür zu klein (Handy, lange Texte), bleibt
   sie lesbar groß und der Dialog scrollt. Der Geist liefert nur vollständige Dokumente aus: Reicht das Token-Budget nicht,
   schreibt er es noch einmal ohne stilles Nachdenken, sonst meldet er den Fehlschlag.
+- **Aufmerksamkeitsschema (0.12.8):** Das Modell der eigenen Aufmerksamkeit sagt den nächsten Fokus nicht mehr nur aus Mustern vorher,
+  sondern auch aus dem, was schon feststeht: was wartet und wann die nächste Zielrunde ansteht. An vier Stunden aufgezeichneter
+  Ereignisse traf es 64 % statt 52 % (Grundrate 56 %).
 - **Verbindungstest mit Vorrang (0.12.6):** Der Test wartet nicht mehr hinter der Hintergrundarbeit: Ist der Server belegt, wird sie wie
   bei einer Antwort im Gespräch kurz angehalten und danach wiederholt.
 - **Verbindungstest und Modellwechsel (0.12.5):** „Verbindung testen“ zeigt die laufende Zeit und lässt das Ergebnis neben dem Knopf

@@ -601,7 +601,9 @@ def test_anderer_geist_vor_eigenen_zielen(monkeypatch):
     monkeypatch.setattr(mod, "FENSTER_S", 0.01)
     monkeypatch.setattr(mod.kg, "selbst", lambda *a, **k: {})
     monkeypatch.setattr(mod.kg, "setze_selbst", lambda *a, **k: None)
-    monkeypatch.setattr(mod.lifespace.events, "publish", lambda *a, **k: 1)
+    gesendet = []
+    monkeypatch.setattr(mod.lifespace.events, "publish", lambda t, d=None, **k: gesendet.append((t, d)) or 1)
+    monkeypatch.setattr(mod.kg, "ziele", lambda status=None, n=0: [{"key": "ziel:1"}] if status == "offen" else [])
     monkeypatch.setattr(mod, "strategie", lambda: {})
     gewonnen = []
     monkeypatch.setattr(mod, "verbund_gespraech", lambda k, st: gewonnen.append(k["typ"]))
@@ -612,6 +614,9 @@ def test_anderer_geist_vor_eigenen_zielen(monkeypatch):
     mod.eingang.put(_verbund_ev(id="m" * 16, text="Hallo KYMA", faden="n" * 16))
     mod.zyklus()
     assert gewonnen == ["verbund"]
+    d = next(d for t, d in gesendet if t == "ws.broadcast")      # die Verbreitung sagt, was noch wartet – ohne den Inhalt
+    assert d["konkurrenten"] == 1 and d["ziele"] == 1 and d["zielrunde_s"] == 0
+    assert d["wartend"][0]["typ"] == "ziel" and 290 < d["wartend"][0]["rest_s"] <= 300 and "Go lernen" not in json.dumps(d["wartend"])
     mod.zyklus()                       # das Ziel bleibt im Wettbewerb und kommt danach dran
     assert gewonnen == ["verbund", "ziel"]
 

@@ -143,6 +143,16 @@ def test_injection_reaches_workspace(make_config, controller_factory, monkeypatc
             r, admin.call("script.logs", {"name": "geist", "lines": 40})["log"])
         att = admin.call("geist.zustand")["aufmerksamkeit"]
         assert att and att["verlauf"]                                   # Aufmerksamkeitsmodell hat reagiert
+        # Der unterlegene Reiz steht (ohne Inhalt) in der Verbreitung, und das Modell hat daraus eine Vorhersage gemacht.
+        # Das Gedächtnis teilen sich alle Tests eines Workers: Auch deren Ziele können hier noch warten.
+        d = next(e["data"] for e in admin.call("events.recent", {"limit": 500})
+                 if e["topic"] == "ws.broadcast" and r["code"] in e["data"]["inhalt"] and e["data"]["quelle"] != "strom")
+        assert "test" in [w["typ"] for w in d["wartend"]] and "Nebenreiz" not in str(d["wartend"])
+        assert isinstance(d["ziele"], int) and 0 <= d["zielrunde_s"] <= 600
+        end = time.time() + 20
+        while not admin.call("geist.zustand")["aufmerksamkeit"]["ablauf"]["warteschlange"]["proben"]:
+            assert time.time() < end
+            time.sleep(0.2)
     finally:
         admin.close()
         if lifespace.client._default:          # fehlt, wenn schon das Warten auf den Geist scheitert

@@ -3597,8 +3597,28 @@ def verfallen(k: dict) -> bool:
 _verbreiten = threading.Lock()
 
 
-def verbreiten(sieger: dict, sal: float, konkurrenten: int):
-    """Der gewählte Inhalt kommt in den Arbeitsbereich und wird allen Modulen mitgeteilt."""
+WARTEND_MAX = 10
+
+
+def aussicht(wartend: list[tuple[float, dict]]) -> dict:
+    """Was über die nächste Auswahl schon feststeht: was noch wartet (nur Art und Wichtigkeit, kein Inhalt) und wann die nächste
+    Zielrunde ansteht. Daraus sagt ``aufmerksamkeit`` den nächsten Fokus vorher – entschieden ist er damit nicht."""
+    jetzt = time.time()
+    liste = []
+    for s, k in wartend[:WARTEND_MAX]:
+        alter = max(0.0, jetzt - k.get("eingang", jetzt))
+        liste.append({"typ": k["typ"], "salienz": round(s, 3), "gewicht": steuerung["gewichte"].get(k["typ"], 1.0), "alter_s": round(alter, 1),
+                      "rest_s": None if k["typ"] == "dialog" else
+                      round(max(0.0, VERFALL_S.get(k["topic"], VERFALL_WAHRNEHMUNG_S) - alter), 1)})
+    try:
+        ziele = sum(kg.warten_vorbei(z) for s in (*ZIEL_OFFEN, "in_arbeit") for z in kg.ziele(s, 200))
+    except lifespace.LifespaceError:
+        ziele = None                             # unbekannt – die Verbreitung selbst darf daran nicht scheitern
+    return {"wartend": liste, "zielrunde_s": round(max(0.0, zielrunde["ab"] - jetzt), 1), "ziele": ziele}
+
+
+def verbreiten(sieger: dict, sal: float, wartend: list[tuple[float, dict]]):
+    """Der gewählte Inhalt kommt in den Arbeitsbereich und wird allen Modulen mitgeteilt. ``wartend``: die Unterlegenen, bester zuerst."""
     with _verbreiten:
         arbeitsbereich.append({"typ": sieger["typ"], "quelle": sieger["quelle"], "inhalt": sieger["inhalt"][:400],
                                "salienz": round(sal, 3), "zeit": time.time()})
@@ -3606,7 +3626,8 @@ def verbreiten(sieger: dict, sal: float, konkurrenten: int):
         kg.setze_selbst("arbeitsbereich", stand)
     lifespace.events.publish("ws.broadcast", {"typ": sieger["typ"], "quelle": sieger["quelle"],
                                               "inhalt": sieger["inhalt"][:1500], "salienz": round(sal, 3),
-                                              "konkurrenten": konkurrenten, "arbeitsbereich": stand})
+                                              "konkurrenten": len(wartend), "arbeitsbereich": stand,
+                                              "kette": sieger["daten"].get("kette"), **aussicht(wartend)})
     kg.zaehle("workspace", "broadcasts")
 
 
@@ -3631,7 +3652,7 @@ def gespraech_schritt(warten_s: float = 30):
     if k["topic"] == "leinwand.eingabe":
         leinwand_antworten(k)
         return
-    danach(verbreiten, k, salienz(k, {}), len(wartend) - 1)
+    danach(verbreiten, k, salienz(k, {}), [(salienz(w, {}), w) for w in wartend[1:]])
     if dialog(k, strategie()) is not None:       # überholt: Der Mensch sprach weiter – mit dem Nachsatz zusammen
         gespraech.put({"_k": k})
         time.sleep(0.2)
@@ -3682,7 +3703,7 @@ def zyklus():
     sal, sieger = bewertet[0]
     for _, r in bewertet[1:]:                # Verlierer bleiben im Wettbewerb, bis sie verfallen
         eingang.put({"_k": r})
-    verbreiten(sieger, sal, len(bewertet) - 1)
+    verbreiten(sieger, sal, bewertet[1:])
     st = strategie()
     if sieger["typ"] == "dialog":             # Weckwort oder Eingabe – direkt angesprochen
         with lifespace.llm.zweck("gespraech"), lifespace.llm.geduld(GESPRAECH_GEDULD_S):
