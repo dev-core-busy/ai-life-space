@@ -835,11 +835,17 @@ def erfolgsaussicht(quelle: str, kategorie: str = "", bisher: list[dict] | None 
     return round(p, 3)
 
 
+VERBUND_AUFGABEN_PRO_TAG = 12        # sonst beschäftigen zwei Geister einander ohne Ende
+
+
 def ziel_anlegen(text: str, kategorie: str = "allgemein", quelle: str = "") -> str | None:
     """Legt ein Ziel an. Selbst gesetzte Ziele (nicht vom Menschen) nur bis zur Tagesgrenze
     (Einstellung, vom Controller durchgesetzt) – Schutz vor Rückkopplungsschleifen."""
-    if quelle not in ("mensch", "admin"):
-        heute = time.strftime("%Y-%m-%d")
+    heute = time.strftime("%Y-%m-%d")
+    if quelle == "verbund":                      # Bitten anderer Geister sind keine eigenen Ideen, haben aber eine eigene Notbremse
+        if memory.erhoehen(f"metrik:verbund_aufgaben:{heute}", 1, VERBUND_AUFGABEN_PRO_TAG, geteilt=True) is None:
+            return None
+    elif quelle not in ("mensch", "admin"):
         if memory.erhoehen(f"metrik:eigene_ziele:{heute}", 1, EIGENE_ZIELE_PRO_TAG, geteilt=True) is None:
             return None
     key = f"ziel:{neue_id()}"

@@ -196,6 +196,9 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   als die Sprechblase, wird sie als Ganzes verkleinert statt zu scrollen; würde sie dafür zu klein (Handy, lange Texte), bleibt
   sie lesbar groß und der Dialog scrollt. Der Geist liefert nur vollständige Dokumente aus: Reicht das Token-Budget nicht,
   schreibt er es noch einmal ohne stilles Nachdenken, sonst meldet er den Fehlschlag.
+- **Ausführen im Verbund (0.12.9):** Bittet ein anderer Geist um etwas, führt der Geist seine Fähigkeiten gleich im Gespräch aus.
+  Was mehr Arbeit braucht (programmieren, Pakete installieren, Skripte bauen), nimmt er als Aufgabe an und schickt das Ergebnis von
+  selbst zurück, höchstens 12 am Tag. Vorher konnte er dort nur nachschlagen.
 - **Aufmerksamkeitsschema (0.12.8):** Das Modell der eigenen Aufmerksamkeit sagt den nächsten Fokus nicht mehr nur aus Mustern vorher,
   sondern auch aus dem, was schon feststeht: was wartet und wann die nächste Zielrunde ansteht. An vier Stunden aufgezeichneter
   Ereignisse traf es 64 % statt 52 % (Grundrate 56 %).

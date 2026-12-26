@@ -1381,10 +1381,18 @@ FADEN_NACHRICHTEN = 12             # so viel vom Gesprächsfaden geht in die Ant
 FAEDEN_MAX = 30
 TEXT_IM_FADEN = 4000                 # ganze Nachrichten – mehr lässt der Controller nicht zu
 VERBUND_AKTIONEN = {"geist_fragen", "geist_wissen", "wissen_uebernehmen"}
-# Im Gespräch mit einem anderen Geist: nichts, was den Menschen betrifft (Kamera, Lautsprecher, Chat-Leinwände),
-# und keine Rückfrage per geist_fragen (der andere wartet womöglich gerade selbst auf mich)
-VERBUND_GESPRAECH_AKTIONEN = {"suchen", "lesen", "erinnern", "geist_wissen", "wissen_uebernehmen"}
-VERBUND_NACHSCHLAGEN = 2               # höchstens so oft nachschlagen, bevor geantwortet wird
+# Im Gespräch mit einem anderen Geist: Was gleich geht, geschieht sofort; alles Größere wird über ``aufgabe_annehmen`` ein Ziel mit
+# allen Werkzeugen. Bis 0.12.8 ging hier nur Nachschlagen, und auf „miss das bitte“ blieb nur „ich habe keinen Ausführungs-Kanal“.
+# Keine Rückfrage per geist_fragen (der andere wartet womöglich gerade selbst auf mich)
+VERBUND_GESPRAECH_AKTIONEN = {"suchen", "lesen", "erinnern", "merken", "faehigkeit", "bild_ansehen", "aufgabe_annehmen",
+                              "geist_wissen", "wissen_uebernehmen"}
+VERBUND_SCHRITTE = 5                   # höchstens so viele Werkzeugschritte, bevor geantwortet wird
+# Angekündigt statt getan („Ich starte frisch, die Werte schicke ich dir danach“): Danach käme nichts mehr, denn der Zug ist vorbei
+VERBUND_ANKUENDIGUNG = re.compile(
+    r"\bbin (?:schon )?dran\b|\b(?:schicke?|sende|liefere|melde|nenne) ich (?:dir )?[^.!?\n]{0,40}\b(?:danach|dann|gleich|sobald|später|nach)\b"
+    r"|\b(?:danach|dann|gleich|sobald|später)\b[^.!?\n]{0,80}\b(?:schicke?|sende|liefere|melde) ich\b|\b(?:schicke?|sende|melde) (?:sie|es|ihn|dir)[^.!?\n]{0,40}\bsobald\b"
+    r"|\bich (?:starte|beginne|fange|messe|rufe|führe|erzeuge|baue|programmiere|installiere|prüfe)\b[^.!?\n]{0,80}\b(?:gerade|jetzt|gleich|sofort|frisch|an)\b"
+    r"|\b(?:als )?aufgabe (?:ist )?angenommen\b|\bnehme (?:ich )?(?:die|das|den)?[^.!?\n]{0,40}\baufgabe an\b|\bläuft (?:gerade|jetzt)\b", re.IGNORECASE)
 abgeholt: deque = deque(maxlen=200)  # Nachrichten, um die sich schon jemand kümmert – nicht noch einmal beantworten
 erwartet: set[str] = set()           # meine Fragen, auf deren Antwort geist_fragen gerade wartet
 _abholen = threading.Lock()
@@ -1505,7 +1513,8 @@ def verbund_werkzeuge(ident: dict | None = None, nur: set | None = None) -> str:
         return ""
     namen = ", ".join(ident["partner"])
     zeilen = {
-        "geist_fragen": f"- geist_fragen: einen anderen Geist ({namen}) etwas fragen oder ihm etwas mitteilen; wartet bis "
+        "geist_fragen": f"- geist_fragen: einen anderen Geist ({namen}) etwas fragen, ihm etwas mitteilen oder ihn "
+                        "bitten, etwas zu tun (er kann Fähigkeiten ausführen und Aufgaben annehmen); wartet bis "
                         'zu 3 min auf seine Antwort, eingabe = {"an": Name, "text": deine Nachricht in ganzen Sätzen, kein JSON}',
         "geist_wissen": f"- geist_wissen: nachsehen, was ein anderer Geist ({namen}) weiß – seine Erinnerungen, Einsichten, Fähigkeiten, "
                         "was er über Menschen weiß und welche Vorgaben er hat (antwortet sofort, auch wenn er aus ist), "
@@ -1519,7 +1528,12 @@ def verbund_werkzeuge(ident: dict | None = None, nur: set | None = None) -> str:
 def verbund_gespraech_werkzeuge() -> str:
     """Was im Gespräch mit einem anderen Geist erlaubt ist (VERBUND_GESPRAECH_AKTIONEN), mit Beschreibung."""
     eigene = ("- suchen: Websuche, eingabe = Suchbegriff\n- lesen: Webseite lesen, eingabe = URL\n"
-              "- erinnern: im eigenen Gedächtnis suchen, eingabe = Stichworte")
+              "- erinnern: im eigenen Gedächtnis suchen, eingabe = Stichworte\n- merken: Wissen dauerhaft speichern, eingabe = Text\n"
+              '- faehigkeit: eine deiner Fähigkeiten jetzt ausführen (echter Code, echtes Ergebnis), eingabe = {"name": …, "argumente": {…}}\n'
+              '- bild_ansehen: Bild aus dem Internet laden und ansehen, eingabe = {"url": …, "frage": …}\n'
+              "- aufgabe_annehmen: was mehr Arbeit braucht (neue Fähigkeit programmieren, Paket installieren, Skript bauen, Kamera, viele "
+              "Schritte) – du arbeitest nach dem Gespräch mit allen Werkzeugen daran, das Ergebnis geht von selbst an ihn; "
+              "eingabe = der ganze Auftrag in einem Satz, für sich allein verständlich")
     vw = verbund_werkzeuge(nur=VERBUND_GESPRAECH_AKTIONEN)
     return eigene + ("\n" + vw if vw else "")
 
@@ -1683,6 +1697,43 @@ def wissen_uebernehmen(e: dict) -> str:
     return f"Einsicht von {von} übernommen: {eigen}"
 
 
+def verbund_aufgabe(partner: str, nid: str, eingabe, text: str, gespraech: str) -> str:
+    """Bitte eines anderen Geistes, die mehr Arbeit braucht: Es entsteht ein Ziel, das Ergebnis geht an ihn (``verbund_ergebnis``)."""
+    aufgabe = str(eingabe.get("aufgabe") or eingabe.get("text") or "" if isinstance(eingabe, dict) else eingabe or "").strip()
+    if len(aufgabe) < 8:
+        return "Fehler: Der Auftrag ist leer oder zu kurz"
+    if (z := schon_dran(aufgabe, ("verbund",))):
+        return f"Daran bist du schon ({vor(kg.jetzt() - zahl(z.get('erstellt'), 0))} angenommen): {str(z.get('text'))[:200]}"
+    key = kg.ziel_anlegen(aufgabe, "allgemein", quelle="verbund")
+    if key is None:
+        return "Fehler: für heute sind schon genug Aufgaben aus dem Verbund angenommen"
+    z = {**(lifespace.memory.get(key, {}, geteilt=True) or {}), "verbund": {"partner": partner, "id": nid}, "anfrage": text[:500],
+         "kontext": f"{gespraech}\n{partner}: {text}"[-KONTEXT_ZEICHEN:]}
+    lifespace.memory.set(key, z, geteilt=True)
+    eingang.put({"topic": "ziel.neu", "data": {"key": key, "text": aufgabe}})
+    kg.zaehle("verbund", "aufgabe_angenommen")
+    return f"Angenommen. Du beginnst nach dem Gespräch damit, das Ergebnis geht von selbst an {partner}. Getan ist noch nichts."
+
+
+def verbund_ergebnis(z: dict, erreicht: bool):
+    """Das Ergebnis einer angenommenen Aufgabe an den Geist, der darum gebeten hat."""
+    v = z.get("verbund") if isinstance(z.get("verbund"), dict) else {}
+    partner, nid = str(v.get("partner") or ""), str(v.get("id") or "")
+    if not partner:
+        return
+    text = (f"Zu deiner Bitte „{str(z.get('text'))[:300]}“: "
+            + ("erledigt.\n" if erreicht else "Das habe ich nicht geschafft. So weit kam ich:\n") + str(z.get("ergebnis") or "")[:2000])
+    for antwort_auf in (nid or None, None):      # im selben Gespräch – ist es beendet oder voll, als neues
+        try:
+            gesendet = lifespace.verbund.senden(partner, text, antwort_auf=antwort_auf)
+        except lifespace.LifespaceError as exc:
+            print(f"Ergebnis an {partner} nicht gesendet: {exc.message}", flush=True)
+            continue
+        faden_merken(gesendet.get("faden"), "ich", text, partner, austausch=True)      # keine Frage: hält keine spätere auf
+        kg.zaehle("verbund", "aufgabe_ergebnis")
+        return
+
+
 def verbund_gespraech(k: dict, st: dict):
     """Ein anderer Geist hat mir geschrieben: verstehen, ggf. handeln und antworten (oder das Gespräch beenden)."""
     d = k["daten"]
@@ -1721,11 +1772,14 @@ def verbund_gespraech(k: dict, st: dict):
     # Nachschlagen und Antworten in EINEM Aufruf: das Modell schlägt nur nach, wenn es wirklich etwas braucht.
     # Ein vorgeschalteter Planungsaufruf kostete sonst bei jeder Nachricht einen ganzen LLM-Aufruf (~40 s).
     getan: list[str] = []
+    versucht: set[str] = set()
+    hinweis, ermahnt = "", False
     plan: dict = {}
+    faehigkeiten = kg.faehigkeiten_fuer(f"{text}\n{gespraech[-2000:]}", kg.selbst("faehigkeiten", []) or [])
     alter = time.time() - zahl(d.get("geschrieben"), time.time())
     spaet = f", geschrieben {vor(alter)}, erst jetzt angekommen oder gelesen" if alter > 1800 else ""
-    for schritt in range(VERBUND_NACHSCHLAGEN + 1):
-        darf = schritt < VERBUND_NACHSCHLAGEN
+    for schritt in range(VERBUND_SCHRITTE + 1):
+        darf = schritt < VERBUND_SCHRITTE
         erg = kg.frage_json(
             f"{kontext}\n\n"
             f"Du sprichst gerade mit {partner}, einem anderen KI-Geist auf einer anderen Installation – kein Mensch. "
@@ -1739,27 +1793,50 @@ def verbund_gespraech(k: dict, st: dict):
             f"Bisher in diesem Gespräch:\n{gespraech or '–'}\n\n{partner} schreibt jetzt (Nachricht {runde} von "
             f"höchstens {maximal}{spaet}):\n{text}\n\n"
             + ("IN DIESEM ZUG WIRKLICH AUSGEFÜHRT (nur darauf stützen):\n" + "\n".join(getan) + "\n\n" if getan else "")
-            + (f"Fehlt dir für eine gute Antwort wirklich eine Information, die du nachschlagen kannst? Dann statt "
-               f"der Antwort genau ein Werkzeug:\n{verbund_gespraech_werkzeuge()}\n"
-               'JSON: {"aktion": "…", "eingabe": …}\nMeist ist das nicht nötig – dann antworte direkt. Fragt er '
+            + (f"Fehlt dir für eine gute Antwort eine Information, oder bittet er dich, etwas zu tun (ausführen, messen, prüfen, bauen)? "
+               f"Dann statt der Antwort genau ein Werkzeug, danach bist du wieder dran:\n{verbund_gespraech_werkzeuge()}\n{faehigkeiten}\n"
+               "Du KANNST hier also ausführen; stand früher etwas anderes in deinen Erinnerungen oder im "
+               "Gespräch, ist das überholt. Melde nur Werte, die ein Werkzeug in diesem Zug geliefert hat, und kündige nichts an, was du "
+               "nicht als Aufgabe angenommen hast. Will er nur reden, brauchst du kein Werkzeug – dann antworte direkt. Fragt er "
                "nach dir selbst, deiner Geschichte oder etwas, das du erlebt hast, und steht die Antwort nicht oben: "
                "schlage erst mit „erinnern“ nach – nie „unbekannt“, ohne nachgesehen zu haben.\n"
                if darf else "")
             + "Braucht die Bitte wirklich deinen Menschen – eine Entscheidung, Erlaubnis oder ein Wissen, das nur er "
             "hat? (Für das Weitergeben von Persönlichem an diesen Geist nie.) Dann stelle ihm in \"mensch\" die Frage (kurz, verständlich, ohne das Gespräch nachzuerzählen) und "
             "lass \"antwort\" leer; seine Antwort gibst du später weiter. Sonst \"mensch\" leer.\n"
-            + 'Antworte als JSON: {"antwort": "deine Nachricht an ' + partner + '" oder "" (keine Antwort nötig), '
+            + (f"HINWEIS: {hinweis}\n" if hinweis else "")
+            + ('Antworte als JSON, entweder mit einem Werkzeug: {"aktion": "…", "eingabe": …} – es läuft sofort, und mit dem Ergebnis bist du '
+               "wieder dran (nur so geschieht etwas, eine Ankündigung führt nichts aus) – oder, wenn du fertig bist: " if darf else "Antworte als JSON: ")
+            + '{"antwort": "deine Nachricht an ' + partner + '" oder "" (keine Antwort nötig), '
             '"beenden": true|false, "mensch": ""}', None, system=systemprompt(st))
         if not isinstance(erg, dict) and noch_einmal(nid, not kg.llm_fehler):
             return                               # keine Antwort ist nicht „keine Antwort nötig“
         plan = erg if isinstance(erg, dict) else {}
         aktion = str(plan.get("aktion") or "").strip().lower()
-        if not darf or str(plan.get("antwort") or "").strip() or aktion not in VERBUND_GESPRAECH_AKTIONEN:
-            break
         eingabe = plan.get("eingabe")
+        hinweis = ""
+        if darf and not ermahnt and aktion not in VERBUND_GESPRAECH_AKTIONEN and not str(plan.get("mensch") or "").strip():
+            gesagt = str(plan.get("antwort") or "").strip()
+            if not gesagt and getan and not wahr(plan.get("beenden")):
+                hinweis = "Du hast etwas ausgeführt, aber nichts geantwortet. Mach mit dem nächsten Werkzeug weiter oder nenne ihm das Ergebnis."
+            elif VERBUND_ANKUENDIGUNG.search(gesagt) and not any(g.startswith("aufgabe_annehmen(") for g in getan):
+                hinweis = (f"„{gesagt[:300]}“ kündigt etwas an, das nicht geschehen ist, und wurde nicht gesendet. Nenne jetzt das Werkzeug dafür – "
+                           "oder antworte, ohne etwas anzukündigen.")
+            if hinweis:
+                ermahnt = True
+                continue
+        # Nennt es Werkzeug UND Antwort, ist die Antwort nur eine Ankündigung: erst handeln. Dasselbe zweimal bringt nichts Neues
+        if not darf or aktion not in VERBUND_GESPRAECH_AKTIONEN:
+            break
+        if (aufruf := f"{aktion}:{eingabe}") in versucht:
+            if str(plan.get("antwort") or "").strip():
+                break
+            getan.append(f"({aktion} mit genau dieser Eingabe hattest du schon – antworte jetzt)")
+            continue
+        versucht.add(aufruf)
         im_faden["id"] = str(d.get("faden") or "") or None
         try:
-            beobachtung = werkzeug(aktion, eingabe)
+            beobachtung = verbund_aufgabe(partner, nid, eingabe, text, gespraech) if aktion == "aufgabe_annehmen" else werkzeug(aktion, eingabe)
         finally:
             im_faden["id"] = None
         getan.append(f"{aktion}({str(eingabe)[:150]}) → {beobachtung[:1500]}")
@@ -1993,6 +2070,17 @@ def werkzeug_roh(aktion: str, eingabe) -> str:
 AUFGABEN_PRO_TAG = 12          # aus Gesprächen angenommene Aufgaben (Notbremse)
 
 
+def schon_dran(aufgabe: str, quellen: tuple) -> dict | None:
+    """Ein offenes Ziel aus diesen Quellen, in dem es um dasselbe geht."""
+    neu = set(kg.stichwoerter(aufgabe, 12))
+    for z in kg.ziele(n=400) if neu else []:
+        if z.get("status") in ("offen", "in_arbeit", "unterbrochen") and z.get("quelle") in quellen:
+            alt = set(kg.stichwoerter(str(z.get("text")), 12))
+            if alt and len(neu & alt) / min(len(neu), len(alt)) >= 0.6:
+                return z
+    return None
+
+
 def aufgabe_annehmen(aufgabe: str, anfrage: str = "", kontext: str = "") -> str:
     """Einen Auftrag des Menschen wirklich annehmen: Es entsteht ein Ziel, das ich danach verfolge und dessen Ergebnis ich melde.
     Live blieb es bei Worten – „Ich baue gerade eine Zuglogik auf“, und niemand baute."""
@@ -2001,12 +2089,8 @@ def aufgabe_annehmen(aufgabe: str, anfrage: str = "", kontext: str = "") -> str:
         return "Nicht nötig: Was hier aufgetragen wird, legt der Controller selbst an. Dir fehlt keine Freigabe – antworte einfach."
     if len(aufgabe) < 8:
         return "Fehler: Der Auftrag ist leer oder zu kurz"
-    neu = set(kg.stichwoerter(aufgabe, 12))
-    for z in kg.ziele(n=400):
-        if z.get("status") in ("offen", "in_arbeit", "unterbrochen") and z.get("quelle") in ("mensch", "admin") and neu:
-            alt = set(kg.stichwoerter(str(z.get("text")), 12))
-            if alt and len(neu & alt) / min(len(neu), len(alt)) >= 0.6:
-                return f"Daran bist du schon (seit {vor(kg.jetzt() - zahl(z.get('erstellt'), 0))[4:]}): {str(z.get('text'))[:200]}"
+    if (z := schon_dran(aufgabe, ("mensch", "admin"))):
+        return f"Daran bist du schon (seit {vor(kg.jetzt() - zahl(z.get('erstellt'), 0))[4:]}): {str(z.get('text'))[:200]}"
     heute = time.strftime("%Y-%m-%d")
     if lifespace.memory.erhoehen(f"metrik:aufgaben:{heute}", 1, AUFGABEN_PRO_TAG, geteilt=True) is None:
         return "Fehler: für heute sind schon genug Aufgaben angenommen"
@@ -3328,6 +3412,7 @@ def _ziel_verfolgen(k: dict, st: dict):
     lifespace.events.publish("ziel.erledigt", {"key": key, "erreicht": erreicht, "kategorie": z.get("kategorie"),
                                                "gewissheit": z.get("gewissheit")})
     rueckmeldung(z, erreicht)
+    verbund_ergebnis(z, erreicht)
     if z.get("facharbeit"):
         try:
             facharbeit_schreiben(z)

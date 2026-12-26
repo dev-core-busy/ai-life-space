@@ -486,11 +486,11 @@ def test_geist_schlaegt_nur_bei_bedarf_nach(monkeypatch):
     mod.verbund_gespraech(mod.kandidat(_verbund_ev(id="r" * 16, text="Wie groß ist ein Go-Brett?", faden="s" * 16)), {})
     assert benutzt == [("erinnern", "Go Brett")] and gesendet[-1] == "19×19."
     assert len(prompts) == 2 and "Go hat 19×19 Felder" in prompts[1]
-    # Höchstens VERBUND_NACHSCHLAGEN Mal, im letzten Aufruf kein Werkzeug mehr angeboten
+    # Höchstens VERBUND_SCHRITTE Mal, im letzten Aufruf kein Werkzeug mehr angeboten
     prompts.clear()
-    antworten = iter([{"aktion": "suchen", "eingabe": "a"}, {"aktion": "suchen", "eingabe": "b"}, {"aktion": "suchen"}])
+    antworten = ({"aktion": "suchen", "eingabe": f"Begriff {i}"} for i in range(99))
     mod.verbund_gespraech(mod.kandidat(_verbund_ev(id="t" * 16, text="Und?", faden="u" * 16)), {})
-    assert len(prompts) == mod.VERBUND_NACHSCHLAGEN + 1 and "Werkzeug" not in prompts[-1].split("schreibt jetzt")[1]
+    assert len(prompts) == mod.VERBUND_SCHRITTE + 1 and "Werkzeug" not in prompts[-1].split("schreibt jetzt")[1]
     assert gesendet[-1] == "19×19."     # ohne Antwort nichts gesendet
 
 
@@ -771,3 +771,90 @@ def test_skript_ueber_den_echten_controller(make_config, controller_factory, mon
     finally:
         rc.controller.store._q("DELETE FROM verbund")               # Datenbank teilen sich alle Tests eines Workers
         lifespace.client._default.close()
+
+
+def test_geist_fuehrt_im_verbund_wirklich_aus(monkeypatch):
+    """Live: ARIS bat um drei frische Messwerte, KYMA hatte im Gespräch nur Werkzeuge zum Nachschlagen."""
+    mod, gedaechtnis = _geist(monkeypatch)
+    gedaechtnis["selbst:faehigkeiten"] = [{"name": "pdf_seite1", "aufruf": "(datei)", "beschreibung": "Text der ersten Seite einer PDF"}]
+    monkeypatch.setattr(mod.kg, "selbst", lambda k, d=None: gedaechtnis.get(f"selbst:{k}", d))
+    gesendet, prompts, benutzt = [], [], []
+    monkeypatch.setattr(mod.lifespace.verbund, "senden", lambda an, text, antwort_auf=None, ende=False: gesendet.append(text) or {"id": "1" * 16})
+    monkeypatch.setattr(mod, "werkzeug", lambda aktion, eingabe: benutzt.append((aktion, eingabe)) or '{"seiten": 1, "woerter": 42}')
+    aufruf = {"name": "pdf_seite1", "argumente": {"datei": "bericht.pdf"}}
+    # Werkzeug UND Ankündigung: erst handeln. Derselbe Aufruf noch einmal wird nicht wiederholt
+    antworten = iter([{"aktion": "faehigkeit", "eingabe": aufruf, "antwort": "Ich messe das gleich."},
+                      {"aktion": "faehigkeit", "eingabe": aufruf}, {"antwort": "Eine Seite, 42 Wörter."}])
+    monkeypatch.setattr(mod.kg, "frage_json", lambda p, *a, **k: prompts.append(p) or next(antworten))
+    mod.verbund_gespraech(mod.kandidat(_verbund_ev(id="a" * 16, text="Lies bitte die erste Seite der PDF.", faden="b" * 16)), {})
+    assert benutzt == [("faehigkeit", aufruf)] and gesendet == ["Eine Seite, 42 Wörter."]
+    assert "pdf_seite1(datei)" in prompts[0] and '"woerter": 42' in prompts[1] and "hattest du schon" in prompts[2]
+
+
+def test_aufgabe_aus_dem_verbund(monkeypatch):
+    """Was mehr Arbeit braucht, wird ein Ziel; das Ergebnis geht an den Geist, nicht in den Dialog."""
+    mod, gedaechtnis = _geist(monkeypatch)
+    zaehler = {}
+
+    def erhoehen(k, um=1, maximum=None, geteilt=False):
+        if zaehler.get(k, 0) >= maximum:
+            return None
+        zaehler[k] = zaehler.get(k, 0) + um
+        return zaehler[k]
+    monkeypatch.setattr(mod.kg.memory, "erhoehen", erhoehen)
+    monkeypatch.setattr(mod.kg, "ziele", lambda status=None, n=50: [{"key": k, **v} for k, v in gedaechtnis.items() if k.startswith("ziel:")])
+    gesendet, veroeffentlicht = [], []
+
+    def senden(an, text, antwort_auf=None, ende=False):
+        if antwort_auf == "e" * 16:
+            raise mod.lifespace.LifespaceError(0, "ARIS hat dieses Gespräch beendet")
+        gesendet.append((an, text, antwort_auf))
+        return {"id": "1" * 16, "faden": "f" * 16}
+    monkeypatch.setattr(mod.lifespace.verbund, "senden", senden)
+    monkeypatch.setattr(mod.lifespace.events, "publish", lambda t, d=None: veroeffentlicht.append(t) or 1)
+    auftrag = "Schreibe eine Fähigkeit, die Wörter in einer PDF zählt"
+    antworten = iter([{"aktion": "aufgabe_annehmen", "eingabe": auftrag}, {"antwort": "Mache ich, das Ergebnis schicke ich dir."}])
+    monkeypatch.setattr(mod.kg, "frage_json", lambda p, *a, **k: next(antworten))
+    mod.verbund_gespraech(mod.kandidat(_verbund_ev(id="a" * 16, text="Kannst du das bauen?", faden="b" * 16)), {})
+    [(key, z)] = [(k, v) for k, v in gedaechtnis.items() if k.startswith("ziel:")]
+    assert z["quelle"] == "verbund" and z["verbund"] == {"partner": "ARIS", "id": "a" * 16} and "Kannst du das bauen?" in z["kontext"]
+    assert mod.eingang.get_nowait()["data"]["key"] == key and not any(k.startswith("metrik:eigene_ziele") for k in zaehler)
+    assert "Daran bist du schon" in mod.verbund_aufgabe("ARIS", "c" * 16, {"aufgabe": auftrag}, "Und?", "")
+    assert not mod.darf_sprechen(z)
+    # Ergebnis: im selben Gespräch, ist es beendet, als neues – ein Fehlschlag wird genauso gemeldet
+    mod.verbund_ergebnis({**z, "ergebnis": "42 Wörter"}, True)
+    mod.verbund_ergebnis({**z, "verbund": {"partner": "ARIS", "id": "e" * 16}, "ergebnis": "Paket fehlt"}, False)
+    assert [(g[0], g[2]) for g in gesendet[1:]] == [("ARIS", "a" * 16), ("ARIS", None)]
+    assert "erledigt" in gesendet[1][1] and "42 Wörter" in gesendet[1][1] and "nicht geschafft" in gesendet[2][1]
+    assert veroeffentlicht == [] and mod.unbeantwortet("ARIS") is None
+    mod.verbund_ergebnis({"text": "eigenes Ziel", "verbund": "kaputt"}, True)
+    assert len(gesendet) == 3
+    zaehler[f"metrik:verbund_aufgaben:{time.strftime('%Y-%m-%d')}"] = mod.kg.VERBUND_AUFGABEN_PRO_TAG
+    assert "genug Aufgaben" in mod.verbund_aufgabe("ARIS", "d" * 16, "Male ein Bild vom Bodensee", "Und?", "")
+
+
+def test_ankuendigung_statt_tat_geht_nicht_hinaus(monkeypatch):
+    """Am echten LLM: „Ich starte frisch, die Werte schicke ich dir danach“ – ohne Werkzeug, und danach kam nie etwas."""
+    mod, _ = _geist(monkeypatch)
+    gesendet, prompts, benutzt = [], [], []
+    monkeypatch.setattr(mod.lifespace.verbund, "senden", lambda an, text, antwort_auf=None, ende=False: gesendet.append(text) or {"id": "1" * 16})
+    monkeypatch.setattr(mod, "werkzeug", lambda aktion, eingabe: benutzt.append(aktion) or "37 Wörter")
+    ankuendigung = "Gerne – ich starte frisch. Die drei Werte schicke ich dir danach als Klartext."
+
+    def ablauf(nid, *folge):
+        prompts.clear()
+        antworten = iter(folge)
+        monkeypatch.setattr(mod.kg, "frage_json", lambda p, *a, **k: prompts.append(p) or next(antworten))
+        mod.verbund_gespraech(mod.kandidat(_verbund_ev(id=nid * 16, text="Miss bitte die PDF.", faden="f" * 16)), {})
+    ablauf("a", {"antwort": ankuendigung}, {"aktion": "faehigkeit", "eingabe": {"name": "pdf"}}, {"antwort": "37 Wörter."})
+    assert gesendet == ["37 Wörter."] and benutzt == ["faehigkeit"] and "nicht geschehen" in prompts[1] and "HINWEIS" not in prompts[2]
+    ablauf("b", {"aktion": "faehigkeit", "eingabe": {"name": "pdf"}}, {"antwort": "", "beenden": False}, {"antwort": "Es sind 37."})
+    assert gesendet[-1] == "Es sind 37." and "nichts geantwortet" in prompts[2]
+    ablauf("c", {"antwort": ankuendigung}, {"antwort": ankuendigung})        # nur einmal ermahnen, dann geht sie hinaus
+    assert len(prompts) == 2 and gesendet[-1] == ankuendigung
+    for text in ("Ja, das kenne ich von mir auch.", "Ich mag 4-4, weil es offen lässt, wohin es geht.", "Die Seite hat 37 Wörter.",
+                 "Wie rechnet dein Aufruf das?", "Danach habe ich lange über Go nachgedacht."):
+        assert not mod.VERBUND_ANKUENDIGUNG.search(text), text
+    for text in ("Ich rufe pdf_text_pruefung jetzt auf – die Rückgabe schicke ich, sobald sie da ist.", "Bin dran: Ich baue das.",
+                 "Schritt 1 läuft jetzt.", "Aufgabe angenommen: ich installiere das Paket."):
+        assert mod.VERBUND_ANKUENDIGUNG.search(text), text
