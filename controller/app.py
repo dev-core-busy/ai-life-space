@@ -1183,7 +1183,21 @@ class Controller:
         return out[:limit]
 
     # Ereignisse
+    WIEDERHOLT_S = 7 * 86400   # so lange steht dieselbe Frage eines Skripts nur einmal im Dialog
+
+    def _frage_wiederholt(self, ctx, params) -> bool:
+        """Stellt ein Skript (nicht der Geist) dem Menschen dieselbe Frage noch einmal? Live fragte ein selbst entwickeltes Skript jede
+        Stunde „Passt das?“ – Tag und Nacht. Antworten auf eine Nachricht (``auf``) und Meldungen ohne Frage gehen weiter durch."""
+        d = params.get("data")
+        if params.get("topic") != "dialog.antwort" or ctx.script == self.GEIST or not isinstance(d, dict) or str(d.get("auf") or "").strip():
+            return False
+        text = str(d.get("text") or "")
+        return ("?" in text or "ja oder nein" in text.lower()) and self.store.dialog_gesagt(ctx.script, text, time.time() - self.WIEDERHOLT_S)
+
     async def _ev_publish(self, ctx, params):
+        if self._frage_wiederholt(ctx, params):      # zählt auch nicht als Wirkung: Der Lebenszyklus soll es bemerken
+            return {"zugestellt": 0, "wiederholt": True,
+                    "grund": "Diese Frage steht schon im Dialog – sie wird nicht noch einmal gestellt. Warte auf die Antwort."}
         try:
             ev = await self.events.publish(params.get("topic"), params.get("data"), von=ctx.script,
                                            sender=ctx.conn)
@@ -1307,7 +1321,7 @@ class Controller:
 
     async def _geist_grenzen(self, ctx, params):
         return {"eigene_ziele_pro_tag": self.cfg.geist.eigene_ziele_pro_tag,
-                "llm_an": self.cfg.llm.aktiv, "internet_an": self.cfg.internet.aktiv,
+                "llm_an": self.cfg.llm.aktiv, "internet_an": self.cfg.internet.aktiv, "freigaben_an": self.cfg.freigabe.aktiv,
                 "lautsprecher_an": self.hardware.kann_sprechen(),
                 "geraete": self.hardware.bereit(), "llm_sieht": self.llm.sieht(),
                 "jetzt": self.jetzt(),

@@ -2,9 +2,12 @@
 
 import asyncio
 import base64
+import time
+from types import SimpleNamespace
 
 import pytest
 
+from controller.app import Controller
 from controller.approvals import ApprovalDenied, ApprovalManager, FreigabeConfig
 from controller.store import Store
 from lifespace import kognition as kg
@@ -283,3 +286,22 @@ def test_dialog_eintrag_loeschen(tmp_path):
     assert not st.dialog_loeschen(a["id"])
     with pytest.raises(Exception):
         st.dialog_loeschen("1; DROP TABLE dialog")
+
+
+def test_dieselbe_frage_eines_skripts_nur_einmal(tmp_path):
+    """Live fragte ein selbst entwickeltes Skript jede Stunde „Passt das?“, auch nachts."""
+    st = Store(tmp_path / "db.sqlite")
+    ctx, geist = SimpleNamespace(script="bewerter"), SimpleNamespace(script="geist")
+    c = SimpleNamespace(store=st, GEIST="geist", WIEDERHOLT_S=Controller.WIEDERHOLT_S)
+
+    def wiederholt(text, wer=ctx, topic="dialog.antwort", **d):
+        return Controller._frage_wiederholt(c, wer, {"topic": topic, "data": {"text": text, **d}})
+    assert not wiederholt("Passt das?")
+    for ts, von, text in ((time.time() - 3600, "bewerter", "Passt das?"), (time.time() - 3600, "bewerter", "Timer fertig."),
+                          (time.time() - 3600, "geist", "Wie geht es dir?"), (time.time() - Controller.WIEDERHOLT_S - 60, "bewerter", "Noch da?")):
+        st.dialog_add({"topic": "dialog.antwort", "ts": ts, "von": von, "data": {"text": text}})
+    assert wiederholt("  passt   das? ") and wiederholt("Passt das?", leinwaende=["0" * 16])
+    assert not wiederholt("Passt es jetzt?") and not wiederholt("Timer fertig.") and not wiederholt("Noch da?")
+    assert not wiederholt("Passt das?", auf="Zeig noch mal") and not wiederholt("Passt das?", topic="x.y")
+    assert not wiederholt("Wie geht es dir?", wer=geist) and not wiederholt("Wie geht es dir?")
+    assert not Controller._frage_wiederholt(c, ctx, {"topic": "dialog.antwort", "data": "kaputt"})

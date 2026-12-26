@@ -147,6 +147,9 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   etwas geändert hat (neue Fähigkeit, neues Paket, eine Lehre aus genau diesem Ziel); ein Hinweis des Menschen
   auf eine Hilfe-Bitte löst den Neuversuch sofort aus. Selbst gesetzte Ziele höchstens 3 Neuversuche pro Tag
   (Grenze im SDK, vom Controller durchgesetzt), nach 14 Tagen bleibt Gescheitertes gescheitert.
+- **Keine unnötigen Fragen (0.12.10):** Eine Hilfe-Bitte nennt den wirklichen Grund und kommt je Aufgabe nur einmal. Sind Freigaben abgeschaltet, bittet
+  der Geist auch bei Aufgaben und im Verbund niemanden um Erlaubnis. Derselbe Auftrag setzt ein kürzlich gescheitertes Ziel fort, doppelte
+  Aufträge werden zusammengelegt, und dieselbe Frage eines Skripts steht innerhalb von sieben Tagen nur einmal im Dialog.
 - **Vorhaben statt Klein-klein (0.11.35):** `neugier` plant Vorhaben – etwas, das der Geist danach kann und
   vorführen kann, in einem Gebiet, in dem er noch nichts kann – und zerlegt sie in 3–6 Meilensteine. Jeder
   Meilenstein läuft als Ziel und kennt die Ergebnisse der vorigen; der nächste startet sofort. Ein zweimal

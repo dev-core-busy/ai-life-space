@@ -1001,7 +1001,7 @@ def test_aufgabe_annehmen_legt_ein_ziel_an(g, monkeypatch):
     """Live: „Ich baue gerade eine Zuglogik auf“ – und niemand baute."""
     angelegt, ziele, zaehler = [], [], []
     monkeypatch.setattr(g.kg, "ziel_anlegen", lambda text, art="", quelle="", **k: angelegt.append((text, quelle)) or "ziel:1")
-    monkeypatch.setattr(g.kg, "ziele", lambda n=20: ziele)
+    monkeypatch.setattr(g.kg, "ziele", lambda status=None, n=50: [z for z in ziele if status in (None, z.get("status"))])
     monkeypatch.setattr(g.lifespace.memory, "erhoehen", lambda *a, **k: zaehler.append(1) or (None if len(zaehler) > 1 else 1))
     monkeypatch.setitem(g.im_auftrag, "person", "mensch")
     assert g.werkzeug("aufgabe_annehmen", {"aufgabe": "Lerne die Grundregeln von Schach"}).startswith("Angenommen")

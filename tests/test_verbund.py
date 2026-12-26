@@ -858,3 +858,32 @@ def test_ankuendigung_statt_tat_geht_nicht_hinaus(monkeypatch):
     for text in ("Ich rufe pdf_text_pruefung jetzt auf – die Rückgabe schicke ich, sobald sie da ist.", "Bin dran: Ich baue das.",
                  "Schritt 1 läuft jetzt.", "Aufgabe angenommen: ich installiere das Paket."):
         assert mod.VERBUND_ANKUENDIGUNG.search(text), text
+
+
+def test_andere_geister_fragen_den_menschen_nicht_nach_erlaubnis(monkeypatch):
+    """Live fragte jeder Geist den Menschen des anderen, ob er „einen Ausführungs-Kanal freischalten“ könne – Freigaben waren überall aus."""
+    mod, gedaechtnis = _geist(monkeypatch)
+    aus = {"freigaben"}
+    monkeypatch.setattr(mod.kg, "eingeschaltet", lambda dienst: dienst not in aus)
+    gesendet, gefragt, prompts = [], [], []
+    monkeypatch.setattr(mod.lifespace.verbund, "senden", lambda an, text, antwort_auf=None, ende=False: gesendet.append(text) or {"id": "1" * 16})
+    monkeypatch.setattr(mod.lifespace.events, "publish", lambda topic, d: gefragt.append(d["text"]))
+    monkeypatch.setattr(mod, "verlauf_merken", lambda *a, **k: None)
+    bitte = {"antwort": "", "mensch": "Kannst du dem Partner einen Ausführungs-Kanal freischalten?"}
+
+    def ablauf(nid, *folge):
+        prompts.clear()
+        antworten = iter(folge)
+        monkeypatch.setattr(mod.kg, "frage_json", lambda p, *a, **k: prompts.append(p) or next(antworten))
+        mod.verbund_gespraech(mod.kandidat(_verbund_ev(id=nid * 16, text="Ich kann nichts ausführen.", faden="f" * 16)), {})
+    ablauf("a", bitte, {"antwort": "Ruf die Fähigkeit einfach auf."})
+    assert gesendet == ["Ruf die Fähigkeit einfach auf."] and not gefragt
+    assert "Entscheidung oder ein Wissen" in prompts[0] and "ging nicht an deinen Menschen" in prompts[1]
+    ablauf("b", bitte, bitte)                    # bleibt er dabei: trotzdem nicht fragen, dem Partner aber antworten
+    assert "keine Freigabe" in gesendet[-1] and len(gesendet) == 2 and not gefragt
+    ablauf("c", {"antwort": "", "mensch": "Welche Eröffnung im Go magst du am liebsten?"})
+    ablauf("d", {"antwort": "", "mensch": "Welche Eröffnung magst du im Go am liebsten?"})      # dieselbe Frage: nur einmal
+    assert len(gefragt) == 1 and "Go" in gefragt[0]
+    aus.clear()                                  # Freigaben eingeschaltet: Dann darf er fragen
+    ablauf("e", bitte)
+    assert len(gefragt) == 2 and "Entscheidung, Erlaubnis oder ein Wissen" in prompts[0]

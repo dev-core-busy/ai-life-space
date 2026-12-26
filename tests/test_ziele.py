@@ -436,3 +436,101 @@ def test_hinweis_wirkt_auch_nach_dem_letzten_eigenen_neuversuch(monkeypatch):
     mem.set("ziel:t1", {**ziel, "neuversuche": g.kg.NEUVERSUCHE_MAX + 1}, geteilt=True)
     g.hinweis_aufnehmen("anna", "Lies die Datei selbst")
     assert mem.get("ziel:t1", geteilt=True)["status"] == "gescheitert"          # einmal, nicht endlos
+
+
+# ---- Keine Bitten um Erlaubnis, die es nicht braucht
+
+def _ohne_freigaben(monkeypatch, g):
+    monkeypatch.setattr(g.kg, "eingeschaltet", lambda dienst: dienst != "freigaben")
+
+
+def test_freigabe_bitte_erkannt(monkeypatch):
+    g = lade("geist")
+    _ohne_freigaben(monkeypatch, g)
+    for text in ("Kannst du mir ein Werkzeug zum Ausführen von Python-Code freigeben?", "Mir fehlt die Freigabe für den Ordner.",
+                 "Nötige Hilfe: Der Partner soll die Fähigkeit freischalten, bitte.", "Ohne Freigabe kann ich nicht weitermachen.",
+                 "Ich warte auf deine Erlaubnis.", "Alles vorbereitet. Kannst du den Ausführungs-Kanal freischalten, also Code ausführen lassen?"):
+        assert g.freigabe_bitte(text), text
+    for text in ("Dafür brauche ich keine Freigabe.", "Bitte im Browser die Mikrofon-Freigabe erteilen.", "Welche Farbe soll der Rand haben?",
+                 "Das Warten auf eine Freigabe war ein Irrtum.", "Ohne Freigabe darf ich hier alles lesen.", "Freigabe-Flags: 0 von 12.", "", None):
+        assert not g.freigabe_bitte(text), text
+    monkeypatch.setattr(g.kg, "eingeschaltet", lambda dienst: True)
+    assert not g.freigabe_bitte("Mir fehlt die Freigabe für den Ordner.")          # Freigaben sind an: dann stimmt es
+
+
+def test_ziel_gibt_nicht_wegen_fehlender_freigabe_auf(monkeypatch):
+    plaene = [{"aktion": "fertig", "eingabe": "Mir fehlt die Freigabe für die Datei.", "erreicht": False}, {"aktion": "lesen", "eingabe": "x"},
+              {"aktion": "fertig", "eingabe": "gelesen", "erreicht": True}]
+    g, mem, k, st, prompts, aufrufe = geist_vorbereiten(monkeypatch, plaene)
+    _ohne_freigaben(monkeypatch, g)
+    g.ziel_verfolgen(k, st)
+    assert aufrufe == ["lesen"] and mem.get("ziel:t1", geteilt=True)["status"] == "erreicht"
+    assert "Freigaben hat dein Mensch abgeschaltet" in prompts[0] and "ABGELEHNT" in prompts[1]
+
+
+def test_hilfe_bitte_nennt_den_grund_und_kommt_nur_einmal(monkeypatch):
+    """Live kam „… ein Paket installieren oder eine Freigabe erteilen?“ viermal in zwölf Stunden zur selben Aufgabe."""
+    scheitert = {"aktion": "fertig", "eingabe": "In der Datei steht kein Text, nur Bilder", "erreicht": False}
+    plaene = [scheitert, {"grund": "In der Datei sind nur Bilder.", "frage": "Hast du eine Fassung mit Text?"},
+              scheitert, scheitert, {"grund": "In der Datei sind nur Bilder.", "frage": "Kannst du mir das freigeben?"}, scheitert]
+    g, mem, k, st, _, _ = geist_vorbereiten(monkeypatch, plaene)
+    _ohne_freigaben(monkeypatch, g)
+    gesendet = []
+    monkeypatch.setattr(g, "antwort_senden", lambda d: gesendet.append(d["text"]))
+    z = {"text": "Wörter zählen", "status": "offen", "quelle": "mensch", "erstellt": 1, "fuer": "anna", "anfrage": "Zähl die Wörter im Bericht"}
+    mem.set("ziel:t1", z, geteilt=True)
+    g.ziel_verfolgen(k, st)
+    assert gesendet == ["„Zähl die Wörter im Bericht“ habe ich noch nicht geschafft. In der Datei sind nur Bilder. Hast du eine Fassung mit Text?"]
+    for n in range(1, 4):                        # Neuversuche: still, nach dem letzten eigenen ein Abschluss ohne Bitte
+        z = mem.get("ziel:t1", geteilt=True)
+        assert z["status"] == "gescheitert" and z["hilfe_ts"]
+        mem.set("ziel:t1", {**z, "status": "offen", "runden": 0, "neuversuche": n}, geteilt=True)
+        g.ziel_verfolgen(k, st)
+        assert len(gesendet) == (1 if n < g.kg.NEUVERSUCHE_MAX else 2)
+    assert gesendet[1].endswith("In der Datei sind nur Bilder. Ich lasse es jetzt ruhen.") and "?" not in gesendet[1]
+
+
+def test_hilfe_bitte_ohne_llm_und_ohne_freigabe(monkeypatch):
+    g, *_ = geist_vorbereiten(monkeypatch, [None, {"grund": "Mir fehlt die Freigabe.", "frage": "Darf ich um Erlaubnis bitten?"},
+                                               {"grund": "Es steht kein Text darin.", "frage": "Soll ich die Bilder auswerten?"}])
+    _ohne_freigaben(monkeypatch, g)
+    assert g.hilfe_formulieren({"fuer": "anna", "ergebnis": "Seite antwortet mit 404"}, "x") == ("So weit kam ich: Seite antwortet mit 404", "")
+    assert g.hilfe_formulieren({"fuer": "anna", "ergebnis": "Ich brauche eine Freigabe."}, "x") == ("", "")
+    assert g.hilfe_formulieren({"fuer": "anna", "ergebnis": "leer"}, "x") == ("Es steht kein Text darin.", "")      # auch das wäre um Erlaubnis gefragt
+
+
+def _ziele_aus(monkeypatch, g, mem):
+    monkeypatch.setattr(g.kg, "ziele", lambda status=None, n=50: sorted(
+        ({"key": k, **v} for (_, k), v in mem.items() if k.startswith("ziel:") and status in (None, v.get("status"))), key=lambda z: z["erstellt"]))
+    monkeypatch.setattr(g.lifespace.memory, "delete", lambda k, geteilt=False: mem.pop(("_geteilt" if geteilt else "", k), None) or
+                        [mem.pop(x) for x in list(mem) if x[1] == k])
+
+
+def test_derselbe_auftrag_setzt_das_gescheiterte_ziel_fort(monkeypatch):
+    g, mem, *_ = geist_vorbereiten(monkeypatch, [])
+    _ziele_aus(monkeypatch, g, mem)
+    alt = {"text": "Bericht prüfen: Kennzahlen und Haupttext mit dem Partner abgleichen", "status": "gescheitert", "quelle": "mensch", "fuer": "mensch",
+           "erstellt": 2, "erledigt": g.kg.jetzt() - 3600, "hilfe_ts": 5.0, "neuversuche": 2, "ergebnis": "Paket fehlte"}
+    mem.set("ziel:alt", alt, geteilt=True)
+    assert "Daran warst du schon" in g.aufgabe_annehmen("Kennzahlen und Haupttext im Bericht prüfen und mit dem Partner abgleichen")
+    z = mem.get("ziel:alt", geteilt=True)
+    assert z["status"] == "offen" and z["neuversuche"] == 1 and z["hilfe_ts"] == 5.0 and "noch einmal aufgetragen" in z["neuversuch_kontext"]
+    assert len([k for _, k in mem if k.startswith("ziel:")]) == 2 and "key" not in z
+    mem.set("ziel:alt", {**alt, "erledigt": g.kg.jetzt() - g.WIEDER_S - 1}, geteilt=True)
+    assert g.wieder_aufnehmen(alt["text"]) is None and g.wieder_aufnehmen("Bericht") is None
+
+
+def test_doppelte_auftraege_werden_eins(monkeypatch):
+    g, mem, _, _, prompts, _ = geist_vorbereiten(monkeypatch, [{"dasselbe": False}, {"dasselbe": True}])
+    frage = g.kg.frage_json
+    monkeypatch.setattr(g.kg, "frage_json", lambda p, standard=None, denken=None: frage(p, standard))
+    _ziele_aus(monkeypatch, g, mem)
+    for i, text in enumerate(("Bericht prüfen: Kennzahlen und Haupttext abgleichen", "Kennzahlen im Bericht prüfen und drucken",
+                              "Bericht prüfen, Kennzahlen und Haupttext abgleichen, Ergebnis senden", "Wetter für Bonn holen")):
+        mem.set(f"ziel:a{i}", {"text": text, "status": "offen", "quelle": "mensch", "fuer": "mensch", "erstellt": 10 + i}, geteilt=True)
+    for _ in range(2):
+        g.doppelte_ziele()
+    offen = {k for _, k in mem if k.startswith("ziel:a")}
+    assert offen == {"ziel:a0", "ziel:a1", "ziel:a3"} and len(prompts) == 2
+    assert mem.get("ziel:a1", geteilt=True)["verglichen"] == ["ziel:a0"] and "Ergebnis senden" in mem.get("ziel:a0", geteilt=True)["kontext"]
+    assert mem.get("archiv:ziel:a2", geteilt=True)["zusammengelegt_mit"] == "ziel:a0"

@@ -686,6 +686,14 @@ class Store:
                               json.dumps(daten, ensure_ascii=False, default=str)))
             self._db.execute("DELETE FROM dialog WHERE id <= (SELECT MAX(id) FROM dialog) - ?", (self.DIALOG_MAX,))
 
+    def dialog_gesagt(self, von: str, text: str, seit: float) -> bool:
+        """Hat dieser Absender seit ``seit`` schon wörtlich dasselbe in den Dialog geschrieben (Leerraum und Groß-/Kleinschreibung egal)?"""
+        def norm(t) -> str:
+            return " ".join(str(t or "").split()).lower()
+        return any(norm(d.get("text")) == norm(text) for (roh,) in self._q(
+            "SELECT daten FROM dialog WHERE topic = 'dialog.antwort' AND von = ? AND ts >= ?", (von, seit))
+            if isinstance(d := json.loads(roh), dict))
+
     def dialog(self, limit: int = DIALOG_MAX) -> list[dict]:
         rows = self._q("SELECT id, ts, topic, von, daten FROM dialog ORDER BY id DESC LIMIT ?",
                        (max(1, min(int(limit), self.DIALOG_MAX)),))

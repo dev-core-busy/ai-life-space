@@ -23,6 +23,7 @@ import hashlib
 import json
 import queue
 import re
+import textwrap
 import threading
 import time
 from collections import deque
@@ -755,7 +756,24 @@ def aufgaben_ordnen(aufgabe, wie) -> str:
     return f"Erledigt ({wie}): {str(a.get('text'))[:200]}. Die Liste jetzt:\n{aufgabenliste()}"
 
 
-FREIGABE_REDE = re.compile(r"\b(?:freigabe|freigeb\w*|freigegeben|freischalt\w*|freigeschaltet|berechtigung\w*|erlaubnis|zugriffsrecht\w*|dateizugriff)\b", re.I)
+FREIGABE_REDE = re.compile(r"\b(?:freigaben?|freigeb\w*|freigegeben|freizugeben|freischalt\w*|freizuschalten|freigeschaltet|berechtigung\w*|erlaubnis|"
+                           r"erlaub(?:e|st)|zugriffsrecht\w*|dateizugriff)\b", re.I)
+FREIGABE_BITTE = re.compile(r"\b(?:brauch\w*|benötig\w*|fehl\w*|wart\w*|bitte|erteil\w*|gib|gibst|geben|kannst|könntest|darf ich|soll ich|nötig\w*|erforderlich|"
+                            r"blockier\w*|erlaub(?:e|st)|muss|müsste\w*|sobald|ohne)\b|\?", re.I)
+KEINE_FREIGABE = re.compile(r"\bkeine?r?\s+(?:\w+\s+){0,2}(?:freigabe|erlaubnis|berechtigung)|\bohne\s+(?:\w+\s+)?(?:freigabe|erlaubnis)\s+(?:darf|kann)(?!.*\b(?:nicht|kein))|irrtum", re.I)
+GERAET_REDE = re.compile(r"mikrofon|kamera|webcam|browser|lautsprecher|gerät", re.I)      # deren Zugriff erlaubt wirklich nur der Mensch
+OHNE_FREIGABE = ("Freigaben hat dein Mensch abgeschaltet: Dateien, Skripte, Fähigkeiten, Python-Pakete und Internet nutzt du, ohne zu fragen, und dein "
+                 "Partner im Verbund ebenso. Warte nie auf eine Erlaubnis und bitte niemanden darum. Klappt etwas nicht, hat es einen anderen "
+                 "Grund: Finde ihn oder geh einen anderen Weg.")
+
+
+def freigabe_bitte(text) -> str:
+    """Der Satz, mit dem um eine Freigabe gebeten oder auf eine gewartet wird, die es nicht gibt – sonst leer. Live baten beide Geister
+    ihren Menschen immer wieder darum, obwohl Freigaben abgeschaltet waren. Gemeint ist nie der Zugriff auf Mikrofon oder Kamera."""
+    for satz in re.split(r"(?<=[.!?])\s+|\n+", str(text or "")):
+        if FREIGABE_REDE.search(satz) and FREIGABE_BITTE.search(satz) and not KEINE_FREIGABE.search(satz) and not GERAET_REDE.search(satz):
+            return "" if kg.eingeschaltet("freigaben") else satz.strip()[:300]
+    return ""
 
 
 def freigabe_irrtum(frage: str, verlauf: list | None = None) -> str:
@@ -1471,7 +1489,10 @@ def rueckfragen() -> list[dict]:
 
 def mensch_fragen(partner: str, nid: str, bitte: str, frage: str):
     """Die Bitte eines anderen Geistes braucht meinen Menschen: im Dialog fragen, Antwort später zurückgeben.
-    Das Gespräch der Geister selbst bleibt im Verbund – in den Dialog kommt nur diese Frage."""
+    Das Gespräch der Geister selbst bleibt im Verbund – in den Dialog kommt nur diese Frage, und jede nur einmal."""
+    if any(r["partner"] == partner and r["id"] != nid and dasselbe(str(r.get("frage")), frage, mindestens=3) for r in rueckfragen()):
+        kg.zaehle("verbund", "rueckfrage_wiederholt")
+        return
     liste = [r for r in rueckfragen() if r["id"] != nid]
     liste.append({"partner": partner, "id": nid, "bitte": bitte[:600], "frage": frage[:600], "ts": time.time()})
     lifespace.memory.set("verbund:rueckfragen", liste[-RUECKFRAGEN_MAX:])
@@ -1773,11 +1794,12 @@ def verbund_gespraech(k: dict, st: dict):
     # Ein vorgeschalteter Planungsaufruf kostete sonst bei jeder Nachricht einen ganzen LLM-Aufruf (~40 s).
     getan: list[str] = []
     versucht: set[str] = set()
-    hinweis, ermahnt = "", False
+    hinweis, ermahnt, belehrt = "", False, False
     plan: dict = {}
     faehigkeiten = kg.faehigkeiten_fuer(f"{text}\n{gespraech[-2000:]}", kg.selbst("faehigkeiten", []) or [])
     alter = time.time() - zahl(d.get("geschrieben"), time.time())
     spaet = f", geschrieben {vor(alter)}, erst jetzt angekommen oder gelesen" if alter > 1800 else ""
+    mit_freigaben = kg.eingeschaltet("freigaben")
     for schritt in range(VERBUND_SCHRITTE + 1):
         darf = schritt < VERBUND_SCHRITTE
         erg = kg.frage_json(
@@ -1801,7 +1823,8 @@ def verbund_gespraech(k: dict, st: dict):
                "nach dir selbst, deiner Geschichte oder etwas, das du erlebt hast, und steht die Antwort nicht oben: "
                "schlage erst mit „erinnern“ nach – nie „unbekannt“, ohne nachgesehen zu haben.\n"
                if darf else "")
-            + "Braucht die Bitte wirklich deinen Menschen – eine Entscheidung, Erlaubnis oder ein Wissen, das nur er "
+            + ("" if mit_freigaben else OHNE_FREIGABE + "\n")
+            + f"Braucht die Bitte wirklich deinen Menschen – eine Entscheidung{', Erlaubnis' if mit_freigaben else ''} oder ein Wissen, das nur er "
             "hat? (Für das Weitergeben von Persönlichem an diesen Geist nie.) Dann stelle ihm in \"mensch\" die Frage (kurz, verständlich, ohne das Gespräch nachzuerzählen) und "
             "lass \"antwort\" leer; seine Antwort gibst du später weiter. Sonst \"mensch\" leer.\n"
             + (f"HINWEIS: {hinweis}\n" if hinweis else "")
@@ -1815,6 +1838,11 @@ def verbund_gespraech(k: dict, st: dict):
         aktion = str(plan.get("aktion") or "").strip().lower()
         eingabe = plan.get("eingabe")
         hinweis = ""
+        if darf and not belehrt and (bitte := freigabe_bitte(plan.get("mensch"))):
+            belehrt = True
+            hinweis = (f"„{bitte}“ ging nicht an deinen Menschen – dafür braucht es ihn nicht. {OHNE_FREIGABE} Nenne jetzt das Werkzeug, mit dem du "
+                       f"es selbst tust, oder antworte {partner}, was er selbst tun kann.")
+            continue
         if darf and not ermahnt and aktion not in VERBUND_GESPRAECH_AKTIONEN and not str(plan.get("mensch") or "").strip():
             gesagt = str(plan.get("antwort") or "").strip()
             if not gesagt and getan and not wahr(plan.get("beenden")):
@@ -1842,6 +1870,10 @@ def verbund_gespraech(k: dict, st: dict):
         getan.append(f"{aktion}({str(eingabe)[:150]}) → {beobachtung[:1500]}")
     antwort = werkzeugtext_entfernen(kg.lesbar(plan.get("antwort")))
     frage = str(plan.get("mensch") or "").strip()
+    if freigabe_bitte(frage):                    # auch nach dem Hinweis noch: Der Mensch wird trotzdem nicht gefragt
+        kg.zaehle("verbund", "freigabe_frage_verworfen")
+        frage, antwort = "", antwort or ("Dafür brauchst du keine Freigabe, und ich muss dir nichts freischalten: Freigaben sind abgeschaltet. "
+                                         "Probier es direkt selbst – klappt es nicht, schick mir die genaue Fehlermeldung.")
     if frage:                                    # erst der Mensch, dann die Antwort (verbund_antworten)
         mensch_fragen(partner, nid, text, frage)
         erledigt(nid)
@@ -2070,15 +2102,61 @@ def werkzeug_roh(aktion: str, eingabe) -> str:
 AUFGABEN_PRO_TAG = 12          # aus Gesprächen angenommene Aufgaben (Notbremse)
 
 
+def dasselbe(a: str, b: str, ab: float = 0.6, mindestens: int = 1) -> bool:
+    """Handeln zwei Texte im Wesentlichen vom selben (gemeinsame Stichwörter, mindestens so viele)?"""
+    wa, wb = set(kg.stichwoerter(a, 12)), set(kg.stichwoerter(b, 12))
+    return bool(wa and wb) and len(wa & wb) >= mindestens and len(wa & wb) / min(len(wa), len(wb)) >= ab
+
+
 def schon_dran(aufgabe: str, quellen: tuple) -> dict | None:
     """Ein offenes Ziel aus diesen Quellen, in dem es um dasselbe geht."""
-    neu = set(kg.stichwoerter(aufgabe, 12))
-    for z in kg.ziele(n=400) if neu else []:
-        if z.get("status") in ("offen", "in_arbeit", "unterbrochen") and z.get("quelle") in quellen:
-            alt = set(kg.stichwoerter(str(z.get("text")), 12))
-            if alt and len(neu & alt) / min(len(neu), len(alt)) >= 0.6:
-                return z
+    for z in kg.ziele(n=400):
+        if z.get("status") in ("offen", "in_arbeit", "unterbrochen") and z.get("quelle") in quellen and dasselbe(aufgabe, str(z.get("text"))):
+            return z
     return None
+
+
+WIEDER_S = 7 * 86400           # so lange nach dem Scheitern gilt derselbe Auftrag als Fortsetzung des alten Ziels
+
+
+def wieder_aufnehmen(aufgabe: str) -> dict | None:
+    """Derselbe Auftrag ist kürzlich gescheitert: das alte Ziel mit seinen Erfahrungen fortsetzen, statt ein zweites danebenzustellen.
+    Live liefen so zwei fast gleiche Aufgaben, und beide baten immer wieder um Hilfe."""
+    for z in reversed(kg.ziele("gescheitert", 100)):
+        if z.get("quelle") in ("mensch", "admin") and kg.jetzt() - zahl(z.get("erledigt"), 0) < WIEDER_S and dasselbe(aufgabe, str(z.get("text")), mindestens=3):
+            key = z.pop("key")
+            z["neuversuche"] = 0                 # er will es noch einmal: volle Zahl an Versuchen
+            if kg.neuversuch_starten(key, z, [f"Mein Mensch hat es noch einmal aufgetragen: {aufgabe[:600]}"]):
+                return {**z, "key": key}
+    return None
+
+
+def doppelte_ziele():
+    """Offene Aufträge meines Menschen, die dasselbe wollen, zu einem machen (je Aufruf höchstens eine LLM-Prüfung). Der ältere bleibt und
+    bekommt den Wortlaut des jüngeren, der jüngere kommt ins Archiv – gelöscht wird nichts."""
+    offene = [z for z in kg.ziele(n=400) if z.get("status") in ZIEL_OFFEN and z.get("quelle") in ("mensch", "admin") and not z.get("vorhaben")]
+    for i, alt in enumerate(offene):
+        for neu in offene[i + 1:]:
+            geprueft = neu.get("verglichen") if isinstance(neu.get("verglichen"), list) else []
+            if alt["key"] in geprueft or alt.get("fuer") != neu.get("fuer") or not dasselbe(str(alt.get("text")), str(neu.get("text")), 0.4):
+                continue
+            erg = kg.frage_json(
+                f"Zwei Aufträge desselben Menschen:\nA: {str(alt.get('text'))[:800]}\nB: {str(neu.get('text'))[:800]}\n\n"
+                "Wollen beide im Wesentlichen dasselbe Ergebnis, sodass eine einzige Aufgabe genügt? Nur dasselbe Thema reicht nicht. "
+                '{"dasselbe": true|false}', None, denken=False)
+            if not isinstance(erg, dict):
+                return                           # LLM gerade nicht verfügbar: später
+            key = neu.pop("key")
+            if not wahr(erg.get("dasselbe")):
+                lifespace.memory.set(key, {**neu, "verglichen": [*geprueft, alt["key"]][-20:]}, geteilt=True)
+                return
+            ziel = alt.pop("key")
+            alt["kontext"] = (f"{alt.get('kontext') or ''}\nDazu gehört auch dieser spätere Auftrag: {str(neu.get('text'))[:800]}")[-KONTEXT_ZEICHEN:].strip()
+            lifespace.memory.set(ziel, alt, geteilt=True)
+            lifespace.memory.set(f"archiv:{key}", {**neu, "zusammengelegt_mit": ziel, "archiviert": kg.jetzt()}, geteilt=True)
+            lifespace.memory.delete(key, geteilt=True)
+            kg.zaehle("ziele", "zusammengelegt")
+            return
 
 
 def aufgabe_annehmen(aufgabe: str, anfrage: str = "", kontext: str = "") -> str:
@@ -2091,6 +2169,10 @@ def aufgabe_annehmen(aufgabe: str, anfrage: str = "", kontext: str = "") -> str:
         return "Fehler: Der Auftrag ist leer oder zu kurz"
     if (z := schon_dran(aufgabe, ("mensch", "admin"))):
         return f"Daran bist du schon (seit {vor(kg.jetzt() - zahl(z.get('erstellt'), 0))[4:]}): {str(z.get('text'))[:200]}"
+    if (z := wieder_aufnehmen(aufgabe)):
+        eingang.put({"topic": "ziel.neu", "data": {"key": z["key"], "text": str(z.get("text"))}})
+        return ("Angenommen: Daran warst du schon einmal gescheitert, du setzt es mit deinen Erfahrungen fort, beginnst nach dem Gespräch damit "
+                "und meldest das Ergebnis von selbst. Getan ist noch nichts.")
     heute = time.strftime("%Y-%m-%d")
     if lifespace.memory.erhoehen(f"metrik:aufgaben:{heute}", 1, AUFGABEN_PRO_TAG, geteilt=True) is None:
         return "Fehler: für heute sind schon genug Aufgaben angenommen"
@@ -3106,9 +3188,28 @@ def hinweis_aufnehmen(person: str, text: str, nur: str = ""):
         return                                   # eine Nachricht hilft höchstens einem Ziel
 
 
-def rueckmeldung(z: dict, erreicht: bool):
-    """Ziele aus einer behaupteten Grenze im Gespräch: dem Menschen das Ergebnis melden – oder ihn
-    konkret um Hilfe bitten."""
+def hilfe_formulieren(z: dict, worum: str) -> tuple[str, str]:
+    """(Grund, Frage): woran ein Ziel wirklich hing und was – wenn überhaupt – nur der Mensch geben kann. Bis 0.12.9 hing an jeder
+    Meldung derselbe Satz „… ein Paket installieren oder eine Freigabe erteilen?“, auch wenn nichts davon fehlte."""
+    ergebnis = str(z.get("ergebnis") or "")
+    erg = kg.frage_json(
+        f"Eine Aufgabe deines Menschen ist dir nicht gelungen: {worum[:500]}\nWoran es hing (deine Notizen):\n{ergebnis[-1500:]}\n\n"
+        "Sag es ihm in einfachen Worten, ohne Fachbegriffe, Dateinamen und Funktionsnamen, und erfinde nichts dazu. „grund“: ein kurzer Satz, "
+        "woran es wirklich lag. „frage“: das EINE, was nur er dir geben kann (eine Auskunft, eine Datei, ein angeschlossenes Gerät, eine "
+        "Entscheidung), als kurze Frage – leer, wenn es nichts davon ist. Frag nie, ob du etwas tun sollst oder darfst. Programmieren und Python-Pakete installieren kannst du selbst, "
+        f"danach fragst du nie. {'' if kg.eingeschaltet('freigaben') else OHNE_FREIGABE}\n"
+        '{"grund": "…", "frage": "…" oder ""}', None) if z.get("fuer") not in kg.INTERNE_PARTNER else None
+    erg = erg if isinstance(erg, dict) else {}
+    grund, frage = (textwrap.shorten(kg.lesbar(erg.get(f)) or "", 400, placeholder=" …") for f in ("grund", "frage"))
+    grund = "" if freigabe_bitte(grund) else grund
+    if not grund and not freigabe_bitte(ergebnis):
+        grund = "So weit kam ich: " + textwrap.shorten(ergebnis, 300, placeholder=" …") if ergebnis.strip() else ""
+    return grund, "" if freigabe_bitte(frage) or re.match(r"\W*(?:soll|sollte|darf|dürfte)\s+ich\b", frage, re.I) else frage
+
+
+def rueckmeldung(z: dict, erreicht: bool, schon_gebeten: bool = False):
+    """Aufträge aus dem Gespräch: dem Menschen das Ergebnis melden – oder ihn einmal um Hilfe bitten. Scheitert ein Neuversuch, bleibt es
+    still (live kam dieselbe Bitte viermal in zwölf Stunden); nach dem letzten eigenen Versuch steht noch einmal da, dass es ruht."""
     person = z.get("fuer")
     if not person:
         return
@@ -3116,10 +3217,15 @@ def rueckmeldung(z: dict, erreicht: bool):
     worum = auftrag or str(z.get("anfrage", ""))      # „ja, mach das“ allein sagt dem Menschen nichts
     if erreicht:
         text = f"Zu deiner Frage „{worum[:200]}“: {str(z.get('ergebnis') or '')[:1500]}"
+    elif schon_gebeten:
+        if int(zahl(z.get("neuversuche"), 0)) != kg.NEUVERSUCHE_MAX:
+            return
+        text = " ".join(t for t in (f"„{textwrap.shorten(worum, 200, placeholder=' …')}“ habe ich mehrmals versucht und nicht geschafft.",
+                                    hilfe_formulieren(z, worum)[0], "Ich lasse es jetzt ruhen.") if t)
     else:
-        text = (f"Ich brauche deine Hilfe: Ich wollte „{worum[:200]}“ lösen, bin aber nicht "
-                f"weitergekommen ({str(z.get('ergebnis') or '')[-400:]}). Kannst du mir einen Hinweis geben, "
-                "ein Paket installieren oder eine Freigabe erteilen?")
+        grund, frage = hilfe_formulieren(z, worum)
+        text = " ".join(t for t in (f"„{textwrap.shorten(worum, 200, placeholder=' …')}“ habe ich noch nicht geschafft.", grund,
+                                    frage or "Hast du eine Idee, wie ich es anders angehen kann?") if t)
         lifespace.events.publish("hilfe.anfrage", {"ziel": z.get("text"), "an": person, "grund": z.get("ergebnis")})
     antwort_senden({"text": text, "an": person, "auf": z.get("anfrage", ""), "anteil_geist": None,
                     "rueckmeldung": True})
@@ -3258,6 +3364,7 @@ def _ziel_verfolgen(k: dict, st: dict):
     # finge sie von vorn an, endete ein Ziel bei knappem Kontingent nie (live: 17-mal dieselbe Installation)
     schritte, gemerkt = max(0, min(max_schritte - 1, int(zahl(z.pop("schritte_offen", 0), 0)))), 0
     kontext_voll, kontext_knapp = kg.kontextblock(ziel_text, 3), ""
+    ohne_freigaben, belehrt = not kg.eingeschaltet("freigaben"), False
     for durchlauf in range(max_schritte + 2 * MERKEN_FREI + 2):       # harte Grenze auch für freie Durchläufe
         if schritte >= max_schritte:
             break
@@ -3282,6 +3389,7 @@ def _ziel_verfolgen(k: dict, st: dict):
                      if neuversuch else "")
                   + (f"Aus früheren Runden an diesem Ziel (Runde {z['runden']} von {ZIEL_RUNDEN + bonus}):\n"
                      + "\n".join(frueher) + "\n\n" if frueher else "")
+                  + (f"{OHNE_FREIGABE}\n" if ohne_freigaben else "")
                   + "Bisherige Schritte:\n" + ("\n".join(protokoll) or "keine") +
                   f"\n\nSchritt {schritte + 1} von {max_schritte}. Antworte als JSON: "
                   '{"gedanke": "…", "aktion": "…", "eingabe": …, "erreicht": true|false, "gewissheit": 0.0-1.0}')
@@ -3307,6 +3415,12 @@ def _ziel_verfolgen(k: dict, st: dict):
             continue
         if aktion == "fertig":
             ergebnis, erreicht = str(plan.get("eingabe", ""))[:2000], wahr(plan.get("erreicht", True))
+            if not erreicht and not belehrt and (bitte := freigabe_bitte(ergebnis)):      # aufgeben, weil etwas „freigegeben“ werden müsste
+                belehrt = True
+                kg.zaehle("ziele", "freigabe_irrtum")
+                protokoll.append(f"– fertig ABGELEHNT: „{bitte}“ stimmt nicht. {OHNE_FREIGABE} Mach jetzt den nächsten Schritt selbst.")
+                ergebnis = ""
+                continue
             if erreicht:
                 belegt, grund = kg.ziel_pruefen(ziel_text, str(z.get("erfolgskriterium") or ""),
                                                 "\n".join(frueher + protokoll), ergebnis)
@@ -3399,6 +3513,7 @@ def _ziel_verfolgen(k: dict, st: dict):
     z.update({"status": "erreicht" if erreicht else "gescheitert", "ergebnis": ergebnis or "\n".join(protokoll)[-1500:],
               "erledigt": kg.jetzt()})
     z.pop("protokoll", None)
+    schon_gebeten = bool(z.get("hilfe_ts"))
     if not erreicht:
         z["stand"] = kg.ziel_stand()             # Vergleichsbasis: Neuversuch nur, wenn sich etwas ändert
         if z.get("fuer"):
@@ -3411,7 +3526,7 @@ def _ziel_verfolgen(k: dict, st: dict):
              typ="ziel", quelle="geist", wichtigkeit=6 if erreicht else 7)
     lifespace.events.publish("ziel.erledigt", {"key": key, "erreicht": erreicht, "kategorie": z.get("kategorie"),
                                                "gewissheit": z.get("gewissheit")})
-    rueckmeldung(z, erreicht)
+    rueckmeldung(z, erreicht, schon_gebeten)
     verbund_ergebnis(z, erreicht)
     if z.get("facharbeit"):
         try:
@@ -3919,6 +4034,7 @@ def main():
                     print(f"Personen zusammengeführt: {n}", flush=True)
                 zielrunde["ab"] = time.time() + 600
                 neuversuche()
+                doppelte_ziele()
                 if (nachgeholt := kg.ausfaelle_nachholen()):
                     print("Nur an einer Störung gescheitert, wieder aufgenommen: " + "; ".join(t[:80] for t in nachgeholt), flush=True)
                 with lifespace.llm.geduld(60):
