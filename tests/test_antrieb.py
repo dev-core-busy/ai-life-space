@@ -66,6 +66,17 @@ def test_gewoehnung_macht_chronischen_mangel_wieder_unterscheidbar():
     assert 0.3 < b < 0.4 and a.basis_neu("kaputt", 0.4, 60) == 0.4
 
 
+def test_ohne_grenze_nicht_erschoepft():
+    e = lade().erschoepfung
+    verbrauch = {"hour": {"tokens": 250_000}}
+    assert e({"verbrauch": verbrauch, "limits": {"tokens_per_hour": 0, "tokens_per_day": 0}}) == 0.0
+    assert e({"verbrauch": verbrauch, "limits": {"tokens_per_hour": 0}, "auslastung": 0.125}) == 0.125     # der Controller misst
+    assert e({"verbrauch": verbrauch, "limits": {"tokens_per_hour": 500_000}}) == 0.5                      # älterer Controller
+    assert e({"verbrauch": verbrauch, "limits": {"tokens_per_day": 2_400_000}}) == 1.0
+    for kaputt in (None, {}, {"verbrauch": 3, "limits": {"tokens_per_hour": 5}}, {"auslastung": "viel"}):
+        assert e(kaputt) == 0.0
+
+
 def test_lebensfaehigkeit_aus_kontingent_und_dauerlaeufern():
     a = lade()
     alle = set(a.DAUERLAEUFER)

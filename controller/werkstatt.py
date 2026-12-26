@@ -26,6 +26,7 @@ from pathlib import Path
 
 from lifespace import protocol
 
+from .events import EventError, dialog_pruefen
 from .ipc import RpcError
 from .manifest import Manifest, ManifestError, load as manifest_laden
 from .sandbox import SandboxError
@@ -285,6 +286,11 @@ class Werkstatt:
             return await f(ctx, params)
         if name.startswith("memory."):
             return await self._gedaechtnis(raum, name, f, ctx, params)
+        if name == "events.publish":             # schon beim Ausprobieren merken, was nachher abgelehnt würde
+            try:
+                dialog_pruefen(ctx.script, params.get("topic"))
+            except EventError as exc:
+                raise RpcError(protocol.INVALID_PARAMS, str(exc)) from exc
         if name in TROCKEN:
             if len(raum.protokoll) < PROTOKOLL_MAX:
                 raum.protokoll.append(f"{name} {json.dumps(params, ensure_ascii=False, default=str)[:300]}")

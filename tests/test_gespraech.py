@@ -845,7 +845,7 @@ def test_zwischenstand_erreicht_die_oberflaeche_sofort(verbunden):
     while not (c._teil and wecker.is_set()) and time.monotonic() < ende:
         time.sleep(0.01)
     assert c.live_dialog()["teil"] == {"text": "Das Wetter", "taetigkeit": ""} and wecker.is_set()
-    lifespace.events.publish("dialog.antwort", {"text": "Das Wetter wird gut.", "an": "mensch", "auf": "?"})
+    rc.run(c.events.publish("dialog.antwort", {"text": "Das Wetter wird gut.", "an": "mensch", "auf": "?"}, von="geist"))
     stand = c.live_dialog()
     # Die Datenbank teilen sich alle Tests eines Workers – die Antwort nicht liegen lassen.
     eigene = [e["id"] for e in c.store.dialog() if e["data"].get("text") == "Das Wetter wird gut."]

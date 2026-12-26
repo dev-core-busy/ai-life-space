@@ -61,6 +61,28 @@ def test_meilenstein_ohne_geraet_wird_nach_einem_tag_umgeplant(monkeypatch):
     assert mem.get(zkey, geteilt=True)["status"] == "gescheitert" and "vorhaben.umplanen" in ereignisse
 
 
+def test_im_leerlauf_geht_das_naechste_ziel_gleich_weiter(monkeypatch):
+    """Live stand der Geist acht Minuten still, obwohl zwölf Ziele warteten."""
+    g = lade("geist")
+    jetzt, energie = g.kg.jetzt(), {"wert": 0.1}
+    ziele = [{"key": "ziel:eben", "status": "unterbrochen", "quelle": "verbund", "erstellt": 1, "zuletzt": jetzt - 30},
+             {"key": "ziel:wartet", "status": "unterbrochen", "quelle": "verbund", "erstellt": 1, "wartet": {"art": "llm", "bis": 9e12}},
+             {"key": "ziel:alt", "status": "unterbrochen", "quelle": "verbund", "erstellt": 1, "zuletzt": jetzt - 700},
+             {"key": "ziel:mensch", "status": "unterbrochen", "quelle": "mensch", "erstellt": 1, "zuletzt": jetzt - 650}]
+    monkeypatch.setattr(g.kg, "ziele", lambda status, n=50: [z for z in ziele if z["status"] == status])
+    monkeypatch.setattr(g.kg, "aufgaben", lambda: [])
+    monkeypatch.setattr(g.kg, "eingeschaltet", lambda dienst: True)
+    monkeypatch.setattr(g.kg, "selbst", lambda feld, standard=None: {"bedarf": {"energie": energie["wert"]}} if feld == "antrieb" else standard)
+    g.im_leerlauf()
+    assert g.eingang.get_nowait()["data"]["key"] == "ziel:alt" and g.eingang.empty()       # genau eines, das am längsten ruht
+    energie["wert"] = 1.0                                                                    # Kontingent leer: nur Aufträge des Menschen
+    g.im_leerlauf()
+    assert g.eingang.get_nowait()["data"]["key"] == "ziel:mensch"
+    ziele[:] = ziele[:2]
+    g.im_leerlauf()
+    assert g.eingang.empty()
+
+
 def test_ohne_pruefer_kein_haken(monkeypatch):
     g, mem, k, st, *_ = geist_vorbereiten(monkeypatch, [{"aktion": "fertig", "eingabe": "alles da", "erreicht": True}])
 

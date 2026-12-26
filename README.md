@@ -149,7 +149,11 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   (Grenze im SDK, vom Controller durchgesetzt), nach 14 Tagen bleibt Gescheitertes gescheitert.
 - **Keine unnötigen Fragen (0.12.10):** Eine Hilfe-Bitte nennt den wirklichen Grund und kommt je Aufgabe nur einmal. Sind Freigaben abgeschaltet, bittet
   der Geist auch bei Aufgaben und im Verbund niemanden um Erlaubnis. Derselbe Auftrag setzt ein kürzlich gescheitertes Ziel fort, doppelte
-  Aufträge werden zusammengelegt, und dieselbe Frage eines Skripts steht innerhalb von sieben Tagen nur einmal im Dialog.
+  Aufträge werden zusammengelegt.
+- **Der Dialog gehört Mensch und Geist (0.12.11):** Skripte und Fähigkeiten können dort nichts mehr hineinschreiben, der Controller lehnt es
+  ab. Meldungen zu Aufträgen nennen die Bitte in den Worten des Menschen, ohne Funktions- und Skriptnamen.
+- **Kein Stillstand bei freiem Kontingent (0.12.11):** Wie erschöpft das LLM-Kontingent ist, misst der Controller an den eingestellten Grenzen;
+  ohne Grenze gilt es nie als erschöpft. Hat der Geist nichts zu tun, geht das nächste wartende Ziel sofort weiter.
 - **Vorhaben statt Klein-klein (0.11.35):** `neugier` plant Vorhaben – etwas, das der Geist danach kann und
   vorführen kann, in einem Gebiet, in dem er noch nichts kann – und zerlegt sie in 3–6 Meilensteine. Jeder
   Meilenstein läuft als Ziel und kennt die Ergebnisse der vorigen; der nächste startet sofort. Ein zweimal

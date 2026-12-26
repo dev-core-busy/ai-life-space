@@ -955,6 +955,17 @@ class LLMService:
             u = {k: {a: w + f[k][a] for a, w in v.items()} for k, v in u.items()}
         return u
 
+    def auslastung(self) -> float:
+        """Wie erschöpft ist das Kontingent (0–1)? Gemessen an der Stundengrenze (sonst Tagesgrenze/24) des Default; ohne Grenze 0.
+        Solange das Fallback einspringen kann, höchstens ``HINTERGRUND_ANTEIL``: sparsam, aber es geht weiter."""
+        def anteil(limiter: RateLimiter) -> float:
+            grenze = limiter.limits.tokens_per_hour or (limiter.limits.tokens_per_day or 0) / 24
+            return min(1.0, limiter.usage()["hour"]["tokens"] / grenze) if grenze else 0.0
+        wert = anteil(self.limiter)
+        if self.ausweichen and not self.fallback_limiter.sperre():
+            wert = min(wert, HINTERGRUND_ANTEIL)
+        return round(wert, 3)
+
     def sieht(self) -> bool:
         """Kann das gerade benutzte LLM Bilder ansehen?"""
         return self._order()[0].sieht()

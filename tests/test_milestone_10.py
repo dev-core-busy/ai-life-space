@@ -125,7 +125,9 @@ def test_injection_reaches_workspace(make_config, controller_factory, monkeypatc
     # NACH diesem Start zählen – sonst gilt das „Geist bereit“ eines früheren Tests.
     logdatei = cfg.log_dir / "geist.log"
     vorher = logdatei.read_text(errors="replace").count("Geist bereit") if logdatei.exists() else 0
-    controller_factory(cfg)
+    server = controller_factory(cfg).controller.ipc
+    erkennen = server.identify                   # dieser Test ist der Prüfstand: Nur er darf im Dialog Fragen stellen
+    monkeypatch.setattr(server, "identify", lambda pid: erkennen(pid) or "pruefstand")
     monkeypatch.setenv("LIFESPACE_SOCKET", str(cfg.ipc_socket))
     monkeypatch.setattr(lifespace.client, "_default", None)
     monkeypatch.setattr(lifespace.events, "_registered_on", None)

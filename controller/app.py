@@ -28,7 +28,7 @@ from .config import Config
 from .cron import naechster as naechster_lauf
 from .einbettung import Einbettung
 from .cron import parse as parse_cron
-from .events import EventBus, EventError, matches as topic_matches
+from .events import EventBus, EventError, dialog_pruefen, matches as topic_matches
 from .gitstore import GitError, LifeSpaceGit
 from .lebenszyklus import Lebenszyklus, LebenszyklusFehler, zurueckholen
 from .lernstand import Lernstaende, LernstandError
@@ -1183,27 +1183,14 @@ class Controller:
         return out[:limit]
 
     # Ereignisse
-    WIEDERHOLT_S = 7 * 86400   # so lange steht dieselbe Frage eines Skripts nur einmal im Dialog
-
-    def _frage_wiederholt(self, ctx, params) -> bool:
-        """Stellt ein Skript (nicht der Geist) dem Menschen dieselbe Frage noch einmal? Live fragte ein selbst entwickeltes Skript jede
-        Stunde „Passt das?“ – Tag und Nacht. Antworten auf eine Nachricht (``auf``) und Meldungen ohne Frage gehen weiter durch."""
-        d = params.get("data")
-        if params.get("topic") != "dialog.antwort" or ctx.script == self.GEIST or not isinstance(d, dict) or str(d.get("auf") or "").strip():
-            return False
-        text = str(d.get("text") or "")
-        return ("?" in text or "ja oder nein" in text.lower()) and self.store.dialog_gesagt(ctx.script, text, time.time() - self.WIEDERHOLT_S)
-
     async def _ev_publish(self, ctx, params):
-        if self._frage_wiederholt(ctx, params):      # zählt auch nicht als Wirkung: Der Lebenszyklus soll es bemerken
-            return {"zugestellt": 0, "wiederholt": True,
-                    "grund": "Diese Frage steht schon im Dialog – sie wird nicht noch einmal gestellt. Warte auf die Antwort."}
         try:
+            dialog_pruefen(ctx.script, params.get("topic"))
             ev = await self.events.publish(params.get("topic"), params.get("data"), von=ctx.script,
                                            sender=ctx.conn)
         except EventError as exc:
             raise _err(exc, protocol.INVALID_PARAMS) from exc
-        if ev["zugestellt"] or str(ev["topic"]).startswith("dialog."):    # ein anderes Skript oder der Mensch erreicht
+        if ev["zugestellt"]:                         # ein anderes Skript erreicht
             self.lebenszyklus.wirkung(ctx.script)
         return {"zugestellt": ev["zugestellt"]}
 
@@ -1504,7 +1491,7 @@ class Controller:
         """Interozeption: Verbrauch und Limits des LLM (ohne Zugangsdaten)."""
         # Springt das Fallback bei erschöpftem Kontingent ein, zählen beide zusammen (0 = eines davon ohne Grenze)
         alle = [self.cfg.llm.limits] + ([self.cfg.llm_fallback.limits] if self.llm.ausweichen else [])
-        return {"verbrauch": self.llm.verbrauch_gesamt(), "aktiv": self.llm.last_used,
+        return {"verbrauch": self.llm.verbrauch_gesamt(), "aktiv": self.llm.last_used, "auslastung": self.llm.auslastung(),
                 "limits": {k: sum(getattr(x, k) for x in alle) if all(getattr(x, k) for x in alle) else 0 for k in ("requests_per_hour", "requests_per_day",
                                                          "tokens_per_hour", "tokens_per_day")}}
 

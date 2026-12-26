@@ -6,7 +6,7 @@ Bedürfnisse (0 = im Sollbereich, 1 = dringend):
   wachstum   Zeit seit dem letzten Fortschritt an einem Vorhaben (erreichter Meilenstein) – neues Können statt Klein-klein
   neugier    Zeit seit neuem Wissen (Episoden vom Typ wissen/lernen)
   gewissheit schlechte Kalibrierung (Metakognition) und hohe Überraschung (Vorhersage)
-  energie    LLM-Verbrauch der letzten Stunde (Interozeption) – hoch = sparsamer denken
+  energie    Auslastung des LLM-Kontingents (Interozeption, misst der Controller) – hoch = sparsamer denken; ohne Grenze 0
   ruhe       nachts höher – dämpft Aktivität
 Valenz = Veränderung der gesamten Sollwertabweichung (besser → positiv), begrenzt und mit Zerfall:
 ein Regelsignal, kein dauerhaft negativer Zustand. Erregung = Ereignisdichte.
@@ -73,6 +73,18 @@ def lebensfaehigkeit(verbrauch: dict | None, laufend: set[str]) -> dict:
             pass
     funktion = sum(n in laufend for n in DAUERLAEUFER) / len(DAUERLAEUFER)
     return {"wert": round(min(budget, funktion), 3), "budget": round(budget, 3), "funktion": round(funktion, 3)}
+
+
+def erschoepfung(verbrauch: dict | None) -> float:
+    """Wie viel des Kontingents ist weg (0–1)? Bis 0.12.10 galten ohne Grenze feste 150 000 Tokens je Stunde: Sobald ein Fallback ohne
+    Grenze eingetragen war, hielt sich der Geist bei 12 % Auslastung für erschöpft und ließ alle eigenen Ziele liegen."""
+    try:
+        if "auslastung" in verbrauch:
+            return max(0.0, min(1.0, zahl(verbrauch["auslastung"], 0.0)))
+        grenze = verbrauch["limits"].get("tokens_per_hour") or (verbrauch["limits"].get("tokens_per_day") or 0) / 24
+        return min(1.0, verbrauch["verbrauch"]["hour"]["tokens"] / grenze) if grenze else 0.0
+    except (TypeError, KeyError, AttributeError):
+        return 0.0
 
 
 def letzter_fortschritt() -> float:
@@ -159,9 +171,7 @@ def main():
     v = None
     try:
         v = lifespace.llm.verbrauch()
-        tok_h = v["verbrauch"]["hour"]["tokens"]
-        grenze_h = v["limits"].get("tokens_per_hour") or (v["limits"].get("tokens_per_day") or 0) / 24 or 150000
-        energie = min(1.0, tok_h / grenze_h)
+        energie = erschoepfung(v)
     except lifespace.LifespaceError:
         energie = 0.0
     try:

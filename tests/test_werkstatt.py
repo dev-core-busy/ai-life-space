@@ -128,7 +128,7 @@ aus += [m.keys("ws:", geteilt=True), lifespace.llm.ask("hallo")]
 lifespace.events.publish("ws.probe", {"x": 1})
 lifespace.process.spawn("boese", {"main.py": "print(1)"})
 for f in (lambda: lifespace.self.propose_change({"main.py": "x"}), lambda: lifespace.werkstatt.Werkstatt(),
-          lambda: lifespace.web.fetch("http://127.0.0.1/", method="POST")):
+          lambda: lifespace.web.fetch("http://127.0.0.1/", method="POST"), lambda: lifespace.events.publish("dialog.antwort", {"text": "x"})):
     try:
         f(); aus.append("ging")
     except lifespace.LifespaceError as exc:
@@ -139,7 +139,7 @@ print(json.dumps(aus))
         erg = w.ausfuehren("python main.py")
         assert erg["exit"] == 0, erg["ausgabe"]
         assert json.loads(erg["ausgabe"].splitlines()[-1]) == [{"alt": 1}, 7, True, "weg", ["ws:neu"], "Echo: hallo",
-                                                               "nein", "nein", "nein"]
+                                                               "nein", "nein", "nein", "nein"]
         assert any(t.startswith("events.publish") and "ws.probe" in t for t in erg["trockenlauf"])
         assert w.ausfuehren("true")["trockenlauf"] == []
     assert lifespace.memory.get("ws:test", geteilt=True) == {"alt": 1} and not empfangen

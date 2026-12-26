@@ -2,7 +2,7 @@
 Diagramm, Spielbrett, 3D-Ansicht …). Läuft im Browser isoliert; Netz nur zu festen Bibliotheks-CDNs.
 
     lw = lifespace.leinwand.erstellen("Go-Brett", html, schnittstelle="sendet {zug}, empfängt {zug}")
-    lifespace.events.publish("dialog.antwort", {"text": "Dein Zug!", "leinwaende": [lw["id"]]})
+    lifespace.events.publish("dialog.antwort", {"text": "Dein Zug!", "leinwaende": [lw["id"]]})   # nur der Geist: Skripte schreiben nicht in den Dialog
     lifespace.leinwand.senden(lw["id"], {"zug": "Q16"})       # → lifespace.empfangen(fn) im Dokument
     info = lifespace.leinwand.lesen(lw["id"])                 # Titel, Schnittstelle, Zustand, Fehler, Nachrichten
 

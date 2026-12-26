@@ -24,6 +24,21 @@ class EventError(ValueError):
     pass
 
 
+# Wer im Dialog sprechen darf: Er ist das Gespräch zwischen dem Menschen und dem Geist. Live stellte ein selbst entwickeltes Skript dort jede
+# Stunde „Passt das?“ hinein, mit Knöpfen, auf deren Klick niemand hörte. ``dialog.eingabe`` ist die Stimme des Menschen – von den Skripten
+# stellt nur der Prüfstand Fragen (in der Oberfläche ausgeblendet).
+DIALOG_ABSENDER = {"dialog.antwort": "geist", "dialog.eingabe": "pruefstand"}
+
+
+def dialog_pruefen(script: str | None, topic):
+    """Lehnt Nachrichten anderer Skripte an den Dialog ab – als Fehler, damit das Skript und sein Entwickler es bemerken."""
+    darf = DIALOG_ABSENDER.get(topic) if isinstance(topic, str) else None
+    if darf and script not in (darf, f"{darf}@probe"):
+        raise EventError("Der Dialog ist das Gespräch zwischen dem Menschen und dem Geist – Skripte und Fähigkeiten schreiben dort nichts "
+                         "hinein. Lege das Ergebnis im Gedächtnis ab oder melde es mit einem eigenen Ereignis; davon erzählt der Geist, wenn "
+                         "der Mensch danach fragt.")
+
+
 def check_topic(topic) -> str:
     if not isinstance(topic, str) or not TOPIC_RE.match(topic) or len(topic) > 200:
         raise EventError(f"Ungültiges Thema: {topic!r} (erlaubt: a-z, 0-9, _, -, Punkte)")

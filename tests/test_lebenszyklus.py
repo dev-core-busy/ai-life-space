@@ -31,13 +31,24 @@ def test_befunde():
     for _ in range(3000):
         lz.aufruf("schleife", "events.subscribe", "ok")
     assert lz.befund("schleife", lz.start, time.time(), time.time()).startswith("unruhig")
-    lz.aufruf("maler", "leinwand.erstellen", "ok")
-    lz.aufruf("maler@probe", "leinwand.erstellen", "ok")                      # Probeläufe zählen nicht
+    lz.aufruf("bote", "verbund.senden", "ok")
+    lz.aufruf("bote@probe", "verbund.senden", "ok")                           # Probeläufe zählen nicht
+    lz.aufruf("maler", "leinwand.erstellen", "ok")                            # seine Leinwand zeigt niemand: keine Wirkung
     lz.aufruf("redner", "lautsprecher.sagen", "ok")                           # Skripte sind stumm: keine Wirkung
-    assert set(lz.wirkung_neu) == {"maler"}
+    assert set(lz.wirkung_neu) == {"bote"}
 
 
 # --------------------------------------------------------------------------- mit Controller
+async def _abonnieren(c, thema):
+    """Ein Empfänger für ``thema`` – erst damit bewirkt ein Ereignis etwas."""
+    class Hoerer:
+        script = "hoerer"
+
+        async def notify(self, *a, **k):
+            pass
+    c.events.subscribe(Hoerer(), thema)
+
+
 def eigenes_skript(cfg, rc):
     """Skript „eltern-…“ entwickelt „kind_…“ (ein Skript ohne jede Wirkung)."""
     sid = uuid.uuid4().hex[:6]
@@ -76,7 +87,9 @@ def test_wirkungsloses_skript_wird_vorgelegt_verbessert_und_bewaehrt(make_config
             raise AssertionError("Fremder durfte entscheiden")
         except lz_mod.LebenszyklusFehler as exc:
             assert "Entwickler" in str(exc)
-        neu = "import lifespace\nlifespace.events.publish('dialog.antwort', {'text': 'hallo'})\n"
+        thema = f"probe.{kind}"
+        rc.run(_abonnieren(rc.controller, thema))
+        neu = f"import lifespace\nlifespace.events.publish('{thema}', {{'text': 'hallo'}})\n"
         assert rc.run(lz.entscheiden(kind, "verbessern", "meldet sich jetzt", {"main.py": neu}, eltern))["status"] == "eingereicht"
         wait_for(lambda: rc.controller.store.lz_alle()[kind]["status"] == "bewaehrung")
         assert (cfg.life_space_dir / kind / "main.py").read_text() == neu
@@ -84,7 +97,7 @@ def test_wirkungsloses_skript_wird_vorgelegt_verbessert_und_bewaehrt(make_config
         assert e["verbesserungen"] == 1
         hist = admin.call("optimierung.list", {"skript": kind})
         assert hist[0]["status"].startswith("angenommen") and "meldet sich jetzt" in hist[0]["beschreibung"]
-        wait_for(lambda: kind in lz.wirkung_neu)                             # neue Fassung erreicht den Menschen
+        wait_for(lambda: kind in lz.wirkung_neu)                             # neue Fassung erreicht jemanden
         aenderungen = rc.run(lz.pruefen(time.time() + 25 * STUNDE))
         assert {"name": kind, "status": "bewaehrt"} in aenderungen
         assert rc.controller.store.lz_alle()[kind]["status"] == ""

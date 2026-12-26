@@ -347,6 +347,27 @@ def test_fallback_uebernimmt_bei_erschoepftem_kontingent():
     assert run(svc.chat(FRAGE))["llm"] == "default" and svc.status()["ausgewichen"] is None
 
 
+def test_auslastung_des_kontingents():
+    """Live zählte ein Fallback ohne Grenze als „keine Angabe“ – der Antrieb setzte 150 000 Tokens/h ein, der Geist hielt sich für erschöpft."""
+    grenze = llm_mod.LLMLimits
+    svc = mit_kontingent(FakeServer(), FakeServer(), grenze=2_000_000)
+    assert svc.auslastung() == 0.0
+    svc.limiter.record(250_000)
+    assert svc.auslastung() == 0.125
+    svc.limiter.record(1_750_000)
+    assert svc.auslastung() == llm_mod.HINTERGRUND_ANTEIL                     # das Fallback übernimmt: sparsam, aber weiter
+    svc.fallback_limiter.limits = grenze(tokens_per_hour=10)
+    svc.fallback_limiter.record(10)
+    assert svc.auslastung() == 1.0                                         # beide leer
+    allein = mit_kontingent(FakeServer(), FakeServer(), bei_kontingent=False)
+    allein.limiter.record(900)
+    assert allein.auslastung() == 0.9
+    allein.limiter.limits = grenze(tokens_per_day=24_000)
+    assert allein.auslastung() == 0.9                                      # nur Tagesgrenze: auf die Stunde umgelegt
+    allein.limiter.limits = grenze()
+    assert allein.auslastung() == 0.0                                      # keine Grenze: nie erschöpft
+
+
 def test_ohne_erlaubnis_bleibt_es_beim_warten():
     fallback = FakeServer(*ok("Fallback"))
     svc = mit_kontingent(FakeServer(), fallback, bei_kontingent=False)

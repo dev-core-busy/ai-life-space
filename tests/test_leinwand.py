@@ -142,7 +142,9 @@ def test_skript_zeichnet_oberflaeche_spielt_mit(ext):
         assert admin.call("leinwand.laden", {"id": neu_lw["id"]})["ersetzt"] == lw["id"]
         with pytest.raises(LifespaceError, match="Unbekannte"):
             lifespace.leinwand.erstellen("x", GO, "", ersetzt="0" * 16)
-        lifespace.events.publish("dialog.antwort", {"text": "Dein Zug", "an": "mensch", "leinwaende": [lw["id"]]})
+        with pytest.raises(LifespaceError, match="Gespräch zwischen dem Menschen und dem Geist"):       # ein Skript zeigt sie dort nicht
+            lifespace.events.publish("dialog.antwort", {"text": "Dein Zug", "leinwaende": [lw["id"]]})
+        ext.run(ext.controller.events.publish("dialog.antwort", {"text": "Dein Zug", "an": "mensch", "leinwaende": [lw["id"]]}, von="geist"))
         for _ in range(50):
             verlauf = admin.call("dialog.verlauf", {})
             if any(e["data"].get("leinwaende") for e in verlauf):

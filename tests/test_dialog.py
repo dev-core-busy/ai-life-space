@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from controller.app import Controller
 from controller.approvals import ApprovalDenied, ApprovalManager, FreigabeConfig
+from controller.events import EventError, dialog_pruefen
 from controller.store import Store
 from lifespace import kognition as kg
 
@@ -288,20 +288,22 @@ def test_dialog_eintrag_loeschen(tmp_path):
         st.dialog_loeschen("1; DROP TABLE dialog")
 
 
-def test_dieselbe_frage_eines_skripts_nur_einmal(tmp_path):
-    """Live fragte ein selbst entwickeltes Skript jede Stunde „Passt das?“, auch nachts."""
-    st = Store(tmp_path / "db.sqlite")
-    ctx, geist = SimpleNamespace(script="bewerter"), SimpleNamespace(script="geist")
-    c = SimpleNamespace(store=st, GEIST="geist", WIEDERHOLT_S=Controller.WIEDERHOLT_S)
-
-    def wiederholt(text, wer=ctx, topic="dialog.antwort", **d):
-        return Controller._frage_wiederholt(c, wer, {"topic": topic, "data": {"text": text, **d}})
-    assert not wiederholt("Passt das?")
-    for ts, von, text in ((time.time() - 3600, "bewerter", "Passt das?"), (time.time() - 3600, "bewerter", "Timer fertig."),
-                          (time.time() - 3600, "geist", "Wie geht es dir?"), (time.time() - Controller.WIEDERHOLT_S - 60, "bewerter", "Noch da?")):
-        st.dialog_add({"topic": "dialog.antwort", "ts": ts, "von": von, "data": {"text": text}})
-    assert wiederholt("  passt   das? ") and wiederholt("Passt das?", leinwaende=["0" * 16])
-    assert not wiederholt("Passt es jetzt?") and not wiederholt("Timer fertig.") and not wiederholt("Noch da?")
-    assert not wiederholt("Passt das?", auf="Zeig noch mal") and not wiederholt("Passt das?", topic="x.y")
-    assert not wiederholt("Wie geht es dir?", wer=geist) and not wiederholt("Wie geht es dir?")
-    assert not Controller._frage_wiederholt(c, ctx, {"topic": "dialog.antwort", "data": "kaputt"})
+def test_im_dialog_sprechen_nur_mensch_und_geist(tmp_path):
+    """Live stellte ein selbst entwickeltes Skript jede Stunde „Passt das?“ in den Dialog, auch nachts."""
+    for script in ("leinwand_block_schreiber", "faehigkeiten", "faehigkeiten@probe", "geist@werkstatt:1", None):
+        for topic in ("dialog.antwort", "dialog.eingabe"):
+            with pytest.raises(EventError, match="Gespräch zwischen dem Menschen und dem Geist"):
+                dialog_pruefen(script, topic)
+        dialog_pruefen(script, "briefing.fertig")
+        dialog_pruefen(script, ["kaputt"])
+    dialog_pruefen("geist", "dialog.antwort")
+    dialog_pruefen("geist@probe", "dialog.antwort")
+    dialog_pruefen("pruefstand", "dialog.eingabe")
+    with pytest.raises(EventError):
+        dialog_pruefen("geist", "dialog.eingabe")         # er spricht nicht mit der Stimme des Menschen
+    st = Store(tmp_path / "db.sqlite")                       # was früher hineingeschrieben wurde: gespeichert, aber nicht mehr zu sehen
+    for ts, topic, von, text in ((1, "dialog.eingabe", "admin", "Hallo"), (2, "dialog.antwort", "geist", "Guten Tag"),
+                                 (3, "dialog.antwort", "leinwand_block_schreiber", "Passt das?"), (4, "dialog.antwort", "controller", "Freigabe?")):
+        st.dialog_add({"topic": topic, "ts": ts, "von": von, "data": {"text": text}})
+    assert [e["data"]["text"] for e in st.dialog()] == ["Hallo", "Guten Tag", "Freigabe?"]
+    assert [e["data"]["text"] for e in st.dialog(2)] == ["Guten Tag", "Freigabe?"]

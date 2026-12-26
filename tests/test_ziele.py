@@ -480,7 +480,8 @@ def test_hilfe_bitte_nennt_den_grund_und_kommt_nur_einmal(monkeypatch):
     z = {"text": "Wörter zählen", "status": "offen", "quelle": "mensch", "erstellt": 1, "fuer": "anna", "anfrage": "Zähl die Wörter im Bericht"}
     mem.set("ziel:t1", z, geteilt=True)
     g.ziel_verfolgen(k, st)
-    assert gesendet == ["„Zähl die Wörter im Bericht“ habe ich noch nicht geschafft. In der Datei sind nur Bilder. Hast du eine Fassung mit Text?"]
+    assert gesendet == ["Zu „Zähl die Wörter im Bericht“: Das habe ich noch nicht geschafft. In der Datei sind nur Bilder. "
+                        "Hast du eine Fassung mit Text?"]
     for n in range(1, 4):                        # Neuversuche: still, nach dem letzten eigenen ein Abschluss ohne Bitte
         z = mem.get("ziel:t1", geteilt=True)
         assert z["status"] == "gescheitert" and z["hilfe_ts"]
@@ -497,6 +498,30 @@ def test_hilfe_bitte_ohne_llm_und_ohne_freigabe(monkeypatch):
     assert g.hilfe_formulieren({"fuer": "anna", "ergebnis": "Seite antwortet mit 404"}, "x") == ("So weit kam ich: Seite antwortet mit 404", "")
     assert g.hilfe_formulieren({"fuer": "anna", "ergebnis": "Ich brauche eine Freigabe."}, "x") == ("", "")
     assert g.hilfe_formulieren({"fuer": "anna", "ergebnis": "leer"}, "x") == ("Es steht kein Text darin.", "")      # auch das wäre um Erlaubnis gefragt
+
+
+def test_meldung_an_den_menschen_ohne_bauanleitung(monkeypatch):
+    """Live zitierte die Meldung meine eigene Arbeitsanweisung samt Skript- und Funktionsnamen und fragte ihn, wie ich weitermachen soll."""
+    anweisung = "Klickt den Knopf „Passt“ ohne Wirkung. Verdacht: praefenz_map / leinwand_block_schreiber, den Klick-Callback (user_input) reparieren."
+    g, *_ = geist_vorbereiten(monkeypatch, [{"grund": "Auf den Knopf hört niemand.", "frage": ""}, None])
+    _ohne_freigaben(monkeypatch, g)
+    gesendet = []
+    monkeypatch.setattr(g, "antwort_senden", lambda d: gesendet.append(d["text"]))
+    z = {"text": anweisung, "fuer": "mensch", "anfrage": "ich habe 3x auf 'passt' geklickt, aber weiterhin keine Reaktion"}
+    g.rueckmeldung(z, False)
+    g.rueckmeldung({**z, "anfrage": anweisung, "ergebnis": "faehigkeit({'name': 'x'}) = {}"}, False)      # älteres Ziel, LLM ausgefallen
+    assert gesendet == ["Zu „ich habe 3x auf 'passt' geklickt, aber weiterhin keine Reaktion“: Das habe ich noch nicht geschafft. "
+                        "Auf den Knopf hört niemand.", "Zu einem deiner Aufträge: Das habe ich noch nicht geschafft."]
+
+
+def test_auftrag_aus_dem_gespraech_merkt_sich_seine_worte(monkeypatch):
+    g, mem, *_ = geist_vorbereiten(monkeypatch, [])
+    _ziele_aus(monkeypatch, g, mem)
+    g = lade("geist")                            # mit dem echten ``werkzeug`` (Gedächtnis weiter ersetzt)
+    g.im_auftrag.update({"person": "mensch", "text": "der Knopf geht nicht"})
+    assert g.gespraech_werkzeug("aufgabe_annehmen", {"aufgabe": "Herausfinden, warum der Knopf nichts tut"}, "der Knopf geht nicht", "", set())[0].startswith("Angenommen")
+    (z,) = [v for (_, k), v in mem.items() if k.startswith("ziel:") and k != "ziel:t1"]
+    assert z["anfrage"] == "der Knopf geht nicht"
 
 
 def _ziele_aus(monkeypatch, g, mem):

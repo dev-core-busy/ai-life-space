@@ -953,7 +953,7 @@ def gespraech_antworten(text: str, wer: str, kontext: str, system: str, verlauf:
     def ohne_werkzeuge() -> list:            # dieselben Nachrichten ohne Werkzeugformat, für eine neue Formulierung
         return [{"role": "system", "content": system + ("\n\nIN DIESEM ZUG WIRKLICH AUSGEFÜHRT (nur darauf stützen):\n"
                                                         + "\n".join(getan) if getan else "")}, *verlauf, {"role": "user", "content": text + stand}]
-    im_auftrag["person"] = wer
+    im_auftrag.update({"person": wer, "text": text})
     try:
         for schritt in range(GESPRAECH_SCHRITTE + 1):
             strom = vortrag.strom = lifespace.llm.stream(
@@ -986,7 +986,7 @@ def gespraech_antworten(text: str, wer: str, kontext: str, system: str, verlauf:
             return f"(Ich kann gerade nicht denken: {exc.message})", ohne_werkzeuge(), getan
         vortrag.stueck(f" … (abgebrochen: {exc.message})")
     finally:
-        im_auftrag["person"] = None
+        im_auftrag.update({"person": None, "text": ""})
     if not vortrag.text.strip() and not vortrag.unterbrochen:
         # Modell ohne verwertbare Antwort (z. B. Server kennt das Abschalten nicht und das Budget ging fürs Denken drauf)
         try:
@@ -2085,7 +2085,7 @@ def werkzeug_roh(aktion: str, eingabe) -> str:
             e = eingabe if isinstance(eingabe, dict) else {}
             return aufgaben_ordnen(e.get("aufgabe"), e.get("wie"))
         if aktion == "aufgabe_annehmen":
-            return aufgabe_annehmen(str(eingabe.get("aufgabe") if isinstance(eingabe, dict) else eingabe or ""))
+            return aufgabe_annehmen(str(eingabe.get("aufgabe") if isinstance(eingabe, dict) else eingabe or ""), im_auftrag.get("text") or "")
         if aktion == "geist_fragen":
             return geist_fragen(eingabe if isinstance(eingabe, dict) else json.loads(str(eingabe)))
         if aktion == "geist_wissen":
@@ -2260,7 +2260,8 @@ Fehler abfangen, kurz ausgeben (print), sparsam mit dem LLM umgehen. max_tokens 
 erst nach und antwortete sonst leer.
 Start: am besten per Ereignis. Mit `ausloeser` startet der Controller das Skript, sobald ein passendes Ereignis kommt;
 `lifespace.events.trigger()` liefert es als {"topic", "data", "von", "ts"}. Das Skript erledigt genau diese Aufgabe und endet;
-was es sich merken muss, legt es in lifespace.memory ab. Nur wer ohne Pause beobachten muss, läuft dauerhaft (autostart) –
+was es sich merken muss, legt es in lifespace.memory ab. In den Dialog schreibt es nie (dialog.antwort lehnt der Controller ab):
+Ergebnisse gehören ins Gedächtnis oder in ein eigenes Ereignis. Nur wer ohne Pause beobachten muss, läuft dauerhaft (autostart) –
 und endet dann nie. Wichtige Ereignisse: dialog.eingabe, dialog.antwort (data: text, auf, auf_ts), person.kommt,
 person.geht, ziel.erledigt, faehigkeit.gelernt, vorhaben.erreicht."""
 
@@ -3188,6 +3189,20 @@ def hinweis_aufnehmen(person: str, text: str, nur: str = ""):
         return                                   # eine Nachricht hilft höchstens einem Ziel
 
 
+TECHNISCH = re.compile(r"→|[{}\[\]]|\w\(|\w_\w")          # Arbeitsprotokoll oder Bauanleitung statt Worte: gehört nicht ins Gespräch
+
+
+def worum_ging_es(z: dict) -> str:
+    """Woran er die Meldung wiedererkennt: der geklärte Auftrag, sonst SEINE Worte. Live stand dort die Arbeitsanweisung, die ich mir selbst
+    geschrieben hatte („… via praefenz_map / leinwand_block_schreiber, den Klick-Callback (user_input) …“) – die nie."""
+    def worte(feld) -> str:
+        return " ".join(z[feld].split()) if isinstance(z.get(feld), str) else ""
+    for text in (worte("auftrag"), worte("anfrage")):
+        if text and text != worte("text") and not TECHNISCH.search(text):
+            return f"Zu „{textwrap.shorten(text, 160, placeholder=' …')}“: "
+    return "Zu einem deiner Aufträge: "
+
+
 def hilfe_formulieren(z: dict, worum: str) -> tuple[str, str]:
     """(Grund, Frage): woran ein Ziel wirklich hing und was – wenn überhaupt – nur der Mensch geben kann. Bis 0.12.9 hing an jeder
     Meldung derselbe Satz „… ein Paket installieren oder eine Freigabe erteilen?“, auch wenn nichts davon fehlte."""
@@ -3203,7 +3218,8 @@ def hilfe_formulieren(z: dict, worum: str) -> tuple[str, str]:
     grund, frage = (textwrap.shorten(kg.lesbar(erg.get(f)) or "", 400, placeholder=" …") for f in ("grund", "frage"))
     grund = "" if freigabe_bitte(grund) else grund
     if not grund and not freigabe_bitte(ergebnis):
-        grund = "So weit kam ich: " + textwrap.shorten(ergebnis, 300, placeholder=" …") if ergebnis.strip() else ""
+        grund = "So weit kam ich: " + textwrap.shorten(ergebnis, 300, placeholder=" …") \
+            if ergebnis.strip() and not TECHNISCH.search(ergebnis) else ""
     return grund, "" if freigabe_bitte(frage) or re.match(r"\W*(?:soll|sollte|darf|dürfte)\s+ich\b", frage, re.I) else frage
 
 
@@ -3214,18 +3230,17 @@ def rueckmeldung(z: dict, erreicht: bool, schon_gebeten: bool = False):
     if not person:
         return
     auftrag = z.get("auftrag") if isinstance(z.get("auftrag"), str) and z.get("auftrag") else ""
-    worum = auftrag or str(z.get("anfrage", ""))      # „ja, mach das“ allein sagt dem Menschen nichts
+    worum, zu = auftrag or str(z.get("text") or z.get("anfrage") or ""), worum_ging_es(z)
     if erreicht:
-        text = f"Zu deiner Frage „{worum[:200]}“: {str(z.get('ergebnis') or '')[:1500]}"
+        text = zu + str(z.get("ergebnis") or "")[:1500]
     elif schon_gebeten:
         if int(zahl(z.get("neuversuche"), 0)) != kg.NEUVERSUCHE_MAX:
             return
-        text = " ".join(t for t in (f"„{textwrap.shorten(worum, 200, placeholder=' …')}“ habe ich mehrmals versucht und nicht geschafft.",
+        text = " ".join(t for t in (f"{zu}Das habe ich mehrmals versucht und nicht geschafft.",
                                     hilfe_formulieren(z, worum)[0], "Ich lasse es jetzt ruhen.") if t)
     else:
         grund, frage = hilfe_formulieren(z, worum)
-        text = " ".join(t for t in (f"„{textwrap.shorten(worum, 200, placeholder=' …')}“ habe ich noch nicht geschafft.", grund,
-                                    frage or "Hast du eine Idee, wie ich es anders angehen kann?") if t)
+        text = " ".join(t for t in (f"{zu}Das habe ich noch nicht geschafft.", grund, frage) if t)
         lifespace.events.publish("hilfe.anfrage", {"ziel": z.get("text"), "an": person, "grund": z.get("ergebnis")})
     antwort_senden({"text": text, "an": person, "auf": z.get("anfrage", ""), "anteil_geist": None,
                     "rueckmeldung": True})
@@ -3311,6 +3326,13 @@ def stoerung(aktion: str, beobachtung: str) -> tuple[str, str] | None:
     return kg.ausfall(b) if b.startswith("Fehler") or re.search(r"[\"']fehler[\"']", b[:200]) else None
 
 
+def muss_ruhen(z: dict) -> bool:
+    """Das LLM-Kontingent ist fast erschöpft: Dann gehen nur noch Aufträge des Menschen und der Schule weiter."""
+    if z.get("quelle") in ("mensch", "admin", "schule"):
+        return False
+    return zahl(((kg.selbst("antrieb", {}) or {}).get("bedarf") or {}).get("energie"), 0) >= 0.9
+
+
 def _ziel_verfolgen(k: dict, st: dict):
     """Eine Runde an einem Ziel (ReAct). Es zählen nur echte Handlungen als Schritt: ein unbrauchbarer Plan,
     ein unbekanntes Werkzeug und die ersten ``MERKEN_FREI`` Notizen kosten keinen. Ist das Schrittbudget
@@ -3322,8 +3344,7 @@ def _ziel_verfolgen(k: dict, st: dict):
     z = lifespace.memory.get(key, None, geteilt=True) if key else None
     if not isinstance(z, dict) or z.get("status") not in ZIEL_OFFEN:
         return
-    energie = float(((kg.selbst("antrieb", {}) or {}).get("bedarf") or {}).get("energie", 0))
-    if energie >= 0.9 and z.get("quelle") not in ("mensch", "admin", "schule"):
+    if muss_ruhen(z):
         return                                   # eigene Ziele warten – main() reiht offene Ziele regelmäßig neu ein
     if not kg.eingeschaltet("llm") or not kg.warten_vorbei(z) or key in angehalten():
         return                                   # ohne LLM kein Plan: warten statt Runden zu verbrauchen
@@ -3871,7 +3892,7 @@ def zyklus():
     try:
         kandidaten = [nimm(eingang.get(timeout=30))]
     except queue.Empty:
-        return
+        return im_leerlauf()
     ende = time.time() + FENSTER_S
     while time.time() < ende:
         try:
@@ -3948,6 +3969,18 @@ def wiederaufnahme(n: int = WIEDERAUFNAHME) -> list[dict]:
     wartend.sort(key=lambda z: zahl(z.get("zuletzt"), 0) or zahl(z.get("erstellt"), 0))
     wichtig = sorted(wartend, key=lambda z: -z["gewicht"])[:n - n // 2] if gewichte else []
     return (wichtig + [z for z in wartend if z not in wichtig])[:n]
+
+
+ZIEL_ABSTAND_S = 600           # so lange ruht ein Ziel zwischen zwei Runden – auch wenn sonst nichts zu tun ist
+
+
+def im_leerlauf():
+    """Nichts zu tun, aber es warten Ziele: das nächste gleich angehen, statt bis zur nächsten Zielrunde stillzustehen."""
+    if not kg.eingeschaltet("llm"):
+        return
+    for z in wiederaufnahme(50):
+        if kg.jetzt() - zahl(z.get("zuletzt"), 0) >= ZIEL_ABSTAND_S and not muss_ruhen(z):
+            return ziel_einreihen(z, z["gewicht"])
 
 
 VORGABEN_PRUEFEN_JE_RUNDE = 3
