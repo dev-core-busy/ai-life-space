@@ -448,7 +448,8 @@ KEIN_SATZENDE = re.compile(r"(?:\d|\b(?:[A-Za-zÄÖÜ]|bzw|ca|Dr|etc|evtl|ggf|in
 WERKZEUGSYNTAX = re.compile(r"```|\b(?:leinwand_senden|zeichnen)\s*\(|<tool_call>|\"nachricht\"\s*:")
 # Werkzeuge, die spürbar dauern: was die Oberfläche zeigt und was er sagt, statt zu schweigen
 TAETIGKEIT = {"suchen": ("sucht im Internet", "Ich sehe kurz nach."), "lesen": ("liest eine Webseite", "Ich lese das kurz nach."),
-              "bild_suchen": ("sucht ein Bild", "Ich suche ein Bild."), "bild_ansehen": ("sieht sich ein Bild an", ""),
+              "code_ausfuehren": ("führt Code aus", "Ich probiere es aus."),
+              "faehigkeit": ("benutzt eine Fähigkeit", "Ich probiere es aus."), "bild_suchen": ("sucht ein Bild", "Ich suche ein Bild."), "bild_ansehen": ("sieht sich ein Bild an", ""),
               "kamera_foto": ("sieht durch die Kamera", "Ich sehe mal hin."), "erinnern": ("erinnert sich", ""),
               "nachdenken": ("denkt gründlich nach", "Lass mich kurz nachdenken."),
               "geist_fragen": ("fragt einen anderen Geist", "Ich frage nach."), "sprechen": ("spricht", "")}
@@ -767,24 +768,45 @@ OHNE_FREIGABE = ("Freigaben hat dein Mensch abgeschaltet: Dateien, Skripte, Fäh
                  "Grund: Finde ihn oder geh einen anderen Weg.")
 
 
+def freigabe_satz(text) -> str:
+    """Der erste Satz, der um eine Freigabe bittet oder auf eine wartet (Mikrofon und Kamera ausgenommen)."""
+    return next((satz.strip()[:300] for satz in re.split(r"(?<=[.!?])\s+|\n+", str(text or ""))
+                 if FREIGABE_REDE.search(satz) and FREIGABE_BITTE.search(satz) and not KEINE_FREIGABE.search(satz) and not GERAET_REDE.search(satz)), "")
+
+
 def freigabe_bitte(text) -> str:
     """Der Satz, mit dem um eine Freigabe gebeten oder auf eine gewartet wird, die es nicht gibt – sonst leer. Live baten beide Geister
     ihren Menschen immer wieder darum, obwohl Freigaben abgeschaltet waren. Gemeint ist nie der Zugriff auf Mikrofon oder Kamera."""
-    for satz in re.split(r"(?<=[.!?])\s+|\n+", str(text or "")):
-        if FREIGABE_REDE.search(satz) and FREIGABE_BITTE.search(satz) and not KEINE_FREIGABE.search(satz) and not GERAET_REDE.search(satz):
-            return "" if kg.eingeschaltet("freigaben") else satz.strip()[:300]
-    return ""
+    satz = freigabe_satz(text)
+    return satz if satz and not kg.eingeschaltet("freigaben") else ""
 
 
 def freigabe_irrtum(frage: str, verlauf: list | None = None) -> str:
     """Live wartete er tagelang auf eine Freigabe, die es nicht gibt: Einmal behauptet, las er sie im Verlauf immer wieder als Tatsache.
     Gemessen half ein Satz oben im Prompt nicht (5 von 6 Antworten warteten weiter) – direkt an der Frage schon."""
-    zuletzt = [str(m.get("content") or "") for m in (verlauf or [])[-6:] if isinstance(m, dict)]
-    if not any(FREIGABE_REDE.search(t) for t in (frage, *zuletzt)):
+    bat = any(freigabe_satz(m.get("content")) for m in (verlauf or [])[-6:] if isinstance(m, dict) and m.get("role") == "assistant")
+    if not bat and not FREIGABE_REDE.search(frage):
         return ""
+    # Bis 0.12.12 stand hier immer „sag das kurz“: Er entschuldigte sich, las die Entschuldigung im Verlauf und entschuldigte sich wieder –
+    # live in 29 von 60 Antworten. Zugegeben wird der Irrtum nur, wenn er eben wirklich gewartet hat.
     return ("In deinem Container darfst du Dateien, Skripte, Fähigkeiten und Werkzeuge ohne Freigabe lesen, ändern und benutzen – dir fehlt keine, "
-            "und niemand muss etwas freischalten. Hast du vorher gesagt, du wartest darauf, war das ein Irrtum: Sag das kurz, bitte nicht noch einmal darum "
-            "und sag, was du als Nächstes selbst tust.")
+            "und niemand muss etwas freischalten. "
+            + ("Dass du eben darauf gewartet hast, war ein Irrtum: Sag das in einem halben Satz, bitte nicht noch einmal darum und tu, was verlangt ist."
+               if bat else "Sprich das Thema nicht an und entschuldige dich nicht dafür, sondern tu, was verlangt ist."))
+
+
+FREIGABE_FLOSKEL = re.compile(r"irrtum|nie wieder|nicht (?:noch )?(?:ein)?mal|nicht wieder|keine\w* freigabe nötig", re.I)
+
+
+def ohne_freigabe_floskel(antwort: str, frage: str = "") -> str:
+    """„Das Warten auf Freigabe war ein Irrtum, ich frage nie wieder danach“: einmal ist ehrlich, danach nur noch Lärm. Fragt der Mensch
+    selbst danach, bleibt es stehen; bleibt sonst nichts übrig, auch."""
+    if "?" in frage and FREIGABE_REDE.search(frage):
+        return antwort
+    teile = re.split(r"((?<=[.!?])\s+|\n+)", antwort)
+    out = [(s, teile[i + 1] if i + 1 < len(teile) else "") for i, s in enumerate(teile) if i % 2 == 0
+           if not (re.search(r"freigab", s, re.I) and FREIGABE_FLOSKEL.search(s) and len(s) <= 220)]
+    return "".join(s + z for s, z in out).strip() or antwort
 
 
 def gemessen(frage: str, vorlesen: bool, verlauf: list | None = None) -> str:
@@ -803,6 +825,9 @@ def gemessen(frage: str, vorlesen: bool, verlauf: list | None = None) -> str:
     if AUFGABEN_FRAGE.search(frage):
         teile.append("Deine Aufgabenliste, das Wichtigste zuerst (umordnen: Werkzeug aufgaben_ordnen):\n"
                      + (aufgabenliste() or "leer – gerade steht nichts an"))
+    if LAUF_FRAGE.search(frage):
+        teile.append("Verlangt er damit einen Lauf, Test oder eine Rechnung, rufe JETZT zuerst code_ausfuehren (oder eine passende faehigkeit) auf. "
+                     "Nenne nur Zahlen, die dieses Werkzeug eben geliefert hat – keine aus dem Kopf oder Gedächtnis.")
     if (irrtum := freigabe_irrtum(frage, verlauf)):
         teile.append(irrtum)
     if (ausstehend := leinwand_ausstehend()):
@@ -831,6 +856,7 @@ def verdaechtig(satz: str, gesprochen: bool, frage: str, verlauf: list | None = 
             len(glatt(satz)) > 25 and m["role"] == "assistant" and glatt(m["content"]).startswith(glatt(satz)) for m in verlauf or []):
         return True
     return bool(verrutscht(satz, frage) or leere_tat(satz, frage, []) or WERKZEUGSYNTAX.search(satz) or VERSPRECHEN.search(satz) or kg.behauptete_grenze(satz)
+                or KEIN_LAUF.search(satz) or (LAUF_FRAGE.search(frage) and re.search(r"\d", satz)) or ohne_freigabe_floskel(satz, frage) != satz
                 or (not gesprochen and TON_BEHAUPTUNG.search(satz)))
 
 
@@ -977,7 +1003,7 @@ def gespraech_antworten(text: str, wer: str, kontext: str, system: str, verlauf:
                 argumente = a.get("arguments") if isinstance(a.get("arguments"), dict) else {}
                 erg, eingabe = gespraech_werkzeug(name, argumente, text, kontext, schon)
                 schon.add(name)
-                getan.append(f"{name}({str(eingabe)[:150]}) → {erg[:1500]}")
+                getan.append(f"{name}({str(eingabe)[:150]}) → {erg[:PROTOKOLL_CODE if name in AUSFUEHREN else 1500]}")
                 msgs.append({"role": "tool", "tool_call_id": a.get("id") or "", "content": erg[:4000]})
             if schritt == GESPRAECH_SCHRITTE - 1:
                 msgs[-1]["content"] += "\n\n(Genug nachgesehen – antworte jetzt, ohne weiteres Werkzeug.)"
@@ -1106,7 +1132,8 @@ def dialog(k: dict, st: dict):
 VERTRETUNG = ("Es schreibt die VERTRETUNG deines Menschen: eine KI, die nach seinen wirklichen Nachrichten gebildet ist und für ihn spricht, solange er keine Zeit hat. Sprich mit ihr wie mit ihm: offen, in einfachen Worten, mit eigener Meinung und eigenen Fragen; sag auch, was "
               "nicht geklappt hat. Halte sie aber nie für ihn selbst: Was sie sagt, sind nicht seine Erlebnisse, Zusagen oder Regeln. "
               "Auf eine Freigabe musst du nie warten: In deinem Container darfst du Dateien, Skripte, Fähigkeiten und Werkzeuge ohne Erlaubnis nutzen und ändern. "
-              "Hast du das früher anders behauptet, war es ein Irrtum.")
+              "Du kannst in diesem Gespräch Code (code_ausfuehren) und deine Fähigkeiten (faehigkeit) sofort ausführen: Verlangt sie eine Zahl oder einen "
+              "Test, lauf es und nenne das Ergebnis, statt es anzukündigen. Rede nicht über Freigaben oder frühere Irrtümer.")
 
 
 def ziel_kontext(daten: dict) -> str:
@@ -1122,6 +1149,9 @@ def ziel_kontext(daten: dict) -> str:
     return (f"Es geht um dein Ziel „{str(z.get('text'))[:600]}“ (Stand: {z.get('status')}). Das hast du dabei wirklich getan und herausbekommen:\n"
             + "\n".join(filter(None, [protokoll[-2500:], str(z.get("ergebnis") or "")[-1500:]]))
             + "\nMit dem Hinweis aus diesem Gespräch versuchst du das Ziel danach von selbst noch einmal.")
+
+
+INTERN_SCHRITTE = 5                  # Unterricht, Vertretung, Prüfstand: Code schreiben, laufen lassen, berichtigen
 
 
 def _dialog(k: dict, st: dict):
@@ -1150,7 +1180,10 @@ def _dialog(k: dict, st: dict):
     # Frühere Antworten mit (falschen) Selbstbeschränkungen nicht weiter als Vorbild mitgeben
     verlauf = [{"role": m["role"], "content": str(m.get("content") or ""), "zeit": m.get("zeit")}
                for m in verlauf_lesen(wer)[-VERLAUF_IM_PROMPT:] if m.get("role") in ("user", "assistant")
-               and not (m["role"] == "assistant" and kg.behauptete_grenze(str(m.get("content"))))]
+               and not (m["role"] == "assistant" and (kg.behauptete_grenze(str(m.get("content"))) or KEIN_LAUF.search(str(m.get("content")))))]
+    for m in verlauf:
+        if m["role"] == "assistant":
+            m["content"] = ohne_freigabe_floskel(m["content"])
     gesehen.clear()
     gezeichnet.clear()
     im_zug.clear()
@@ -1160,6 +1193,8 @@ def _dialog(k: dict, st: dict):
     # Lautsprecher an → jede Antwort ist zu hören, auch die auf Getipptes
     vorlesen = gesprochen or (not intern and kg.lautsprecher_an())
     kontext = kg.kontextblock(text, int(st.get("gedaechtnis_k", 5)), gespraech=not intern)
+    if not intern and (koennen := eigene_faehigkeiten(text, verlauf)):
+        kontext += "\n\n" + koennen + "\n(ausführen mit dem Werkzeug faehigkeit)"
     if (lw_kontext := leinwand_kontext(k["daten"])):
         kontext += "\n\n" + lw_kontext
     angesehen, link_hinweis = links_im_text(text)
@@ -1175,7 +1210,7 @@ def _dialog(k: dict, st: dict):
     vortrag = None
     if intern:
         wz, akt = lern_werkzeuge(wer, k["daten"])
-        getan = handeln_sicher(text, person, verlauf, "\n".join(filter(None, [vor_kamera, lw_kontext])), 3, wz, akt)
+        getan = handeln_sicher(text, person, verlauf, "\n".join(filter(None, [vor_kamera, lw_kontext])), INTERN_SCHRITTE, wz, akt)
         antwort, msgs, kontext_fertig = formulieren(text, person, getan, kontext, st, bild, fuers_modell)
     else:
         vortrag = Vortrag(vorlesen, text, verlauf)
@@ -1199,6 +1234,12 @@ def _dialog(k: dict, st: dict):
                          "; ".join(map(str, bild.get("notizen") or []))]
                          + [str(m.get("content") or "") for m in verlauf if isinstance(m, dict)])
     antwort = werkzeugtext_entfernen(antwort)
+    if not (vortrag and vortrag.unterbrochen) and lern_werkzeuge(wer, k["daten"])[0] != PRUEFUNG_WERKZEUGE and wer != "pruefstand":
+        if ausrede(antwort, getan) or zahl_ohne_lauf(antwort, text, getan):
+            antwort = werkzeugtext_entfernen(doch_ausfuehren(msgs, antwort, text, person, verlauf, getan))
+        if andere_zahlen(antwort, text, getan) or lauf_geleugnet(antwort, getan):
+            antwort = mit_ausgabe(msgs, antwort, getan)
+    antwort = ohne_freigabe_floskel(antwort, text)
     if not (vortrag and vortrag.unterbrochen):
         if vortrag and geht_vorbei(antwort, text, verlauf):
             antwort = auf_die_frage(msgs, antwort, text)
@@ -1402,7 +1443,7 @@ VERBUND_AKTIONEN = {"geist_fragen", "geist_wissen", "wissen_uebernehmen"}
 # Im Gespräch mit einem anderen Geist: Was gleich geht, geschieht sofort; alles Größere wird über ``aufgabe_annehmen`` ein Ziel mit
 # allen Werkzeugen. Bis 0.12.8 ging hier nur Nachschlagen, und auf „miss das bitte“ blieb nur „ich habe keinen Ausführungs-Kanal“.
 # Keine Rückfrage per geist_fragen (der andere wartet womöglich gerade selbst auf mich)
-VERBUND_GESPRAECH_AKTIONEN = {"suchen", "lesen", "erinnern", "merken", "faehigkeit", "bild_ansehen", "aufgabe_annehmen",
+VERBUND_GESPRAECH_AKTIONEN = {"suchen", "lesen", "erinnern", "merken", "faehigkeit", "code_ausfuehren", "bild_ansehen", "aufgabe_annehmen",
                               "geist_wissen", "wissen_uebernehmen"}
 VERBUND_SCHRITTE = 5                   # höchstens so viele Werkzeugschritte, bevor geantwortet wird
 # Angekündigt statt getan („Ich starte frisch, die Werte schicke ich dir danach“): Danach käme nichts mehr, denn der Zug ist vorbei
@@ -1551,6 +1592,7 @@ def verbund_gespraech_werkzeuge() -> str:
     eigene = ("- suchen: Websuche, eingabe = Suchbegriff\n- lesen: Webseite lesen, eingabe = URL\n"
               "- erinnern: im eigenen Gedächtnis suchen, eingabe = Stichworte\n- merken: Wissen dauerhaft speichern, eingabe = Text\n"
               '- faehigkeit: eine deiner Fähigkeiten jetzt ausführen (echter Code, echtes Ergebnis), eingabe = {"name": …, "argumente": {…}}\n'
+              f"- code_ausfuehren: {CODE_BESCHREIBUNG}, eingabe = {CODE_ANGABE}\n"
               '- bild_ansehen: Bild aus dem Internet laden und ansehen, eingabe = {"url": …, "frage": …}\n'
               "- aufgabe_annehmen: was mehr Arbeit braucht (neue Fähigkeit programmieren, Paket installieren, Skript bauen, Kamera, viele "
               "Schritte) – du arbeitest nach dem Gespräch mit allen Werkzeugen daran, das Ergebnis geht von selbst an ihn; "
@@ -1958,6 +2000,8 @@ WERKZEUGE_VORLAGE = """Werkzeuge (genau eines je Schritt):
 - erinnern: im eigenen Gedächtnis suchen, eingabe = Stichworte
 - merken: Wissen dauerhaft speichern, eingabe = Text
 - faehigkeit: vorhandene Fähigkeit ausführen, eingabe = {"name": …, "argumente": {…}}
+- code_ausfuehren: ein Python-Programm sofort schreiben, ausführen und die echte Ausgabe sehen (rechnen, messen, testen), eingabe =
+  was es tun und ausgeben soll, mit allen nötigen Angaben (es kennt weder das Ziel noch frühere Dateien)
 - bild_suchen: passendes Bild finden, laden und ansehen, eingabe = Suchbegriff
 - bild_ansehen: Bild aus dem Internet laden und ansehen, eingabe = {"url": …, "frage": "was soll ich darauf erkennen"}
 - kamera_foto: Foto der angeschlossenen Kamera aufnehmen und ansehen, eingabe = Frage an das Bild
@@ -2054,6 +2098,8 @@ def werkzeug_roh(aktion: str, eingabe) -> str:
             finally:
                 lifespace.events.remove_handler(passend)
             return json.dumps(ev.get("data"), ensure_ascii=False)[:2000]
+        if aktion == "code_ausfuehren":
+            return code_ausfuehren(eingabe)
         if aktion == "skript_anlegen":
             return skript_anlegen(eingabe if isinstance(eingabe, dict) else json.loads(str(eingabe)))
         if aktion == "bild_suchen":
@@ -2097,6 +2143,93 @@ def werkzeug_roh(aktion: str, eingabe) -> str:
     except Exception as exc:  # noqa: BLE001 – Fehler sind Information für den nächsten Schritt
         return f"Fehler: {exc}"
     return f"unbekanntes Werkzeug {aktion!r}"
+
+
+CODE_ZEIT_S = 60               # so lange darf ein Lauf im Gespräch, im Unterricht oder in einem Zielschritt dauern
+CODE_AUSGABE = 2400            # so viele Zeichen der Ausgabe sieht er
+CODE_JE_ANTWORT = 2            # so viele Programme schreibt er höchstens für eine Antwort
+CODE_VERSUCHE = 3              # so oft wird nachgebessert, wenn der Code mit einem Fehler endet
+CODE_FERTIG = re.compile(r"```|^\s*(?:import |from \w+ import|def |print\()", re.M)       # schon Code statt einer Aufgabe
+
+
+def kopf_und_ende(text: str) -> str:
+    """Bei neun Testfällen steht der gescheiterte oft am Anfang, die Zusammenfassung am Ende."""
+    return text if len(text) <= CODE_AUSGABE else f"{text[:CODE_AUSGABE // 2]}\n[…]\n{text[-CODE_AUSGABE // 2:]}"
+
+
+def code_aus(text: str) -> str:
+    m = re.search(r"```(?:python|py)?[ \t]*\n(.*?)(?:```|\Z)", text, re.S)
+    return (m.group(1) if m else text).strip()
+
+
+def ist_python(code: str) -> bool:
+    """Lässt es sich übersetzen (nicht ausführen)? Eine Beschreibung mit „import“ oder „def“ darin ist noch kein Programm."""
+    try:
+        compile(code, "lauf.py", "exec")
+        return True
+    except (SyntaxError, ValueError):
+        return False
+
+
+def code_laufen(code: str) -> dict:
+    """Ein Lauf in einer eigenen Werkstatt – offen nur, solange er dauert. Sind gerade alle belegt, kurz warten."""
+    for rest in range(5, -1, -1):
+        try:
+            with lifespace.werkstatt.Werkstatt({"lauf.py": code}) as w:
+                return w.ausfuehren("python lauf.py", CODE_ZEIT_S)
+        except lifespace.LifespaceError as exc:
+            if not rest or "belegt" not in exc.message:
+                raise
+            time.sleep(6)
+    return {}
+
+
+def code_ausfuehren(eingabe) -> str:
+    """Zu einer Aufgabe Python-Code schreiben, in der Werkstatt (Wegwerf-Sandbox, nach außen Trockenlauf) laufen lassen und die wirkliche
+    Ausgabe liefern; endet er mit einem Fehler, wird er nachgebessert. Bis 0.12.12 ging das nur auf dem Umweg über eine neue Fähigkeit:
+    Auf „lauf es und nenn mir die Zahl“ blieb dem Geist nur „in diesem Zug ist kein Skriptlauf an mich gebunden“ – und das stimmte.
+    Der Code entsteht in einem eigenen Aufruf: Als Teil des Plans (JSON) dachte das Modell minutenlang darüber nach."""
+    if isinstance(eingabe, dict):
+        eingabe = eingabe.get("aufgabe") or eingabe.get("code") or ""
+    aufgabe = str(eingabe or "").strip()
+    if not aufgabe:
+        return "Fehler: keine Aufgabe angegeben"
+    code = code_aus(aufgabe) if CODE_FERTIG.search(aufgabe) else ""
+    code = code if code and ist_python(code) else ""
+    msgs = [{"role": "user", "content": f"Schreibe ein vollständiges, sofort lauffähiges Python-Programm für diese Aufgabe:\n{aufgabe[:4000]}\n\n"
+             "Es läuft allein in einem leeren Ordner, ohne Eingaben, höchstens 60 Sekunden. Gib alle Ergebnisse mit print aus, bei Tests "
+             "je Fall Soll und Ist und am Ende „X von Y bestanden“. Berechne jedes Ist wirklich, setz nie ein Ergebnis fest ein. "
+             "Höchstens 250 Zeilen: nur, was die Aufgabe braucht, klar gegliedert, ohne Zusatzfunktionen und Schmuck. Es muss beim Start von "
+             "selbst loslaufen. Antworte nur mit einem ```python-Block."}]
+    ergebnis = ""
+    for _ in range(CODE_VERSUCHE):
+        if not code:
+            # (ohne stilles Nachdenken: Mit verbrauchte es am echten LLM sein ganzes Budget – vier von vier Mal nach acht Minuten kein Code)
+            text = kg.antwort(msgs, denken=False)
+            code = code_aus(text)
+            if not code:
+                return "Fehler: Das Modell hat keinen Code geliefert, es ist nichts gelaufen"
+            msgs.append({"role": "assistant", "content": text})
+        erg = code_laufen(code)
+        ausgabe = str(erg.get("ausgabe") or "").strip()
+        if erg.get("zeit_abgelaufen"):
+            stand = f"Fehler: nach {CODE_ZEIT_S} s abgebrochen"
+        elif erg.get("exit"):
+            stand = f"Fehler: der Code endete mit Code {erg['exit']}"
+        else:
+            stand = f"gelaufen in {erg.get('dauer_s')} s"
+        trocken = erg.get("trockenlauf") or []
+        ergebnis = (f"{stand}. Echte Ausgabe:\n{kopf_und_ende(ausgabe) or '(nichts ausgegeben)'}"
+                    + (f"\n(Nur geprobt, nicht wirklich geschehen: {'; '.join(map(str, trocken))[:200]})" if trocken else ""))
+        if ausgabe and not stand.startswith("Fehler"):
+            break
+        if len(msgs) == 1:                                 # fertiger Code vom Aufrufer
+            msgs.append({"role": "assistant", "content": f"```python\n{code}\n```"})
+        msgs.append({"role": "user", "content": f"{stand}. Ausgabe:\n{ausgabe[-2500:] or '(keine)'}\n\nBerichtige das Programm (höchstens 250 "
+                                                "Zeilen, es muss von selbst loslaufen und Ergebnisse ausgeben). Antworte nur mit dem ganzen neuen ```python-Block."})
+        code = ""
+    kg.zaehle("dialog", "code_ausgefuehrt")
+    return ergebnis
 
 
 AUFGABEN_PRO_TAG = 12          # aus Gesprächen angenommene Aufgaben (Notbremse)
@@ -2928,6 +3061,10 @@ def leinwand_kontext(daten: dict) -> str:
     return "\n".join(teile)
 
 
+CODE_BESCHREIBUNG = ("Ein Python-Programm JETZT schreiben, wirklich ausführen und die echte Ausgabe sehen – zum Rechnen, Messen, Testen, "
+                     "Nachprüfen, für jeden Selbsttest und jede verlangte Zahl")
+CODE_ANGABE = ("was das Programm tun und ausgeben soll, in ganzen Sätzen mit allen nötigen Angaben (z. B. die Testfälle); es kennt weder "
+               "dieses Gespräch noch frühere Dateien")
 # Werkzeuge im Gespräch: Name → (Beschreibung, {Angabe: Erklärung}). Daraus entstehen die Werkzeugliste des Modells
 # (``gespraech_werkzeuge``) und die Textfassung für den Unterricht (``DIALOG_WERKZEUGE``).
 GESPRAECH_WERKZEUGE = {
@@ -2941,6 +3078,9 @@ GESPRAECH_WERKZEUGE = {
     "lesen": ("Webseite lesen", {"url": "Adresse der Seite"}),
     "erinnern": ("Im Gedächtnis suchen – im eigenen und in dem der verbundenen Geister: frühere Gespräche, Erlebnisse, Gelerntes",
                  {"stichworte": "Stichworte – oder ein Zeitpunkt, wenn nach einem Tag gefragt ist, z. B. „13.12.2026 12:24“"}),
+    "code_ausfuehren": (CODE_BESCHREIBUNG, {"aufgabe": CODE_ANGABE}),
+    "faehigkeit": ("Eine deiner vorhandenen Fähigkeiten jetzt ausführen (echter Code, echtes Ergebnis)",
+                   {"name": "Name der Fähigkeit", "argumente": "Objekt mit den Argumenten, z. B. {\"pfad\": \"…\"}"}),
     "sprechen": ("Text laut über den Lautsprecher sagen (wenn der Mensch dich bittet, etwas zu sagen, vorzulesen oder "
                  "auszusprechen)", {"text": "genau der zu sprechende Text"}),
     "person_benennen": ("Namen für ein Gesicht vor der Kamera speichern, wenn sich jemand vorstellt („Ich bin Maria“)",
@@ -2969,7 +3109,7 @@ NACHDENKEN = ("Gründlich und in Ruhe über eine schwierige Frage nachdenken (Re
               "dauert einige Sekunden", {"frage": "die vollständige Frage mit allen nötigen Angaben"})
 WEITERE_ANGABEN = {"geist_fragen": ("an", "text"), "geist_wissen": ("von", "art", "suche"),
                    "wissen_uebernehmen": ("von", "einsicht", "faehigkeit"), "verbund_antworten": ("nr", "text")}
-FREIWILLIG = {"frage", "id", "basis", "neu_beginnen", "suche", "einsicht", "faehigkeit", "nr"}
+FREIWILLIG = {"frage", "id", "basis", "neu_beginnen", "suche", "einsicht", "faehigkeit", "nr", "argumente"}
 
 
 def werkzeug_zeile(name: str, beschreibung: str, angaben: dict) -> str:
@@ -2989,7 +3129,7 @@ UNTERRICHT_WERKZEUGE = "\n".join(werkzeug_zeile(n, *w) for n, w in GESPRAECH_WER
 def werkzeug_schema(name: str, beschreibung: str, angaben: dict) -> dict:
     return {"name": name, "description": beschreibung, "parameters": {
         "type": "object",
-        "properties": {n: {"type": "object" if n == "nachricht" else "string", **({"description": erklaerung} if erklaerung else {})}
+        "properties": {n: {"type": "object" if n in ("nachricht", "argumente") else "string", **({"description": erklaerung} if erklaerung else {})}
                        for n, erklaerung in angaben.items()},
         "required": [n for n in angaben if n not in FREIWILLIG or (name, n) == ("nachdenken", "frage")]}}
 
@@ -3025,26 +3165,135 @@ def handeln(text: str, person: str, verlauf: list, vor_kamera: str = "", schritt
         werkzeuge = DIALOG_WERKZEUGE + ("\n" + vw if vw else "") + ("\n" + rw if rw else "")
         aktionen = DIALOG_AKTIONEN | (VERBUND_AKTIONEN if vw else set()) | ({"verbund_antworten"} if rw else set())
     protokoll: list[str] = []
+    koennen = eigene_faehigkeiten(text, verlauf) if "faehigkeit" in aktionen else ""
     vorher = "\n".join(f"{m.get('role')}: {str(m.get('content'))[:300]}" for m in verlauf[-4:] if isinstance(m, dict))
     for _ in range(schritte):
         plan = kg.frage_json(
+            (f"{koennen}\n\n" if koennen else "") +
             f"Bisheriges Gespräch:\n{vorher or '–'}\n\n{vor_kamera}\n{person} sagt jetzt: {text}\n\n"
             f"Deine Werkzeuge:\n{werkzeuge}\n\nSchon in diesem Zug ausgeführt:\n"
             + ("\n".join(protokoll) or "nichts") +
             "\n\nBraucht die Bitte (noch) eine echte Handlung, bevor du antwortest – etwas suchen, lesen, "
             "ein Bild finden und zeigen, ein Kamerafoto aufnehmen, etwas laut sagen, etwas zeichnen oder interaktiv "
-            "zeigen (statt es nur zu beschreiben), in einer Leinwand antworten (z. B. Spielzug)? Wähle genau ein "
+            "zeigen (statt es nur zu beschreiben), in einer Leinwand antworten (z. B. Spielzug), etwas ausführen, testen, messen oder "
+            "ausrechnen (code_ausfuehren bzw. faehigkeit – beide laufen jetzt und liefern echte Zahlen)? Wähle genau ein "
             "Werkzeug, sonst „antworten“. "
-            'JSON: {"aktion": "…", "eingabe": …}', {"aktion": "antworten"})
+            'JSON: {"aktion": "…", "eingabe": …}', {"aktion": "antworten"},
+            # (mit stillem Nachdenken dauerte allein diese Wahl am echten LLM 90 s; in Prüfungen zählt Gründlichkeit)
+            **({} if werkzeuge == PRUEFUNG_WERKZEUGE else {"denken": False}))
         aktion = str(plan.get("aktion") or "") if isinstance(plan, dict) else ""
         if aktion not in aktionen:
             break
         if aktion in EINMAL_JE_ANTWORT and any(p.startswith(aktion + "(") for p in protokoll):
             break                                  # schon geschehen – das Modell wiederholt sich, jetzt antworten
+        if aktion == "code_ausfuehren" and sum(p.startswith("code_ausfuehren(") for p in protokoll) >= CODE_JE_ANTWORT:
+            break
         eingabe = plan.get("eingabe")
         beobachtung = werkzeug(aktion, eingabe)
-        protokoll.append(f"{aktion}({str(eingabe)[:150]}) → {beobachtung[:1500]}")
+        protokoll.append(f"{aktion}({str(eingabe)[:150]}) → {beobachtung[:PROTOKOLL_CODE if aktion in AUSFUEHREN else 1500]}")
     return protokoll
+
+
+def eigene_faehigkeiten(text: str, verlauf: list) -> str:
+    """Zum Gespräch passende Fähigkeiten mit Aufruf – ohne sie zu kennen, kann er sie nicht benutzen. Leer, wenn keine passt."""
+    zuletzt = "\n".join(str(m.get("content") or "")[:400] for m in verlauf[-2:] if isinstance(m, dict))
+    try:
+        liste = kg.selbst("faehigkeiten", []) or []
+    except (lifespace.LifespaceError, OSError):              # ohne die Liste geht das Gespräch trotzdem weiter
+        return ""
+    out = kg.faehigkeiten_fuer(f"{text}\n{zuletzt}", liste if isinstance(liste, list) else [], 6)
+    return out if out.startswith("Passende") else ""
+
+
+# „In diesem Zug ist kein Skriptlauf an mich gebunden“: stimmt nicht mehr, seit er im Gespräch Code ausführen kann (0.12.13). Er las es
+# aber in Verlauf und Erinnerungen immer wieder als Tatsache.
+KEIN_LAUF = re.compile(
+    r"\b(?:kein\w*|nicht|ohne|fehlt\w*)\b[^.!?\n]{0,60}\b(?:skript-?l[aä]uf\w*|(?:aufruf|werkzeug|ausführungs)-?(?:kan[aä]l\w*|oberfläche\w*|werkzeug\w*|möglichkeit\w*)"
+    r"|werkzeugaufruf\w*|werkzeug(?:e)? zum ausführen|shell-?aufruf)\b"
+    r"|\b(?:skript-?lauf|aufrufkanal|werkzeugkanal|aufrufoberfläche|werkzeugaufruf)\b[^.!?\n]{0,40}\b(?:nicht|kein\w*|fehlt)\b"
+    r"|\bsobald (?:(?:ein|der) lauf\b|er (?:an|bei) mi[rc]h? gebunden|er gebunden)|\b(?:kein\w*|nicht|ohne) (?:\w+ ){0,2}[\w-]*(?:ruf|lauf)\b[^.!?\n]{0,40}\b(?:gebunden|angekommen|angeschlossen)\b"
+    r"|\b(?:kein\w*) (?:aufruf|lauf)\b[^.!?\n]{0,40}\b(?:gebunden|angekommen|angeschlossen|bei mir an)\b", re.IGNORECASE)
+AUSFUEHREN = {"code_ausfuehren", "faehigkeit"}
+PROTOKOLL_CODE = 3000                # was lief, steht ganz im Protokoll der Antwort (sonst fehlen die Zahlen, die er nennen soll)
+# Verlangt die Nachricht einen Lauf oder eine Rechnung? (Gemessen: Auf „Rechne mit Python nach …“ kam in zwei von drei Antworten eine Zahl
+# ohne jeden Lauf, einmal falsch und einmal mit „verifiziert per Sieb“.)
+LAUF_FRAGE = re.compile(
+    r"\bpython\b|\brechne\b|\bberechne\w*|\bnachrechne\w*|\brechne\w* nach\b|\bselbst-?tests?\b|\b(?:skript|code|programm|test)-?l[aä]uf\w*|\bechte zahlen\b"
+    r"|\b(?:führe?|lass|lauf|starte?|teste?|prüfe?|miss)\b[^.!?\n]{0,60}\b(?:skript\w*|code|programm|tests?|laufen|lokal|terminal)\b", re.IGNORECASE)
+MEHRSTELLIG = re.compile(r"\d(?:[\d.,  ]*\d)+")
+
+
+def gelaufen(getan: list[str]) -> list[str]:
+    """Was in diesem Zug wirklich lief (Code oder Fähigkeit), mit Ergebnis."""
+    return [str(g) for g in getan if str(g).startswith(tuple(f"{a}(" for a in AUSFUEHREN))]
+
+
+def ausrede(antwort: str, getan: list[str]) -> bool:
+    return bool(KEIN_LAUF.search(antwort)) and not gelaufen(getan)
+
+
+def zahl_ohne_lauf(antwort: str, frage: str, getan: list[str]) -> bool:
+    """Eine Rechnung oder ein Test war verlangt, die Antwort nennt Zahlen, gelaufen ist aber nichts."""
+    return bool(LAUF_FRAGE.search(frage)) and not gelaufen(getan) and bool(re.search(r"\d", antwort))
+
+
+def andere_zahlen(antwort: str, frage: str, getan: list[str]) -> bool:
+    """Der Code lieferte Zahlen, die Antwort nennt aber nur andere (gemessen: Ausgabe 9592, Antwort „78498“)."""
+    ziffern = lambda s: {re.sub(r"\D", "", z) for z in MEHRSTELLIG.findall(s)}      # noqa: E731
+    echt = set().union(*map(ziffern, echte_ausgaben(getan)))
+    genannt = ziffern(antwort) - ziffern(frage)
+    return bool(LAUF_FRAGE.search(frage) and echt and genannt and not genannt & echt)
+
+
+def echte_ausgaben(getan: list[str]) -> list[str]:
+    """Die Ausgaben der Programme, die in diesem Zug wirklich liefen."""
+    return [a.strip() for a in (g.partition("Echte Ausgabe:\n")[2] for g in gelaufen(getan) if "gelaufen in" in g)
+            if a.strip() and not a.startswith("(nichts ausgegeben)")]
+
+
+def lauf_geleugnet(antwort: str, getan: list[str]) -> bool:
+    """Es lief ein Programm, die Antwort behauptet das Gegenteil (gemessen: „0 Läufe, weil bei mir kein Aufrufkanal gebunden ist“)."""
+    return bool(KEIN_LAUF.search(antwort) and echte_ausgaben(getan))
+
+
+def mit_ausgabe(msgs: list, antwort: str, getan: list[str]) -> str:
+    """Noch einmal, mit den Zahlen der wirklichen Ausgabe – bleibt es bei anderen, zählt die Ausgabe selbst."""
+    ausgabe = echte_ausgaben(getan)[-1]
+    frage = str(msgs[-1].get("content") or "") if msgs else ""
+    # Oft stimmt die Antwort, nur ein Nachsatz leugnet den Lauf: dann reicht es, ihn zu streichen
+    rest = "".join(s for s in re.findall(r"[^.!?\n]*(?:[.!?]+(?=\s|$)|[.!?]|\n|$)[ \t]*", antwort) if not KEIN_LAUF.search(s)).strip()
+    if rest != antwort.strip() and re.search(r"\d", rest) and not lauf_geleugnet(rest, getan) and not andere_zahlen(rest, frage, getan):
+        return rest
+    kg.zaehle("dialog", "zahl_korrigiert")
+    try:
+        neu = kg.antwort(msgs + [{"role": "assistant", "content": antwort}, {"role": "user", "content":
+                         f"(Hinweis des Systems, nicht vom Menschen) Deine Antwort passt nicht zu dem, was eben wirklich lief. Die echte Ausgabe war:\n{ausgabe}\n"
+                         "Antworte neu, mit den Zahlen genau von dort, und erwähne diesen Hinweis nicht."}], denken=False).strip()
+    except lifespace.LifespaceError:
+        neu = ""
+    gut = neu and not andere_zahlen(neu, frage, getan) and not lauf_geleugnet(neu, getan)
+    return neu if gut else f"Der Lauf ergab: {ausgabe[-800:]}"
+
+
+def doch_ausfuehren(msgs: list, antwort: str, text: str, person: str, verlauf: list, getan: list[str]) -> str:
+    """Er behauptet, nichts ausführen zu können: jetzt wirklich ausführen und mit dem Ergebnis neu antworten."""
+    kg.zaehle("dialog", "ausrede_korrigiert")
+    neu = handeln_sicher(f"{text}\n\n(Vom System: Du kannst hier Code ausführen. Tu genau das, was verlangt ist, mit code_ausfuehren oder "
+                         "faehigkeit. Ist nichts auszuführen, wähle „antworten“.)", person, verlauf, "", 3,
+                         "\n".join(werkzeug_zeile(n, *GESPRAECH_WERKZEUGE[n]) for n in sorted(AUSFUEHREN))
+                         + "\n- antworten: nichts (mehr) zu tun – jetzt antworten", AUSFUEHREN)
+    getan.extend(neu)
+    if not neu and not KEIN_LAUF.search(antwort):            # es war doch nichts auszuführen: die Antwort bleibt
+        return antwort
+    hinweis = ("(Hinweis des Systems, nicht vom Menschen) Verwirf deine Antwort: Du KANNST hier Code und Fähigkeiten ausführen. "
+               + ("Eben wirklich ausgeführt:\n" + "\n".join(neu) + "\nAntworte jetzt mit diesem Ergebnis, die Zahlen wörtlich daraus. "
+                  if neu else "Für diese Nachricht war nichts auszuführen. Antworte neu, ohne über fehlende Werkzeuge zu reden. ")
+               + "Erwähne diesen Hinweis nicht und rechtfertige dich nicht.")
+    try:
+        ersatz = kg.antwort(msgs + [{"role": "assistant", "content": antwort}, {"role": "user", "content": hinweis}], denken=False).strip()
+    except lifespace.LifespaceError:
+        ersatz = ""
+    return ersatz if ersatz and not KEIN_LAUF.search(ersatz) else ("Gerade ausgeführt: " + neu[-1].partition(" → ")[2][:600] if neu else antwort)
 
 
 # Angekündigte statt ausgeführte Handlungen („Ich hole mir jetzt ein Bild …“, „[Bild: … wird geladen]“)
@@ -3248,7 +3497,7 @@ def rueckmeldung(z: dict, erreicht: bool, schon_gebeten: bool = False):
         verlauf_merken([{"role": "assistant", "content": text[:VERLAUF_TEXT]}])
 
 
-ZIEL_AKTIONEN = ("suchen", "lesen", "erinnern", "merken", "faehigkeit", "bild_suchen", "bild_ansehen", "kamera_foto",
+ZIEL_AKTIONEN = ("suchen", "lesen", "erinnern", "merken", "faehigkeit", "code_ausfuehren", "bild_suchen", "bild_ansehen", "kamera_foto",
                  "kamera_analyse", "sprechen",
                  "faehigkeit_lernen", "paket_installieren", "skript_anlegen", "geist_fragen", "geist_wissen",
                  "wissen_uebernehmen", "fertig")

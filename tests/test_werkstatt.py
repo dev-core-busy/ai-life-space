@@ -70,6 +70,30 @@ def test_befehle_sehen_nur_den_eigenen_ordner(ext):
         w.ausfuehren("true")
 
 
+def test_geist_fuehrt_im_gespraech_code_aus(ext, monkeypatch):
+    from tests.test_ziele import lade
+    g = lade("geist")
+    assert "Echte Ausgabe:\n9 von 9" in g.werkzeug("code_ausfuehren", "print('9 von', 3 * 3)")
+    assert "42" in g.werkzeug("code_ausfuehren", {"code": "```python\nprint(6 * 7)\n```"})
+    # eine Aufgabe in Worten: Das Modell schreibt den Code, ein Fehler geht samt Ausgabe zurück, bis es läuft
+    gesehen, texte = [], iter(["```python\nprint(1 / 0)\n```", "```python\nprint('8 von 9 bestanden')\n```"])
+    monkeypatch.setattr(g.kg, "antwort", lambda msgs, **k: gesehen.append(msgs[-1]["content"]) or next(texte))
+    assert g.werkzeug("code_ausfuehren", "Teste neun Go-Fälle").endswith("8 von 9 bestanden")
+    assert "Teste neun Go-Fälle" in gesehen[0] and "ZeroDivisionError" in gesehen[1]
+    monkeypatch.setattr(g.kg, "antwort", lambda msgs, **k: "```python\nprint(1 / 0)\n```")
+    kaputt = g.werkzeug("code_ausfuehren", "print(1 / 0)")
+    assert kaputt.startswith("Fehler: der Code endete mit Code 1") and "ZeroDivisionError" in kaputt
+    probe = g.werkzeug("code_ausfuehren", "import lifespace\nlifespace.memory.set('code_probe', 1, geteilt=True)\nprint('ok')")
+    assert "Nur geprobt" in probe and lifespace.memory.get("code_probe", None, geteilt=True) is None
+    monkeypatch.setattr(g.kg, "antwort", lambda msgs, **k: "")
+    assert "nichts gelaufen" in g.werkzeug("code_ausfuehren", "Teste neun Go-Fälle")
+    assert g.ist_python("import os\nprint(1)") and not g.ist_python("Python-Selbsttest für 9x9. Das Programm soll:\nimport re nutzen")
+    lang = g.werkzeug("code_ausfuehren", "print('Fall 1 ROT')\nprint('x' * 9000)\nprint('8 von 9')")
+    assert "Fall 1 ROT" in lang and lang.endswith("8 von 9") and len(lang) < g.PROTOKOLL_CODE
+    assert g.werkzeug("code_ausfuehren", "").startswith("Fehler: keine Aufgabe")
+    assert not ext.controller.werkstatt.raeume
+
+
 @pytest.mark.skipif(not _user_mode_available(), reason="Skript-Benutzer nur im Container eingerichtet")
 def test_mit_eigenem_skript_benutzer(make_config, controller_factory, monkeypatch, shared_data_dir):
     """So laufen die echten Systeme: Dateien aus der Werkstatt gehören dem Skript-Benutzer, der Controller muss sie trotzdem

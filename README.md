@@ -152,6 +152,9 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
 - **Keine unnötigen Fragen (0.12.10):** Eine Hilfe-Bitte nennt den wirklichen Grund und kommt je Aufgabe nur einmal. Sind Freigaben abgeschaltet, bittet
   der Geist auch bei Aufgaben und im Verbund niemanden um Erlaubnis. Derselbe Auftrag setzt ein kürzlich gescheitertes Ziel fort, doppelte
   Aufträge werden zusammengelegt.
+- **Ausführen statt ankündigen (0.12.13):** Im Gespräch, im Unterricht, mit der Vertretung, im Verbund und in Zielen kann der Geist
+  Python-Code sofort ausführen (Wegwerf-Sandbox, nach außen nur Trockenlauf) und seine Fähigkeiten benutzen; genannt wird die
+  wirkliche Ausgabe. Behauptet er trotzdem, nichts ausführen zu können, muss er es erst tun und dann neu antworten.
 - **Der Dialog gehört Mensch und Geist (0.12.11):** Skripte und Fähigkeiten können dort nichts mehr hineinschreiben, der Controller lehnt es
   ab. Meldungen zu Aufträgen nennen die Bitte in den Worten des Menschen, ohne Funktions- und Skriptnamen.
 - **Kein Stillstand bei freiem Kontingent (0.12.11):** Wie erschöpft das LLM-Kontingent ist, misst der Controller an den eingestellten Grenzen;
@@ -257,6 +260,7 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
 - **CPU-Auslastung im Dashboard (0.11.68):** Statt der Netzlaufwerk-Kachel zeigt das Dashboard die CPU der letzten
   30 Minuten: gesamt, davon die Skripte des Geistes, und wie viel Zeit der Geist auf das Sprachmodell wartet („denkt“ –
   das rechnet der LLM-Server, nicht dieser Rechner). Gemessen alle 15 s, nur im Arbeitsspeicher.
+  Seit 0.12.13 nennt „am meisten“ auch Hilfsprozesse des Controllers wie die Innensicht, die höchstens die Hälfte der Kerne nutzt.
 - **Ortszeit und Skript-Limits (0.11.67):** Der Container läuft in UTC; jetzt gilt überall die Zeitzone, die der Browser
   meldet – in Logs, Prompts, Stundenregeln und in jeder Sandbox. Die Grenzen für Skripte (Arbeitsspeicher, Rechenzeit,
   Prozesse, Dateigröße, Priorität und die Höchstzahl selbst entwickelter Skripte) sind einstellbar unter

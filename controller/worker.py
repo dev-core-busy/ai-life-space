@@ -12,6 +12,7 @@ import json
 import logging
 import sys
 import time
+import weakref
 
 from . import ROOT
 
@@ -22,6 +23,14 @@ class WorkerFehler(Exception):
     pass
 
 
+ALLE: weakref.WeakSet = weakref.WeakSet()      # für die CPU-Anzeige: Welche Hilfsprozesse gibt es?
+
+
+def laufende() -> dict[int, str]:
+    """PID → Name der laufenden Hilfsprozesse (Innensicht, Spracherkennung, Bildanalyse …)."""
+    return {w._proc.pid: w.name for w in list(ALLE) if w.laeuft}
+
+
 class Worker:
     def __init__(self, modul: str, args: list[str], *, leerlauf_s: float = 600, timeout_s: float = 120,
                  name: str = "", python: str | None = None):
@@ -29,6 +38,7 @@ class Worker:
         self.python = python                  # eigene Umgebung (z. B. Innensicht mit torch), sonst die des Controllers
         self.leerlauf_s, self.timeout_s = leerlauf_s, timeout_s
         self.name = name or modul
+        ALLE.add(self)
         self._proc: asyncio.subprocess.Process | None = None
         self._lock = asyncio.Lock()
         self._zuletzt = 0.0

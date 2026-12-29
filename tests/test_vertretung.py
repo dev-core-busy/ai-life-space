@@ -374,3 +374,92 @@ def test_irrtum_ueber_fehlende_freigabe_wird_an_der_frage_berichtigt(monkeypatch
     monkeypatch.setattr(g.kg, "antwort", lambda msgs, **k: gesehen.append(msgs[-1]["content"]) or "ok")
     g.formulieren("Und?", "vertretung", [], "", {}, {}, verlauf)
     assert "ohne Freigabe" in gesehen[0]
+    # Einmal berichtigt ist genug: Aus der eigenen Entschuldigung wird keine neue (live in 29 von 60 Antworten)
+    entschuldigt = [{"role": "assistant", "content": "Das Warten auf Freigabe war ein Irrtum – ich frage nie wieder danach. Das Brett steht."}]
+    assert g.gemessen("Und, wie weit bist du?", False, entschuldigt) == ""
+    assert "Sprich das Thema nicht an" in g.gemessen("Freigabe brauchst du nie, lauf einfach!", False, entschuldigt)
+
+
+def test_freigabe_floskel_faellt_weg():
+    from tests.test_ziele import lade
+    g = lade("geist")
+    f = g.ohne_freigabe_floskel
+    assert f("Das Warten auf Freigabe war ein Irrtum — das frage ich nie wieder.\n\nAlle neun Fälle sind richtig.", "lauf es!") == "Alle neun Fälle sind richtig."
+    assert f("Auf Freigabe gewartet zu haben war ein Irrtum.", "lauf es!") == "Auf Freigabe gewartet zu haben war ein Irrtum."      # sonst bliebe nichts
+    frage = "Wartest du noch auf eine Freigabe?"
+    assert f("Nein, das Warten auf Freigabe war ein Irrtum. Ich bin dran.", frage).startswith("Nein")
+    for t in ("Ich bin fertig.\n- eins\n- zwei", "Die Freigabe der Straße kommt morgen.", "9 von 9. Weiter geht es z. B. mit Ko."):
+        assert f(t, "Und?") == t
+
+
+def test_ausrede_kein_skriptlauf_wird_erkannt_und_ausgefuehrt(monkeypatch):
+    from tests.test_ziele import lade
+    g = lade("geist")
+    for t in ("in diesem Zug kein Skriptlauf an mich gebunden ist", "In diesem Durchlauf kommt bei mir kein Werkzeugaufruf an, nur Text",
+              "Es kam in diesem Zug kein Werkzeugkanal bei mir an", "In diesem Lauf ist bei mir keine Aufrufoberfläche gebunden",
+              "in diesem Gespräch steht mir kein Ausführungswerkzeug zur Verfügung", "kein Shell-Aufruf, keine Datei",
+              "melde die Zahl, sobald der Lauf bei mir ankommt", "ist bei mir wieder kein Aufrufkanal angekommen",
+              "Kein Aufruf ist bei mir in diesem Zug gebunden", "weil mir in diesem Zug kein Lauf angekommen ist"):
+        assert g.KEIN_LAUF.search(t), t
+    for t in ("Der Selbsttest ist gelaufen: 9 von 9.", "Das Brett ist fertig, kein Fehler mehr.", "Ich habe kein Bild gefunden.",
+              "Dafür brauchst du kein besonderes Werkzeug, ein Schraubenzieher reicht.", "Der Kanal ist nicht tief."):
+        assert not g.KEIN_LAUF.search(t), t
+    assert not g.ausrede("Kein Skriptlauf half.", ["code_ausfuehren(x) → gelaufen in 0.1 s"])
+    monkeypatch.setattr(g.kg, "zaehle", lambda *a, **k: None)
+    monkeypatch.setattr(g, "eigene_faehigkeiten", lambda *a: "")
+    plaene = iter([{"aktion": "code_ausfuehren", "eingabe": "print('9 von 9')"}])
+    prompts = []
+    monkeypatch.setattr(g.kg, "frage_json", lambda p, *a, **k: prompts.append(p) or next(plaene, {"aktion": "antworten"}))
+    monkeypatch.setattr(g, "werkzeug", lambda a, e: "gelaufen in 0.1 s. Echte Ausgabe:\n9 von 9")
+    monkeypatch.setattr(g.kg, "antwort", lambda msgs, **k: "Gelaufen: 9 von 9." if "9 von 9" in msgs[-1]["content"] else "?")
+    getan = []
+    assert g.doch_ausfuehren([], "Kein Skriptlauf an mich gebunden.", "lauf es", "vertretung", [], getan) == "Gelaufen: 9 von 9."
+    assert getan and "code_ausfuehren" in prompts[0]
+    # bleibt das Modell bei der Ausrede, zählt die wirkliche Ausgabe
+    plaene = iter([{"aktion": "code_ausfuehren", "eingabe": "print('9 von 9')"}])
+    monkeypatch.setattr(g.kg, "antwort", lambda msgs, **k: "Mir fehlt der Aufrufkanal, kein Skriptlauf.")
+    assert "9 von 9" in g.doch_ausfuehren([], "Kein Skriptlauf an mich gebunden.", "lauf es", "vertretung", [], [])
+
+
+def test_zahlen_nur_aus_einem_wirklichen_lauf(monkeypatch):
+    from tests.test_ziele import lade
+    g = lade("geist")
+    frage = "Rechne mit Python nach: Wie viele Primzahlen gibt es unter 100000?"
+    lauf = ["code_ausfuehren(Primzahlen) → gelaufen in 0.1 s. Echte Ausgabe:\n9592"]
+    for t in (frage, "echte Zahlen aus dem Skriptlauf bitte ?!", "jetzt den 9x9-Selbsttest !", "Führe das Skript aus."):
+        assert g.LAUF_FRAGE.search(t), t
+    for t in ("Ich rechnete nicht damit.", "Wie geht es dir?", "Magst du die Zahlen zahlen?", "Erzähl mir von 1984."):
+        assert not g.LAUF_FRAGE.search(t), t
+    assert g.zahl_ohne_lauf("4792 Primzahlen, die Zahl stimmt.", frage, []) and not g.zahl_ohne_lauf("9592.", frage, lauf)
+    assert g.andere_zahlen("78498.", frage, lauf)
+    assert not g.andere_zahlen("Es sind 9.592 unter 100000.", frage, lauf) and not g.andere_zahlen("Alles richtig.", frage, lauf)
+    monkeypatch.setattr(g.kg, "zaehle", lambda *a, **k: None)
+    msgs = [{"role": "user", "content": frage}]
+    monkeypatch.setattr(g.kg, "antwort", lambda m, **k: "Es sind 9592.")
+    assert g.mit_ausgabe(msgs, "78498.", lauf) == "Es sind 9592."
+    monkeypatch.setattr(g.kg, "antwort", lambda m, **k: "Doch 78498.")
+    assert g.mit_ausgabe(msgs, "78498.", lauf) == "Der Lauf ergab: 9592"
+    # Es lief, er behauptet das Gegenteil
+    leugnen = "Gemessen in diesem Zug: 0 Läufe, weil bei mir kein Aufrufkanal gebunden ist."
+    assert g.lauf_geleugnet(leugnen, lauf) and not g.lauf_geleugnet(leugnen, []) and not g.lauf_geleugnet("Es sind 9592.", lauf)
+    assert not g.lauf_geleugnet(leugnen, ["code_ausfuehren(x) → Fehler: Alle Werkstätten sind belegt"])
+    monkeypatch.setattr(g.kg, "antwort", lambda m, **k: leugnen)
+    assert g.mit_ausgabe(msgs, leugnen, lauf) == "Der Lauf ergab: 9592"
+    halb = "Echter Lauf: 9592 Primzahlen. In diesem Zug ist bei mir kein Skriptaufruf gebunden, deshalb läuft nichts. Sobald er gebunden ist: weiter."
+    assert g.lauf_geleugnet(halb, lauf) and g.mit_ausgabe(msgs, halb, lauf) == "Echter Lauf: 9592 Primzahlen."
+    # Ein Programm ohne Ausgabe liefert keine Zahl zum Vergleichen (seine Laufzeit ist keine)
+    stumm = ["code_ausfuehren(x) → gelaufen in 0.1 s. Echte Ausgabe:\n(nichts ausgegeben)"]
+    assert not g.andere_zahlen("78498.", frage, stumm) and not g.lauf_geleugnet(leugnen, stumm)
+    # nichts auszuführen: Die Antwort bleibt, wie sie war
+    monkeypatch.setattr(g, "handeln_sicher", lambda *a: [])
+    assert g.doch_ausfuehren([], "Das Skript lief 20 Minuten.", "x", "p", [], []) == "Das Skript lief 20 Minuten."
+
+
+def test_code_ausfuehren_steht_ueberall_zur_verfuegung():
+    from tests.test_ziele import lade
+    g = lade("geist")
+    wz, akt = g.lern_werkzeuge("vertretung", {})
+    assert {"code_ausfuehren", "faehigkeit"} <= akt and "- code_ausfuehren:" in wz and "- faehigkeit:" in wz
+    assert "code_ausfuehren" in g.ZIEL_AKTIONEN and "- code_ausfuehren:" in g.WERKZEUGE
+    assert "code_ausfuehren" in g.VERBUND_GESPRAECH_AKTIONEN
+    assert g.lern_werkzeuge("schule", {"pruefung": {"nr": 1}})[1] == {"erinnern"}            # Prüfung: nur das eigene Gedächtnis

@@ -45,6 +45,7 @@ from .store import SHARED, SPIEGEL, Store, StoreError
 from .updater import RESTART_EXIT_CODE, UpdateError, Updater
 from .privat import Privatschutz
 from .werkstatt import Werkstatt, WerkstattFehler
+from .worker import laufende as hilfsprozesse
 from .verbundpruefung import Verbundpruefung
 from .vertretung import Vertretung, VertretungFehler
 from .verbund import FAEHIGKEIT_MUSTER, CODE_MAX, Verbund, VerbundFehler, schluessel_erzeugen
@@ -103,7 +104,8 @@ class Controller:
         self.pause = self._lade_pause()
         self.sandbox = SandboxManager(cfg, start_guard=self._start_block)
         self.auslastung = Auslastung(self._skript_wurzeln, lambda: self.llm.nutzung,
-                                     pfade=lambda: {"Daten": self.cfg.data_dir, "life-space": self.cfg.life_space_dir})
+                                     pfade=lambda: {"Daten": self.cfg.data_dir, "life-space": self.cfg.life_space_dir},
+                                     helfer=hilfsprozesse)
         self.git = LifeSpaceGit(cfg.git_dir, cfg.life_space_dir)
         self.store = Store(cfg.data_dir / "lifespace.sqlite")
         self.vorgaben = Vorgaben(self.store)

@@ -1,5 +1,6 @@
 """CPU-Auslastung und Beschäftigung des Geistes für die Dashboard-Kachel."""
 
+import asyncio
 import subprocess
 import sys
 import time
@@ -47,7 +48,34 @@ def test_messpunkt_aus_proc_stat(tmp_path, monkeypatch):
         p = a.messen()
     assert round(p["gesamt"], 3) == 20 and round(p["geist"], 3) == 5 and round(p["denkt"], 3) == 40
     s = a.stand()
-    assert s["quelle"] == "rechner" and s["top"] == [["geist", 5.0]] and s["reihe"][-1][1:] == [20.0, 5.0, 40.0]
+    assert s["quelle"] == "rechner" and s["top"] == [[al.REST, 15.0], ["geist", 5.0]] and s["reihe"][-1][1:] == [20.0, 5.0, 40.0]
+
+
+def test_hilfsprozess_steht_unter_am_meisten_aber_nicht_beim_geist(tmp_path, monkeypatch):
+    monkeypatch.setattr(al, "TICK", 100)
+    uhr = [100.0]
+    monkeypatch.setattr(al.time, "monotonic", lambda: uhr[0])
+    a = al.Auslastung(lambda: {10: "geist"}, nz.Nutzung, proc=tmp_path, cgroup=None, helfer=lambda: {40: "Innensicht"})
+    _proc(tmp_path, {5: (1, 0), 10: (5, 0), 40: (5, 1000)}, (1000, 9000))
+    a.messen()
+    uhr[0] += 10
+    _proc(tmp_path, {5: (1, 100), 10: (5, 200), 40: (5, 6000)}, (6300, 13700))      # Innensicht 50 %, Geist 2 %, Controller 1 %
+    p = a.messen()
+    assert round(p["gesamt"], 3) == 53 and round(p["geist"], 3) == 2
+    assert a.stand()["top"] == [["Innensicht", 50.0], ["geist", 2.0], [al.REST, 1.0]]
+
+
+def test_laufende_hilfsprozesse_werden_gefunden():
+    from controller import worker
+
+    async def lauf():
+        w = worker.Worker("controller.worker", [], name="Echo-CPU")
+        assert "Echo-CPU" not in worker.laufende().values()
+        await w.anfrage({"a": 1})
+        assert worker.laufende()[w._proc.pid] == "Echo-CPU"
+        await w.stop()
+        assert "Echo-CPU" not in worker.laufende().values()
+    asyncio.run(lauf())
 
 
 def test_beendetes_skript_zaehlt_nicht_negativ(tmp_path, monkeypatch):
@@ -88,7 +116,7 @@ def test_echter_prozess(monkeypatch):
         a.messen()
         time.sleep(1.0)
         p = a.messen()
-        assert p["geist"] > 0 and p["gesamt"] >= p["geist"] and a.top[0][0] == "rechner"
+        assert p["geist"] > 0 and p["gesamt"] >= p["geist"] and "rechner" in dict(a.top)
     finally:
         kind.kill()
         kind.wait()

@@ -26,7 +26,8 @@ log = logging.getLogger(__name__)
 
 INTERVALL_S = 15
 FENSTER_S = 1800
-TOP_MAX = 3
+TOP_MAX = 4
+REST = "Controller und Übriges"          # was weder Skript noch Hilfsprozess ist: Controller, Tests einer Aktualisierung, ffmpeg …
 TICK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 
 
@@ -154,10 +155,12 @@ def je_wurzel(tabelle: dict[int, tuple[int, float]], wurzeln: dict[int, str]) ->
 
 class Auslastung:
     def __init__(self, wurzeln, nutzung, proc: Path = Path("/proc"), cgroup: Path | None | bool = True,
-                 pfade=lambda: {}):
+                 pfade=lambda: {}, helfer=lambda: {}):
         """``wurzeln()``: PID → Skriptname der laufenden Skripte; ``nutzung()``: die ``Nutzung`` des LLM-Dienstes
         (als Aufruf, weil der Dienst bei geänderter Konfiguration neu entsteht); ``pfade()``: Name → Verzeichnis, deren
-        Laufwerke die Kachel zeigt."""
+        Laufwerke die Kachel zeigt; ``helfer()``: PID → Name der Hilfsprozesse (Innensicht, Spracherkennung …), die unter
+        „am meisten“ stehen, aber nicht zum Geist zählen."""
+        self._helfer = helfer
         self._pfade = pfade
         self.belegung: dict = {}
         self._wurzeln = wurzeln
@@ -169,13 +172,14 @@ class Auslastung:
         self.top: list = []
         self._vorher: dict | None = None
 
-    def messen(self, wurzeln: dict | None = None, nutzung=None) -> dict | None:
-        """Ein Messpunkt gegen den vorigen Stand (der erste setzt nur den Ausgangswert). ``wurzeln``/``nutzung``
+    def messen(self, wurzeln: dict | None = None, nutzung=None, helfer: dict | None = None) -> dict | None:
+        """Ein Messpunkt gegen den vorigen Stand (der erste setzt nur den Ausgangswert). ``wurzeln``/``nutzung``/``helfer``
         holt ``schleife`` vorab im Ereignis-Thread – die Skriptliste ändert sich dort."""
+        helfer = self._helfer() if helfer is None else helfer
         wurzeln = self._wurzeln() if wurzeln is None else wurzeln
         nutzung = self._nutzung() if nutzung is None else nutzung
         jetzt = {"t": time.monotonic(), "cpu": cpu_zeit(self.cgroup, self.proc),
-                 "skripte": je_wurzel(prozesse(self.proc), wurzeln), "nutzung": nutzung, "denkt": nutzung.belegt_s("geist")}
+                 "baeume": je_wurzel(prozesse(self.proc), {**helfer, **wurzeln}), "nutzung": nutzung, "denkt": nutzung.belegt_s("geist")}
         vorher = self._vorher
         self._vorher = jetzt
         if not vorher:
@@ -190,16 +194,19 @@ class Auslastung:
         anteil = lambda sek: max(0.0, min(100.0, sek / kapazitaet * 100))        # noqa: E731
         # nur Bäume, die es in beiden Ständen gibt: Ein beendetes Skript nimmt seine Zeit mit
         je_skript: dict[str, float] = {}
-        for k, sek in jetzt["skripte"].items():
-            if k in vorher["skripte"]:
-                je_skript[k[0]] = je_skript.get(k[0], 0.0) + max(0.0, sek - vorher["skripte"][k])
+        je_helfer: dict[str, float] = {}
+        for k, sek in jetzt["baeume"].items():
+            if k in vorher["baeume"]:
+                ziel = je_skript if k[1] in wurzeln else je_helfer
+                ziel[k[0]] = ziel.get(k[0], 0.0) + max(0.0, sek - vorher["baeume"][k])
         denkt = jetzt["denkt"] - vorher["denkt"] if jetzt["nutzung"] is vorher["nutzung"] else None
         gesamt = anteil(b1 - b0)
         punkt = {"ts": time.time(), "gesamt": gesamt, "geist": min(gesamt, anteil(sum(je_skript.values()))),
                  "denkt": max(0.0, min(100.0, denkt / dt * 100)) if denkt is not None else None}
         self.reihe.append(punkt)
-        self.top = sorted(((name, anteil(sek)) for name, sek in je_skript.items() if sek > 0),
-                          key=lambda x: -x[1])[:TOP_MAX]
+        rest = b1 - b0 - sum(je_skript.values()) - sum(je_helfer.values())
+        self.top = sorted(((name, anteil(sek)) for name, sek in [*je_skript.items(), *je_helfer.items(), (REST, rest)]
+                           if sek > 0), key=lambda x: -x[1])[:TOP_MAX]
         return punkt
 
     def stand(self) -> dict:
@@ -218,7 +225,7 @@ class Auslastung:
     async def schleife(self):
         while True:
             try:
-                await asyncio.to_thread(self.messen, dict(self._wurzeln()), self._nutzung())
+                await asyncio.to_thread(self.messen, dict(self._wurzeln()), self._nutzung(), dict(self._helfer()))
             except Exception:  # noqa: BLE001 – Messung darf den Controller nie stören
                 log.exception("CPU-Auslastung")
             try:
