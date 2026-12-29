@@ -11,6 +11,9 @@ genau dort weiter; fällt er ganz aus, bleibt sein Wissen hier erhalten.
 * Quelltext ist hier nur Text. Ausgeführt wird eine fremde Fähigkeit erst nach der Übernahme (Test und Sandbox wie bei eigenen).
 * Beim Partner Archiviertes kommt auch hier ins Archiv. Verliert er seine Datenbank, bleibt die Kopie stehen.
 * Die Anordnung der Weboberfläche (Kacheln, Breite) gilt im ganzen Verbund: Die jüngere wird übernommen.
+* Was der Mensch an den Nachrichten seiner Vertretung bestätigt oder berichtigt hat, reist neben der Änderungsliste mit
+  (``erfahrung``): Der Fragende nennt die Prüfsumme seiner Kopie, geschickt wird nur Abweichendes. In der Liste ginge es an
+  einem Partner mit älterer Version für immer vorbei, und Skripte könnten es lesen.
 * Gesichter und Stimme kennen kein Archiv: Was der Mensch an einer Stelle löscht, verschwindet im ganzen Verbund
   (``geloescht:gesicht:<id>`` sagt es den anderen – auch wenn sie das Gesicht schon selbst gesehen haben).
 """
@@ -136,9 +139,11 @@ def geprueft(key, wert) -> dict | None:
 
 class Abgleich:
     def __init__(self, store: Store, faehigkeiten: Callable[[], dict[str, dict]], messen: Callable[[str, float, dict], None],
-                 stimme: Callable[[], dict | None] = lambda: None, anordnung: oberflaeche.Anordnung | None = None):
+                 stimme: Callable[[], dict | None] = lambda: None, anordnung: oberflaeche.Anordnung | None = None,
+                 vertretung=None):
         self.store, self.faehigkeiten, self.messen, self.stimme = store, faehigkeiten, messen, stimme
         self.anordnung = anordnung
+        self.vertretung = vertretung                 # erfahrung(), erfahrung_von(partner), erfahrung_uebernehmen(partner, wert)
         self._nachschlagen: dict[str, dict] = {}     # Fähigkeiten und Stimmprofil beim letzten Erfassen
         self._partner_hat: dict[str, dict] = {}      # Partner (klein) → bis wohin er meine Änderungen kennt
         self._seit: dict[str, float] = {}            # Partner (klein) → wieder erreichbar seit
@@ -179,8 +184,11 @@ class Abgleich:
 
     async def paket(self, partner: str, daten: dict) -> dict:
         seit = daten.get("seit")
-        return await asyncio.to_thread(self._paket, partner.lower(), str(daten.get("feed") or ""),
-                                       seit if isinstance(seit, int) and not isinstance(seit, bool) else 0)
+        erg = await asyncio.to_thread(self._paket, partner.lower(), str(daten.get("feed") or ""),
+                                      seit if isinstance(seit, int) and not isinstance(seit, bool) else 0)
+        if self.vertretung and "erfahrung" in daten and summe(eigene := self.vertretung.erfahrung()) != daten["erfahrung"]:
+            erg["erfahrung"] = eigene
+        return erg
 
     # -- Was der Partner weiß (holt ab) ----------------------------------------
     def erreichbar(self, partner: str, ja: bool):
@@ -203,8 +211,11 @@ class Abgleich:
             erst = not vorher["abgeglichen"]
             ausfall = bool(vorher["abgeglichen"]) and time.time() - vorher["abgeglichen"] > RECHTZEITIG_S
             dauern: list[float] = []
-            for _ in range(PAKETE_MAX):
-                erg = await anfrage({"feed": z["feed"], "seit": z["nr"]})
+            for runde in range(PAKETE_MAX):
+                kopie = {"erfahrung": summe(self.vertretung.erfahrung_von(partner))} if self.vertretung and not runde else {}
+                erg = await anfrage({"feed": z["feed"], "seit": z["nr"], **kopie})
+                if kopie and "erfahrung" in erg and self.vertretung.erfahrung_uebernehmen(partner, erg["erfahrung"]):
+                    log.info("Verbund: Erfahrung der Vertretung von %s übernommen", partner)
                 liste, bis, feed = erg.get("eintraege"), erg.get("bis"), str(erg.get("feed") or "")
                 if not isinstance(liste, list) or not isinstance(bis, int) or not feed:
                     raise ValueError("unverständliche Antwort beim Abgleich")

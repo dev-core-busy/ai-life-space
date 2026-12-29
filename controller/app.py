@@ -170,7 +170,7 @@ class Controller:
         self.anmeldung = Anmeldung(cfg.data_dir)
         self.anordnung = Anordnung(cfg.data_dir)
         self.abgleich = Abgleich(self.store, self._faehigkeiten_mit_code, self.messung.notieren, self.hardware.sprecher.eigenes,
-                                 anordnung=self.anordnung)
+                                 anordnung=self.anordnung, vertretung=self.vertretung)
         self.internet.privat = Privatschutz(self._bekannte_menschen, lambda: settings.geheime_werte(self.cfg),
                                             lambda: (self.store.mem_stand(("person:", "gesicht:")), self.cfg.name, tuple(self.cfg.verbund.partner)))
         self.verbund = Verbund(cfg, self.store, lambda t, d: self.events.publish(t, d, von="controller"),
@@ -2308,7 +2308,7 @@ class Controller:
 
     async def _a_vertretung_setzen(self, ctx, params):
         """Nur der Mensch: ``frage`` + ``text`` beantwortet eine offene Frage (geht als seine Nachricht an den Geist; leerer Text
-        verwirft sie), ``sitzung`` + ``ts`` + ``so`` berichtigt eine Nachricht der Vertretung (leer: passte zu mir)."""
+        verwirft sie), ``sitzung`` + ``ts`` + ``so`` berichtigt eine Nachricht der Vertretung (leer: nimmt die Berichtigung zurück)."""
         try:
             if params.get("frage"):
                 r = await self.vertretung.frage_beantworten(str(params["frage"]), params.get("text"))

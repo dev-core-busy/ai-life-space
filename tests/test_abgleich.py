@@ -113,6 +113,34 @@ def test_alle_wissensarten_kommen_an_und_sind_abrufbar(paar):
     assert aris.holen("KYMA")["neu"] == 0 and aris.kopie("KYMA") == []
 
 
+def test_erfahrung_der_vertretung_reist_mit(paar):
+    kyma, aris, _ = paar
+
+    class Vertretung:
+        def __init__(self, passt):
+            self.eigene, self.von, self.mal = {"passt": passt, "korrekturen": []}, {}, 0
+
+        def erfahrung(self):
+            return self.eigene
+
+        def erfahrung_von(self, partner):
+            return self.von.get(partner.lower())
+
+        def erfahrung_uebernehmen(self, partner, wert):
+            self.von[partner.lower()], self.mal = wert, self.mal + 1
+            return True
+    aris.abgleich.vertretung = Vertretung([])
+    aris.holen("KYMA")                                                          # der Partner kennt das noch nicht (ältere Version)
+    assert aris.abgleich.vertretung.von == {}
+    kyma.abgleich.vertretung = Vertretung([{"ts": 1.5, "lage": "Brett fertig", "text": "Zeig mal."}])
+    aris.holen("KYMA")                                                          # nach seiner Aktualisierung kommt es von selbst nach
+    aris.holen("KYMA")
+    assert aris.abgleich.vertretung.von["kyma"] == kyma.abgleich.vertretung.eigene and aris.abgleich.vertretung.mal == 1
+    kyma.abgleich.vertretung.eigene = {"passt": [], "korrekturen": []}
+    aris.holen("KYMA")
+    assert aris.abgleich.vertretung.von["kyma"]["passt"] == [] and not aris.kopie("KYMA")      # nichts davon im Gedächtnis der Skripte
+
+
 def test_gesichter_und_stimme_gelten_im_ganzen_verbund(paar):
     kyma, aris, _ = paar
     fuelle(aris)

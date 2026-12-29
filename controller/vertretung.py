@@ -15,6 +15,10 @@ eine Rolle des einen aktiven LLM, geführt vom CONTROLLER, gebildet nach den wir
 * Treue: An zurückgehaltenen Nachrichten (jede fünfte, sie stehen in keinem Prompt) sagt sie mit Wahrscheinlichkeiten voraus,
   wie er reagiert hat. Gemessen wird gegen die Grundrate – ob sie ihn wirklich trifft, ist damit keine Behauptung.
 
+* Erfahrung: Ihre Nachrichten gelten als passend, ohne dass der Mensch es bestätigen muss (0.12.12); berichtigen kann er sie weiter.
+  Was er früher ausdrücklich bestätigt oder berichtigt hat, bekommen die Vertretungen im Verbund (``erfahrung``). Vorbild sind
+  nur diese Urteile von ihm, nie Nachrichten ohne Urteil: Sonst ahmte sie mit der Zeit nur noch sich selbst nach.
+
 Grenzen: Sie gibt sich nie als der Mensch aus, entscheidet keine Freigaben, legt keine Vorgaben fest und steht nicht im
 Dialog. Gespräche mit ihr zählen für Entwicklungsstufen nur getrennt und „vorläufig“ (``entwicklung.py``). Der Mensch hat
 immer Vorrang: Ist er da, beginnt nichts und Laufendes endet. Verlauf in der Tabelle ``erziehung``, alles Übrige in
@@ -66,6 +70,8 @@ TREUE_JE_LAUF, TREUE_ABSTAND_S, TREUE_FENSTER, TREUE_MIN = 10, 24 * 3600, 60, 30
 LAGE_ANTEIL = 1 / 3                     # so viel zählt ihre Einschätzung der Lage, der Rest ist seine Grundrate (an 161 Reaktionen gemessen)
 TREUE_VORSPRUNG = 0.05                  # um so viel (anteilig) kleiner als bei der Grundrate muss ihr Fehler sein, sonst nicht verlässlich
 SITZUNGEN_MERKEN, FRAGEN_MAX, KORREKTUREN_MAX, ERLEDIGT_MERKEN = 100, 20, 50, 300
+PASST_MAX = 60                          # so viele von ihm bestätigte Nachrichten merkt sie sich (und gibt sie im Verbund weiter)
+PASST_ZEIGEN, PASST_GENUG = 5, 10       # je Lage im Prompt; mit so vielen eigenen braucht sie die der Partner nicht
 AUFGABEN_PRO_TAG = 2
 REAKTIONEN = ("zufrieden", "unzufrieden", "sachlich")
 
@@ -214,6 +220,18 @@ def handbuch_aus(antwort, alle: list[dict]) -> dict | None:
     return {"stil": str(antwort.get("stil") or "").strip()[:600], "regeln": regeln[:REGELN_MAX], "anliegen": anliegen[:8]}
 
 
+def erfahrung_geprueft(wert) -> dict | None:
+    """Erfahrung eines Partners in verlässlicher Form (kommt über die Leitung)."""
+    if not isinstance(wert, dict):
+        return None
+
+    def liste(name: str, felder: tuple, n: int) -> list[dict]:
+        roh = wert.get(name) if isinstance(wert.get(name), list) else []
+        return [{**{f: x[f][:600] for f in felder}, "ts": min(_zahl(x.get("ts")), time.time())} for x in roh[-n:]
+                if isinstance(x, dict) and all(isinstance(x.get(f), str) and x[f].strip() for f in felder)]
+    return {"passt": liste("passt", ("lage", "text"), PASST_MAX), "korrekturen": liste("korrekturen", ("lage", "statt", "so"), KORREKTUREN_MAX)}
+
+
 class Vertretung:
     def __init__(self, store: Store, publish: Callable[[str, dict], Awaitable], llm, data_dir: Path, *, aktiv: Callable[[], bool],
                  sitzungen_pro_tag: Callable[[], int], mensch_da: Callable[[], bool], ist_pausiert: Callable[[], bool],
@@ -232,6 +250,7 @@ class Vertretung:
             self.z = z if isinstance(z, dict) else {}
         except (OSError, ValueError):
             self.z = {}
+        self._bestaetigtes_sammeln()
 
     # -- Zustand -------------------------------------------------------------
     def _speichern(self):
@@ -247,6 +266,47 @@ class Vertretung:
 
     def nachrichten(self) -> list[dict]:
         return nachrichten(self.store.dialog())
+
+    # -- Erfahrung: was der Mensch bestätigt oder berichtigt hat ---------------
+    def _bestaetigtes_sammeln(self):
+        """Einmalig: Bis 0.12.11 bestätigte er einzeln, gemerkt wurde nur der Zeitpunkt. Jetzt zählt der Wortlaut."""
+        zeiten = {b.get("ts") for b in self._liste("bewertet") if isinstance(b, dict) and not b.get("so")}
+        if "passt" in self.z or not zeiten:
+            return
+        passt = []
+        for s in self._liste("sitzungen"):
+            n = self.store.erziehung_nachrichten(str(s.get("id"))) if isinstance(s, dict) else []
+            passt += [{"ts": x["ts"], "lage": n[i - 1]["text"][-400:] if i else "(Beginn des Gesprächs)", "text": x["text"][:400]}
+                      for i, x in enumerate(n) if x["rolle"] == VON and x["ts"] in zeiten]
+        self.z["passt"] = sorted(passt, key=lambda x: x["ts"])[-PASST_MAX:]
+        self._speichern()
+
+    def erfahrung(self) -> dict:
+        """Für die Vertretungen der Partner – nur Eigenes, nie von einem Partner Übernommenes (sonst ginge es im Kreis)."""
+        return {"passt": self._liste("passt")[-PASST_MAX:], "korrekturen": self._liste("korrekturen")[-KORREKTUREN_MAX:]}
+
+    def _partner(self) -> dict:
+        return self.z["partner"] if isinstance(self.z.get("partner"), dict) else {}
+
+    def erfahrung_von(self, partner: str) -> dict | None:
+        return self._partner().get(partner.lower())
+
+    def erfahrung_uebernehmen(self, partner: str, wert) -> bool:
+        if (neu := erfahrung_geprueft(wert)) is None or neu == self.erfahrung_von(partner):
+            return False
+        self.z["partner"] = {**self._partner(), partner.lower(): neu}
+        self._speichern()
+        return True
+
+    def _vorbilder(self) -> list[dict]:
+        """Von ihm bestätigte Nachrichten der Partner – nur solange sie selbst kaum welche hat."""
+        if len(self._liste("passt")) >= PASST_GENUG:
+            return []
+        return [{"davor": x["lage"], "text": x["text"], "beginn": x["lage"].startswith("(Beginn")} for p in self._partner().values() for x in p["passt"]]
+
+    def _berichtigungen(self) -> list[dict]:
+        alle = [x for x in self._liste("korrekturen") if isinstance(x, dict)] + [x for p in self._partner().values() for x in p["korrekturen"]]
+        return sorted(alle, key=lambda x: _zahl(x.get("ts")))
 
     def heute(self, jetzt: float) -> int:
         tag = time.strftime("%Y-%m-%d", time.localtime(jetzt))
@@ -369,10 +429,13 @@ class Vertretung:
         if h:
             teile.append(f"SO SCHREIBT ER: {h.get('stil')}\n" + "\n".join(f"- {r['lage']}: {r['so']} (z. B. „{r['beispiel']}“)" for r in h.get("regeln") or [])
                          + ("\nWas ihm wichtig ist: " + "; ".join(h.get("anliegen") or []) if h.get("anliegen") else ""))
-        k = [x for x in self._liste("korrekturen") if isinstance(x, dict)][-8:]
+        k = self._berichtigungen()[-8:]
         if k:
             teile.append("SEINE BERICHTIGUNGEN AN DIR (gehen allem anderen vor):\n" + "\n".join(
                 f"- Der Geist sagte: „{str(x.get('lage'))[:200]}“. Du schriebst: „{str(x.get('statt'))[:200]}“. Er hätte geschrieben: „{str(x.get('so'))[:300]}“" for x in k))
+        if vorbilder := self._vorbilder():
+            teile.append("SO HAST DU IHN SCHON GUT GETROFFEN (von ihm bestätigt; Ton übernehmen, nicht den Inhalt):\n" + "\n".join(
+                f"- Geist: „{m['davor'][:200]}“ → du: „{m['text'][:300]}“" for m in aehnliche(vorbilder, lage, PASST_ZEIGEN, beginn)))
         personen = [p for _, p in self.store.mem_eintraege(SHARED, "person:") if isinstance(p, dict) and isinstance(p.get("notizen"), list)]
         if personen:
             p = max(personen, key=lambda p: (_zahl(p.get("letzte_interaktion")), len(p["notizen"])))
@@ -649,15 +712,16 @@ class Vertretung:
         return {"frage": f["frage"], "text": f"Zu „{f['frage'][:300]}“: {text[:2000]}" if text else ""}
 
     def berichtigen(self, sitzung: str, ts: float, so: str) -> dict:
-        """„So hätte ich es gesagt“ – oder leer: Diese Nachricht passte zu mir."""
+        """„So hätte ich es gesagt“ – oder leer: Berichtigung zurücknehmen. Ohne Berichtigung gilt jede Nachricht als passend."""
         n = self.store.erziehung_nachrichten(sitzung)
         i = next((i for i, x in enumerate(n) if x["rolle"] == VON and abs(x["ts"] - _zahl(ts)) < 0.001), None)
         if i is None:
             raise VertretungFehler("Diese Nachricht gibt es nicht")
         so = str(so or "").strip()[:600]
-        self.z["bewertet"] = [b for b in self._liste("bewertet") if b.get("ts") != n[i]["ts"]][-300:] + [{"ts": n[i]["ts"], "so": so}]
+        self.z["bewertet"] = [b for b in self._liste("bewertet") if b.get("ts") != n[i]["ts"]][-300:] + ([{"ts": n[i]["ts"], "so": so}] if so else [])
         self.z["korrekturen"] = [k for k in self._liste("korrekturen") if k.get("ts") != n[i]["ts"]]
         if so:
+            self.z["passt"] = [x for x in self._liste("passt") if x.get("ts") != n[i]["ts"]]
             self.z["korrekturen"] = (self.z["korrekturen"] + [{"ts": n[i]["ts"], "lage": n[i - 1]["text"][-400:] if i else "(Beginn des Gesprächs)",
                                                               "statt": n[i]["text"][:400], "so": so}])[-KORREKTUREN_MAX:]
         self._speichern()
@@ -673,6 +737,7 @@ class Vertretung:
         return {"status": {"aktiv": bool(self.aktiv()), "laeuft": self.laeuft, "heute": self.heute(jetzt), "pro_tag": self.sitzungen_pro_tag(),
                            "warum_nicht": self.grund_gegen_sitzung(jetzt), "fehler": self.fehler},
                 "treue": self.treue(), "handbuch": h, "profil": profil(self._bekannt(), self._reaktionen()), "fragen": list(reversed(self._liste("fragen"))), "korrekturen": len(self._liste("korrekturen")),
+                "erfahrung": {"eigene": len(self._liste("passt")), "partner": {n: len(p["passt"]) + len(p["korrekturen"]) for n, p in self._partner().items()}},
                 "sitzungen": [{**{k: v for k, v in s.items() if k != "anlass"},
                                "nachrichten": [{**x, "bewertet": bewertet.get(x["ts"])} for x in self.store.erziehung_nachrichten(str(s.get("id")))]}
                               for s in reversed(self._liste("sitzungen")[-n:])]}

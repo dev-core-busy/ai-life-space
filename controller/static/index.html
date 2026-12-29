@@ -596,6 +596,7 @@ Offen: was auf dich oder auf eine Fortsetzung wartet. Ein Klick auf eine Zeile �
       <div id="g-vtr-profil" style="margin-top:6px"></div>
       <div id="g-vtr-handbuch" style="margin-top:6px"></div>
       <h3 style="margin-top:14px">Gespräche</h3>
+      <div class="muted">Was sie sagt, gilt als passend – bestätigen musst du nichts. Nur wenn etwas nicht nach dir klingt, sag ihr, wie du es gesagt hättest.</div>
       <div id="g-vtr" style="margin-top:8px"></div>
     </div>
     <div class="panel" id="p-erziehung" data-menue="Erziehung">
@@ -3911,6 +3912,8 @@ function vertretungZeigen(v) {
   const pf = v?.profil || {}, re = pf.reaktionen || {};
   $("#g-vtr-profil").innerHTML = Number(pf.anzahl) ? `Danach richtet sie sich: Die Hälfte deiner Nachrichten hat höchstens ${esc(pf.mitte)} Wörter, neun von zehn höchstens ${esc(pf.lang)}.
       ${typeof re.zufrieden === "number" ? `Du reagierst zu ${pz(re.sachlich)} sachlich, zu ${pz(re.unzufrieden)} mit Widerspruch und zu ${pz(re.zufrieden)} mit Zustimmung.` : ""}` : "";
+  const er = Object.entries(v?.erfahrung?.partner || {}).filter(([, n]) => Number(n));
+  if (er.length) $("#g-vtr-profil").innerHTML += `<div class="muted">Aus dem Verbund kennt sie außerdem deine Urteile über Nachrichten der dortigen Vertretung: ${er.map(([p, n]) => `${esc(p.toUpperCase())} ${esc(n)}`).join(", ")}.</div>`;
   $("#g-vtr-handbuch").innerHTML = hb ? `<details class="eintrag" data-id="vtr-handbuch"><summary>Ihr Bild von dir <span class="muted">· aus ${esc(hb.aus)} Nachrichten, ${fmtTime(hb.zeit)}${Number(v.korrekturen) ? ` · ${esc(v.korrekturen)} Berichtigungen` : ""}</span></summary>
       <div style="margin-top:6px">${esc(hb.stil)}</div>
       <table>${objListe(hb.regeln).map(r => `<tr><td class="umbruch"><b>${esc(r.lage)}</b>: ${esc(r.so)}<div class="muted">„${esc(r.beispiel)}“</div></td></tr>`).join("")}</table>
@@ -3930,9 +3933,8 @@ function vertretungZeigen(v) {
         ${x.abbruch ? `<span class="badge warn">${esc(x.abbruch)}</span>` : ""}${x.zusammenfassung ? `<div class="muted">${esc(x.zusammenfassung)}</div>` : ""}</summary>
       <table>${objListe(x.nachrichten).map(n => `<tr><td style="width:100px"><span class="badge ${n.rolle === "geist" ? "ok" : ""}">${n.rolle === "geist" ? "Geist" : "Vertretung"}</span></td>
         <td class="umbruch">${md(String(n.text || ""))}${n.rolle === "geist" ? "" : typeof n.bewertet === "string"
-          ? `<div class="muted">${n.bewertet ? `Du: „${esc(n.bewertet)}“` : "✓ passt zu dir"}</div>`
-          : `<div class="row schreibt" style="margin-top:4px"><button class="btn" data-vtr-passt="${esc(n.ts)}" data-sitzung="${esc(x.id)}">Passt zu mir</button>
-             <button class="btn" data-vtr-anders="${esc(n.ts)}" data-sitzung="${esc(x.id)}">Ich hätte es anders gesagt</button></div>`}</td></tr>`).join("")}</table>
+          ? (n.bewertet ? `<div class="muted">Du: „${esc(n.bewertet)}“</div>` : "")
+          : `<div class="row schreibt" style="margin-top:4px"><button class="btn" data-vtr-anders="${esc(n.ts)}" data-sitzung="${esc(x.id)}">Ich hätte es anders gesagt</button></div>`}</td></tr>`).join("")}</table>
       ${objListe(x.aufgaben).length || Array.isArray(x.aufgaben) ? `<div class="muted">Aufgetragen: ${x.aufgaben.map(a => esc(a)).join(" · ")}</div>` : ""}
       ${x.abbruch ? `<div class="row" style="margin-top:6px"><button class="btn schreibt" data-vtr-wiederholen="${esc(x.id)}" ${st.laeuft ? "disabled" : ""}>Wiederholen</button></div>` : ""}</details>`).join("")
     || '<div class="muted">Noch kein Gespräch.</div>';
@@ -3950,8 +3952,6 @@ $("#p-vertretung").addEventListener("click", async ev => {
     if (d.vtrAntwort && !feld.value.trim()) return feld.focus();
     if (await act(() => rpc("geist.vertretung_setzen", {frage: d.vtrAntwort || d.vtrWeg, text: d.vtrAntwort ? feld.value : ""}),
       d.vtrAntwort ? "Antwort an den Geist geschickt" : "Frage entfernt")) { feld.value = ""; feld.blur(); loadGeist(); }
-  } else if (d.vtrPasst) {
-    if (await act(() => rpc("geist.vertretung_setzen", {sitzung: d.sitzung, ts: Number(d.vtrPasst), so: ""}), "Gemerkt")) loadGeist();
   } else if (d.vtrAnders) {
     b.closest(".row").outerHTML = `<div style="margin-top:4px"><textarea rows="2" style="width:100%" maxlength="600" aria-label="So hätte ich es gesagt" placeholder="So hätte ich es gesagt"></textarea>
       <div class="row" style="margin-top:4px"><button class="btn primary" data-vtr-so="${esc(d.vtrAnders)}" data-sitzung="${esc(d.sitzung)}">Merken</button></div></div>`;

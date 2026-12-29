@@ -260,6 +260,36 @@ def test_berichtigung_geht_in_ihr_bild_ein(bau):
         v.berichtigen("s1", 1.0, "x")
 
 
+def test_bestaetigtes_wird_erfahrung_fuer_den_partner(bau, tmp_path):
+    alt = bau(LLM())
+    for i in range(12):
+        alt.store.erziehung_add("s1", "geist", "Das Gedicht ist fertig." if i == 3 else f"Brett {i} ist fertig.")
+        alt.store.erziehung_add("s1", "vertretung", f"Zeig mal Brett {i}.")
+    n = [x for x in alt.store.erziehung_nachrichten("s1") if x["rolle"] == "vertretung"]
+    alt.z.update({"sitzungen": [{"id": "s1"}], "bewertet": [{"ts": x["ts"], "so": ""} for x in n[:11]]})      # Stand von 0.12.11
+    alt._speichern()
+    kyma = bau(LLM())
+    assert [x["text"] for x in kyma.erfahrung()["passt"]] == [f"Zeig mal Brett {i}." for i in range(11)]        # ohne Urteil kein Vorbild
+    assert kyma.erfahrung()["passt"][3]["lage"] == "Das Gedicht ist fertig."
+    assert "SCHON GUT GETROFFEN" not in kyma._bild("Gedicht")                                   # sie selbst ändert sich dadurch nicht
+    kyma.berichtigen("s1", n[0]["ts"], "Endlich.")
+    paket = json.loads(json.dumps(kyma.erfahrung()))
+    assert len(paket["passt"]) == 10 and paket["korrekturen"][0]["so"] == "Endlich."
+
+    (tmp_path / "aris").mkdir()
+    aris = vt.Vertretung(Store(tmp_path / "aris" / "v.sqlite"), None, LLM(), tmp_path / "aris", aktiv=lambda: True, sitzungen_pro_tag=lambda: 4,
+                         mensch_da=lambda: False, ist_pausiert=lambda: False)
+    assert aris.erfahrung_uebernehmen("KYMA", paket) and not aris.erfahrung_uebernehmen("KYMA", paket)
+    bild = aris._bild("Hier ist ein Gedicht")
+    assert "Zeig mal Brett 3." in bild and "Endlich." in bild
+    assert aris.erfahrung() == {"passt": [], "korrekturen": []}                                  # Übernommenes geht nie zurück
+    assert aris.anzeige()["erfahrung"] == {"eigene": 0, "partner": {"kyma": 11}}
+    for unsinn in (None, "x", [1]):
+        assert not aris.erfahrung_uebernehmen("KYMA", unsinn)
+    assert aris.erfahrung_uebernehmen("KYMA", {"passt": [1, {"lage": 3, "text": "x"}, {"lage": "a", "text": "b" * 9999, "ts": "?"}], "korrekturen": "nein"})
+    assert [len(x["text"]) for x in aris.erfahrung_von("kyma")["passt"]] == [600]
+
+
 def test_stufen_mit_vertretung_nur_vorlaeufig(tmp_path):
     store = Store(tmp_path / "e.sqlite")
     jetzt = time.time()

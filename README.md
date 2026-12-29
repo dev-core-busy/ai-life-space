@@ -54,6 +54,8 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Nachrichten gemessen, ob sie den Menschen besser trifft als bloßes Raten; erst dann gelten Entwicklungsstufen mit ihr als
   vorläufig erreicht. Seit 0.12.1 richtet sie sich nach gezählten Werten statt nach einem Eindruck: Der Controller lost
   Länge, Haltung und Thema jeder Nachricht nach den Häufigkeiten in den echten Nachrichten aus.
+  Seit 0.12.12 gelten ihre Nachrichten ohne Bestätigung als passend; „Ich hätte es anders gesagt“ bleibt als freiwillige
+  Berichtigung. Frühere Bestätigungen und alle Berichtigungen gehen im Verbund an die Vertretungen der Partner.
 - **Schlaf und Träume (0.12.0):** Nachts fasst `schlaf` verwandte Erinnerungen zu einer zusammen. Jeder Satz muss durch die
   Quellen belegt sein, die Quellen bleiben im Archiv. Danach verknüpft er weit auseinanderliegende Erinnerungen zu Träumen:
   gekennzeichnete Vorstellungen, die keine Erinnerung verändern; höchstens eine Idee je Nacht wird zur Anregung.
