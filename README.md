@@ -141,7 +141,7 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
   Unter Geist → Verbund ist jedes Gespräch ein zugeklappter Einzeiler (Zeit, Richtung, Anzahl, läuft/beendet,
   Thema = erster Satz der Eröffnung); ein Klick klappt es auf. Die Suche der Geist-Seite durchsucht auch zugeklappte
   Gespräche, zeigt nur die Treffer und klappt sie auf (0.11.29).
-  Ein Gespräch ist ein Faden aus Frage, Antwort, Gegenantwort …; neueste Gespräche (nach Beginn) zuerst. Schlägt ein
+  Ein Gespräch ist ein Faden aus Frage, Antwort, Gegenantwort …; oben steht, wo zuletzt geschrieben wurde. Schlägt ein
   Geist beim Antworten Wissen des anderen nach, steht die Abfrage im aufgeklappten Gespräch an ihrer Stelle (0.11.30).
 - **Hartnäckigkeit bei Zielen (0.11.11):** Ein Ziel bekommt drei Runden; bringt die letzte messbar Neues,
   gibt es bis zu zwei Zusatzrunden. Wartende Ziele kommen reihum dran (am längsten nicht bearbeitete zuerst).
@@ -152,6 +152,9 @@ Einstellungen über Umgebungsvariablen vor `bash`, z. B. `curl … | LIFESPACE_P
 - **Keine unnötigen Fragen (0.12.10):** Eine Hilfe-Bitte nennt den wirklichen Grund und kommt je Aufgabe nur einmal. Sind Freigaben abgeschaltet, bittet
   der Geist auch bei Aufgaben und im Verbund niemanden um Erlaubnis. Derselbe Auftrag setzt ein kürzlich gescheitertes Ziel fort, doppelte
   Aufträge werden zusammengelegt.
+- **Antworten im Verbund kommen an die Reihe (0.12.14):** Ist das Kontingent des LLM knapp, wartet die Antwort an einen anderen Geist
+  bis zu 30 Minuten und kommt vor eigenen Zielen und dem Lernen von Fähigkeiten dran. Sie entsteht nebenher, Aufträge des Menschen
+  warten nicht darauf. Unter Geist → Verbund steht oben, wo zuletzt geschrieben wurde.
 - **Ausführen statt ankündigen (0.12.13):** Im Gespräch, im Unterricht, mit der Vertretung, im Verbund und in Zielen kann der Geist
   Python-Code sofort ausführen (Wegwerf-Sandbox, nach außen nur Trockenlauf) und seine Fähigkeiten benutzen; genannt wird die
   wirkliche Ausgabe. Behauptet er trotzdem, nichts ausführen zu können, muss er es erst tun und dann neu antworten.

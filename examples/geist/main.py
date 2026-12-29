@@ -1455,6 +1455,10 @@ VERBUND_ANKUENDIGUNG = re.compile(
 abgeholt: deque = deque(maxlen=200)  # Nachrichten, um die sich schon jemand kümmert – nicht noch einmal beantworten
 erwartet: set[str] = set()           # meine Fragen, auf deren Antwort geist_fragen gerade wartet
 _abholen = threading.Lock()
+_faden_sperre = threading.Lock()
+VERBUND_GEDULD_S = 1800             # so lange wartet eine Antwort in der Schlange vor dem LLM – so lange wie das Lernen von Fähigkeiten
+verbund_post: queue.Queue | None = None      # Nachrichten anderer Geister für ihren eigenen Faden (None: gleich im Zyklus beantworten)
+verbund_wartet: set[str] = set()    # was dort liegt oder gerade beantwortet wird
 ERLEDIGT_MAX = 1000                  # so viele beantwortete oder bewusst nicht beantwortete Nachrichten merke ich mir (Neustart)
 VERBUND_VERSUCHE = 3                 # so oft eine Nachricht erneut vornehmen, wenn keine verwertbare Antwort herauskam
 _verbund_versuche: dict[str, int] = {}
@@ -1508,7 +1512,7 @@ def verbund_nachholen():
     fertig = lifespace.memory.get("verbund:erledigt", []) or []
     fertig = set(x for x in fertig if isinstance(x, str)) if isinstance(fertig, list) else set()
     for m in liste:
-        if m["id"] not in fertig and m["id"] not in abgeholt and str(m.get("antwort_auf") or "") not in erwartet:
+        if m["id"] not in fertig and m["id"] not in abgeholt and m["id"] not in verbund_wartet and str(m.get("antwort_auf") or "") not in erwartet:
             eingang.put({"topic": "verbund.nachricht", "von": "controller", "ts": time.time(), "data": m})
 
 
@@ -1612,16 +1616,17 @@ def faden_merken(fid, von: str, text: str, an: str = "", nid: str = "", austausc
     empfangene Nachricht (steht nur einmal im Faden); ``austausch``: von mir aus begonnenes Gespräch."""
     if not fid:
         return
-    faeden = lifespace.memory.get("verbund:faeden", {}) or {}
-    faeden = faeden if isinstance(faeden, dict) else {}
     neu = {"von": von, "text": str(text)[:TEXT_IM_FADEN], "ts": time.time(), **({"an": an} if an else {}), **({"id": nid} if nid else {}),
            **({"austausch": True} if austausch else {})}
-    liste = ([m for m in faden(fid) if not nid or m.get("id") != nid] + [neu])[-FADEN_NACHRICHTEN:]
-    faeden.pop(str(fid), None)
-    faeden[str(fid)] = liste
-    for alt in list(faeden)[:-FAEDEN_MAX]:
-        del faeden[alt]
-    lifespace.memory.set("verbund:faeden", faeden)
+    with _faden_sperre:                          # Zyklus, Gespräch und Verbund schreiben hier nebeneinander
+        faeden = lifespace.memory.get("verbund:faeden", {}) or {}
+        faeden = faeden if isinstance(faeden, dict) else {}
+        liste = ([m for m in faden(fid) if not nid or m.get("id") != nid] + [neu])[-FADEN_NACHRICHTEN:]
+        faeden.pop(str(fid), None)
+        faeden[str(fid)] = liste
+        for alt in list(faeden)[:-FAEDEN_MAX]:
+            del faeden[alt]
+        lifespace.memory.set("verbund:faeden", faeden)
 
 
 def unbeantwortet(an: str) -> dict | None:
@@ -4137,6 +4142,38 @@ def gespraech_schleife():
             time.sleep(1)
 
 
+def verbund_annehmen(k: dict, st: dict):
+    """Die Antwort an einen anderen Geist entsteht im eigenen Faden. Bis 0.12.13 wartete der Zyklus selbst, deshalb nur 5 min: War das
+    Kontingent erst später wieder frei, gab er sofort auf, und das Lernen von Fähigkeiten (30 min Geduld) bekam den Platz. Mit eigenem
+    Faden zählt der höhere Rang, und eigene Ziele oder Aufträge des Menschen warten nicht auf eine Antwort im Verbund."""
+    if verbund_post is None:
+        with lifespace.llm.zweck("verbund"):
+            verbund_gespraech(k, st)
+        return
+    nid = str(k["daten"].get("id") or "")
+    if nid not in verbund_wartet:
+        verbund_wartet.add(nid)
+        verbund_post.put(k)
+
+
+def verbund_schritt():
+    k = verbund_post.get()
+    nid = str(k["daten"].get("id") or "")
+    try:
+        with lifespace.llm.zweck("verbund"), lifespace.llm.geduld(VERBUND_GEDULD_S):
+            verbund_gespraech(k, strategie())
+    except Exception as exc:  # noqa: BLE001 – eine kaputte Nachricht darf die übrigen nicht aufhalten
+        print(f"Nachricht von {k['daten'].get('von')} nicht beantwortet ({type(exc).__name__}): {exc}", flush=True)
+        noch_einmal(nid)
+    finally:
+        verbund_wartet.discard(nid)
+
+
+def verbund_schleife():
+    while True:
+        verbund_schritt()
+
+
 def zyklus():
     try:
         kandidaten = [nimm(eingang.get(timeout=30))]
@@ -4181,8 +4218,7 @@ def zyklus():
     elif sieger["typ"] == "person":
         person_wahrgenommen(sieger)
     elif sieger["typ"] == "verbund":            # ein anderer Geist spricht mich an
-        with lifespace.llm.zweck("verbund"):
-            verbund_gespraech(sieger, st)
+        verbund_annehmen(sieger, st)
     elif sieger["typ"] == "sprache":         # mitgehört (ohne Weckwort): wahrnehmen, nicht antworten
         kg.merke(f"Gehört: {sieger['inhalt'][:600]}", typ="wahrnehmung", quelle="mikrofon", wichtigkeit=3)
     elif sieger["typ"] == "ziel":
@@ -4288,12 +4324,12 @@ def neuversuche():
 
 
 def main():
-    global gespraech, nachher
-    gespraech, nachher = queue.Queue(), queue.Queue()
+    global gespraech, nachher, verbund_post
+    gespraech, nachher, verbund_post = queue.Queue(), queue.Queue(), queue.Queue()
     lifespace.events.subscribe("gespraech.unterbrochen", ins_wort_gefallen)
     lifespace.events.subscribe("lautsprecher.ansage", ansage_merken)
     verlauf_aufbauen()
-    for schleife in (gespraech_schleife, nachher_schleife):
+    for schleife in (gespraech_schleife, nachher_schleife, verbund_schleife):
         threading.Thread(target=schleife, name=schleife.__name__, daemon=True).start()
     for muster in list(WAHRNEHMUNG) + ["ws.kandidat", "leinwand.eingabe"]:
         lifespace.events.subscribe(muster, einlassen)

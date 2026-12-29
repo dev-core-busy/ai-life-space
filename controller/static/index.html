@@ -3623,9 +3623,9 @@ async function loadVerbund() {
   const passt = g => !klein || g.some(e => `${e.partner} ${e.text || ""}`.toLowerCase().includes(klein));
   const alle = [...[...faeden.entries()].map(([k, g]) => [`f:${k}`, g.sort((a, b) => a.ts - b.ts)]),
                 ...einzeln.map(g => [`w:${g[0].id}`, g])].filter(([, g]) => passt(g));
-  // Neueste Gespräche zuerst – nach ihrem Beginn, so wie der Einzeiler ihn zeigt
-  const beginn = g => (g.find(e => e.art === "nachricht") || g[0]).ts;
-  const gruppen = alle.sort((a, b) => beginn(b[1]) - beginn(a[1])).slice(0, suche ? 200 : 40);
+  // Oben steht, wo zuletzt geschrieben wurde: Nach dem Beginn sortiert, ging eine neue Nachricht in einem Gespräch von gestern unter
+  const zuletzt = g => (g.filter(e => e.art === "nachricht").pop() || g[g.length - 1]).ts;
+  const gruppen = alle.sort((a, b) => zuletzt(b[1]) - zuletzt(a[1])).slice(0, suche ? 200 : 40);
   const jetzt = Date.now() / 1000;
   const wer = e => e.richtung === "aus" ? esc(ich) : esc(e.partner);
   const abfrage = e => `<div class="vb-abfrage muted">${e.richtung === "aus" ? esc(ich) : esc(e.partner)} schlägt nach · ${fmtTime(e.ts)}: ${esc(e.text || "")}</div>`;
@@ -3635,7 +3635,7 @@ async function loadVerbund() {
     if (!n.length) return `<div class="vb-faden vb-wissen muted">${fmtTime(e0.ts)} · ${richtung}: ${esc(e0.text || "")}</div>`;
     const stand = z.ende ? "beendet" : jetzt - z.ts < 180 ? "läuft" : "offen";
     return `<details class="vb-faden" data-faden="${esc(k)}"${vbOffen.has(k) ? " open" : ""}><summary>`
-      + `<span class="vb-kopf">${fmtTime(e0.ts)} · ${richtung} · ${n.length} ${n.length === 1 ? "Nachricht" : "Nachrichten"}`
+      + `<span class="vb-kopf" title="begonnen ${fmtTime(e0.ts)}, letzte Nachricht ${fmtTime(z.ts)}">${fmtTime(z.ts)} · ${richtung} · ${n.length} ${n.length === 1 ? "Nachricht" : "Nachrichten"}`
       + ` · <span class="badge ${stand === "läuft" ? "ok" : ""}">${stand}</span></span>`
       + `<span class="vb-thema" title="${esc(vbThema(e0.text))}">${esc(vbThema(e0.text))}</span></summary>`
       + g.map(e => e.art !== "nachricht" ? abfrage(e) : `<div class="vb-nachricht ${e.richtung === "aus" ? "aus" : ""}"><div class="muted">${wer(e)} · ${fmtTime(e.ts)} · ${esc(e.runde)}/${esc(st.runden_max)}${e.ende ? " · beendet" : ""}${e.zustellung === "wartet" ? ` · wartet auf ${esc(e.partner)}` : e.zustellung ? ` · nicht zugestellt (${esc(e.zustellung)})` : ""}</div>${md(String(e.text || ""))}</div>`).join("")

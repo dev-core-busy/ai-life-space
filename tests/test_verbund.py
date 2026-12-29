@@ -3,6 +3,7 @@
 import asyncio
 import importlib.util
 import json
+import queue
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -619,6 +620,33 @@ def test_anderer_geist_vor_eigenen_zielen(monkeypatch):
     assert d["wartend"][0]["typ"] == "ziel" and 290 < d["wartend"][0]["rest_s"] <= 300 and "Go lernen" not in json.dumps(d["wartend"])
     mod.zyklus()                       # das Ziel bleibt im Wettbewerb und kommt danach dran
     assert gewonnen == ["verbund", "ziel"]
+
+
+def test_antwort_im_verbund_wartet_im_eigenen_faden(monkeypatch):
+    """Live am 29.12.: Bei erschöpftem Kontingent gab die Antwort nach Millisekunden auf, das Lernen von Fähigkeiten wartete und kam dran."""
+    mod, _ = _geist(monkeypatch)
+    monkeypatch.setattr(mod, "strategie", lambda: {})
+    monkeypatch.setattr(mod, "verbund_post", queue.Queue())
+    gesehen = []
+
+    def gespraech(k, st):
+        p = mod.lifespace.llm._params([], None, None, False)
+        gesehen.append((k["daten"]["id"][0], p["warten_s"], p["zweck"]))
+        if k["daten"]["id"][0] == "a":
+            raise mod.lifespace.LifespaceError(-32000, "Störung")
+    monkeypatch.setattr(mod, "verbund_gespraech", gespraech)
+    a, b = (mod.kandidat(_verbund_ev(id=x * 16, text="Hallo", faden="f" * 16)) for x in "ab")
+    for k in (a, a, b):                              # der Zyklus gibt nur ab, dieselbe Nachricht höchstens einmal
+        mod.verbund_annehmen(k, {})
+    assert not gesehen and mod.verbund_post.qsize() == 2
+    monkeypatch.setattr(mod.lifespace.verbund, "unbeantwortet", lambda: [a["daten"], b["daten"]])
+    mod.verbund_nachholen()                          # liegt schon bereit: nicht noch einmal vorlegen
+    assert mod.eingang.empty()
+    mod.abgeholt.append("a" * 16)
+    mod.verbund_schritt()                            # eine Störung hält die nächste Nachricht nicht auf
+    mod.verbund_schritt()
+    assert gesehen == [("a", mod.VERBUND_GEDULD_S, "verbund"), ("b", mod.VERBUND_GEDULD_S, "verbund")]
+    assert not mod.verbund_wartet and "a" * 16 not in mod.abgeholt          # wird später wieder vorgelegt
 
 
 def test_geist_werkzeuge_nur_mit_verbund(monkeypatch):
